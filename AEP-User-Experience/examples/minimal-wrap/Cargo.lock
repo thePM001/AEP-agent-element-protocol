@@ -35,7 +35,6 @@ name = "aep-admit-channel-order-walls"
 version = "0.1.0"
 dependencies = [
  "aep-admit",
- "anyhow",
 ]
 
 [[package]]
@@ -50,7 +49,6 @@ dependencies = [
  "aep-envelope-walls",
  "aep-live-entry",
  "aep-policy-system-admit",
- "anyhow",
  "serde_json",
 ]
 
@@ -59,7 +57,6 @@ name = "aep-admit-temporal-bounds"
 version = "0.1.0"
 dependencies = [
  "aep-admit",
- "anyhow",
 ]
 
 [[package]]
@@ -67,7 +64,6 @@ name = "aep-admit-writing-walls"
 version = "0.1.0"
 dependencies = [
  "aep-admit",
- "anyhow",
 ]
 
 [[package]]
@@ -136,26 +132,18 @@ name = "aep-base-node-pulse"
 version = "0.1.0"
 dependencies = [
  "aep-kernel-types",
- "anyhow",
- "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "aep-dock-line-reader"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "tokio",
 ]
 
 [[package]]
 name = "aep-dock-request-poison"
 version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde_json",
-]
 
 [[package]]
 name = "aep-egress-address"
@@ -182,7 +170,6 @@ name = "aep-envelope-walls"
 version = "0.1.0"
 dependencies = [
  "aep-admit",
- "anyhow",
 ]
 
 [[package]]
@@ -229,7 +216,6 @@ name = "aep-lattice-gated-fetch"
 version = "0.1.0"
 dependencies = [
  "aep-egress-address",
- "anyhow",
  "base64",
  "reqwest",
  "serde",
@@ -264,7 +250,6 @@ version = "0.1.0"
 dependencies = [
  "aep-admit-budget-window",
  "aep-envelope",
- "anyhow",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -286,7 +271,6 @@ dependencies = [
  "aep-admit-live-dock",
  "aep-envelope",
  "aep-live-entry",
- "anyhow",
  "serde_json",
 ]
 
@@ -297,7 +281,6 @@ dependencies = [
  "aep-admit",
  "aep-ucm-core",
  "aep-ucm-receipt",
- "anyhow",
  "gap-schema-profile-v13",
  "serde_json",
 ]
@@ -345,9 +328,6 @@ name = "aep-wall-set-backpressure"
 version = "0.1.0"
 dependencies = [
  "aep-kernel-types",
- "anyhow",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -442,12 +422,6 @@ dependencies = [
  "once_cell_polyfill",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "arraydeque"
@@ -965,9 +939,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -2641,9 +2615,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
