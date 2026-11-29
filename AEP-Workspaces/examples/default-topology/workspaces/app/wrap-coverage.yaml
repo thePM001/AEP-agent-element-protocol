@@ -1,0 +1,15 @@
+schema_version: "1.0"
+deployment: workspace-app
+surfaces:
+  - id: app-ede-drafts
+    kind: repository_mutation
+    wrapper: aep-ede
+    enforced: true
+  - id: app-caw-exec
+    kind: command_execution
+    wrapper: aep-caw
+    enforced: true
+  - id: app-kernel-dock
+    kind: admission
+    wrapper: aep-base-node
+    enforced: true

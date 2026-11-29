@@ -578,6 +578,15 @@ Docker is the packaged run path. The conformance runner is the public-tier batte
 
 Manifest: `AEP-Components/conformance/tests/manifest.json`. Every listed check runs on every run and the runner fails when one does not. Checks in the planned list make no compliance claim. The Rust kernel is normative and the language neutral vectors in `AEP-Components/conformance/vectors/v1` let an implementation in any language check itself without a Rust toolchain.
 
+## AEP Workspaces
+
+AEP 2.9 ships a default generic workspace system in [`AEP-Workspaces/`](AEP-Workspaces/README.md) (`aep-workspace` CLI and `aep-workspaces` Rust crate) that organizes single or multi-repository deployments into isolated workspaces and lanes (`dev`, `review`, `release`) in direct harmony with `aep-ede`, `aep-caw` and `aep-base-node`.
+
+- **What it solves:** Gives adopters an out-of-the-box declarative topology (`aep-workspaces.gap` and per-workspace `workspace.gap`) uniting exclusive repository ownership, GAP policies, CAW profiles, allowed EDE verbs, per-lane `verify_commands`, toolset variables, wrap coverage and quotas with DENY on miss validation.
+- **Optimum workflow:** Separate repositories by blast radius (`app`, `shared-libs`, `ops-release`), keep `ede.promote` out of the `dev` lane, run `aep-workspace open` to atomically pair an EDE draft outside the sandbox with a gVisor CAW session mounted strictly on the draft working tree (auto-rolling back the draft if CAW startup fails), run `aep-workspace scan` and `aep-workspace verify` (executing declared `verify_commands` inside gVisor and binding the green tree digest) before `aep-workspace promote` and audit `aep-workspace ledger-check` on a schedule.
+- **How to deploy:** Follow [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for full host deployment (user separation between `aep` and `aep-ede`, pinned gVisor, Base Node dock grants, GAP CAW profile compilation, `aep-workspace init`, `check --live` and daily agent harness operation).
+- **Starter templates, example topology and proof:** Includes [`AEP-Workspaces/templates/default-workspace/`](AEP-Workspaces/templates/default-workspace/), a generic 3-workspace topology in [`AEP-Workspaces/examples/default-topology/`](AEP-Workspaces/examples/default-topology/) and the end-to-end proof script [`AEP-Workspaces/proof/workspace-e2e.sh`](AEP-Workspaces/proof/workspace-e2e.sh).
+
 ## Documentation index
 
 | Doc | Topic |
@@ -606,6 +615,8 @@ Operator guides:
 | Doc | Topic |
 |-----|-------|
 | [`AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | Secure deployment guide |
+| [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | AEP Workspaces deployment guide: topology, lanes, in-sandbox verification and host setup |
+| [`AEP-Workspaces/README.md`](AEP-Workspaces/README.md) | AEP Workspaces: default generic workspace topology, lanes and atomic EDE plus CAW orchestration |
 | [`AEP-Components/README.md`](AEP-Components/README.md) | Component map, status lines and TypeScript checks |
 | [`AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md) | How to attach a custom sub-lattice |
 | [`AEP-Components/dynAEP/CONFIG.md`](AEP-Components/dynAEP/CONFIG.md) | dynAEP configuration reference |

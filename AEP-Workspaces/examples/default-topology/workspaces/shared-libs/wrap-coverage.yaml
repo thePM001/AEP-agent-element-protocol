@@ -1,0 +1,15 @@
+schema_version: "1.0"
+deployment: workspace-shared-libs
+surfaces:
+  - id: shared-libs-ede-drafts
+    kind: repository_mutation
+    wrapper: aep-ede
+    enforced: true
+  - id: shared-libs-caw-exec
+    kind: command_execution
+    wrapper: aep-caw
+    enforced: true
+  - id: shared-libs-kernel-dock
+    kind: admission
+    wrapper: aep-base-node
+    enforced: true

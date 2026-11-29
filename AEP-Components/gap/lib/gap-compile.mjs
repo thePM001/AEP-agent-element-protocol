@@ -24,7 +24,55 @@ const AEP_RUNTIME_KINDS = new Set([
   "aep.caw.toolset",
   "aep.task_manifest.template",
   "aep.implementation_plan.template",
+  "aep.workspace.topology",
+  "aep.workspace.definition",
 ]);
+
+const WORKSPACE_TOPOLOGY_KEYS = new Set([
+  "kind",
+  "schema_id",
+  "base_node_data",
+  "dock_socket",
+  "ede_operator_conf",
+  "caw_config",
+  "ledger_dir",
+  "workspaces",
+]);
+
+const WORKSPACE_DEF_KEYS = new Set([
+  "kind",
+  "schema_id",
+  "workspace_id",
+  "role",
+  "repositories",
+  "lanes",
+  "policies",
+  "wrap_coverage",
+  "quotas",
+  "does_not",
+]);
+
+const WORKSPACE_LANE_KEYS = new Set([
+  "caw_profile",
+  "allowed_ede_verbs",
+  "require_clean_scan",
+  "require_green_verify",
+  "verify_commands",
+  "toolset_vars",
+  "time_limit_secs",
+]);
+
+const WORKSPACE_EDE_VERBS = new Set([
+  "ede.seed",
+  "ede.refresh",
+  "ede.scan",
+  "ede.promote",
+  "ede.expire",
+  "ede.stage",
+]);
+
+const WORKSPACE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const WORKSPACE_REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
 
 /**
  * Parse a .gap file (one or more YAML documents).
@@ -582,6 +630,125 @@ export function validatePlanAgainstGapTemplate(plan, repoRoot) {
     warnings.push("GAP-centric plans should set policy_overrides.gap.enabled");
   }
   return { valid: warnings.length === 0, warnings };
+}
+
+/**
+ * Validate a relative path inside a workspace document (no traversal or absolute root).
+ * @param {unknown} p
+ * @returns {boolean}
+ */
+function isSafeWorkspaceRelPath(p) {
+  if (typeof p !== "string" || p.length === 0 || p.startsWith("/") || p.includes("\\")) return false;
+  const parts = p.split("/");
+  return parts.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+}
+
+/**
+ * Validate an aep.workspace.topology runtime GAP document (DENY on miss).
+ * @param {Record<string, unknown>} doc
+ * @returns {{ valid: boolean, errors: string[] }}
+ */
+export function validateWorkspaceTopologyDoc(doc) {
+  const errors = [];
+  if (!doc || typeof doc !== "object") return { valid: false, errors: ["topology document must be an object"] };
+  for (const k of Object.keys(doc)) {
+    if (!WORKSPACE_TOPOLOGY_KEYS.has(k)) errors.push(`unknown topology key: ${k}`);
+  }
+  if (doc.kind !== "aep.workspace.topology") errors.push("kind must be aep.workspace.topology");
+  if (doc.schema_id !== "aep.workspace.topology.v1") errors.push("schema_id must be aep.workspace.topology.v1");
+  for (const req of ["base_node_data", "dock_socket", "ede_operator_conf", "caw_config", "ledger_dir"]) {
+    if (typeof doc[req] !== "string" || doc[req].trim().length === 0) {
+      errors.push(`${req} must be a non-empty string`);
+    }
+  }
+  if (!Array.isArray(doc.workspaces) || doc.workspaces.length === 0) {
+    errors.push("workspaces must be a non-empty list of relative manifest paths");
+  } else {
+    for (const w of doc.workspaces) {
+      if (!isSafeWorkspaceRelPath(w)) errors.push(`invalid workspace manifest path: ${String(w)}`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Validate an aep.workspace.definition runtime GAP document (DENY on miss).
+ * @param {Record<string, unknown>} doc
+ * @param {Set<string> | string[] | null} [knownProfiles]
+ * @returns {{ valid: boolean, errors: string[] }}
+ */
+export function validateWorkspaceDefinitionDoc(doc, knownProfiles = null) {
+  const errors = [];
+  if (!doc || typeof doc !== "object") return { valid: false, errors: ["workspace document must be an object"] };
+  const profileSet = knownProfiles ? new Set(knownProfiles) : null;
+  for (const k of Object.keys(doc)) {
+    if (!WORKSPACE_DEF_KEYS.has(k)) errors.push(`unknown workspace key: ${k}`);
+  }
+  if (doc.kind !== "aep.workspace.definition") errors.push("kind must be aep.workspace.definition");
+  if (doc.schema_id !== "aep.workspace.v1") errors.push("schema_id must be aep.workspace.v1");
+  if (typeof doc.workspace_id !== "string" || !WORKSPACE_ID_RE.test(doc.workspace_id)) {
+    errors.push(`invalid workspace_id: ${String(doc.workspace_id)}`);
+  }
+  if (typeof doc.role !== "string" || doc.role.trim().length === 0) {
+    errors.push("role must be a non-empty string");
+  }
+  if (!Array.isArray(doc.repositories) || doc.repositories.length === 0) {
+    errors.push("repositories must be a non-empty list");
+  } else {
+    for (const r of doc.repositories) {
+      if (typeof r !== "string" || !WORKSPACE_REPO_RE.test(r) || r.includes("..") || r.endsWith(".git")) {
+        errors.push(`invalid repository identifier: ${String(r)}`);
+      }
+    }
+  }
+  if (!doc.lanes || typeof doc.lanes !== "object" || Array.isArray(doc.lanes) || Object.keys(doc.lanes).length === 0) {
+    errors.push("lanes must be a non-empty map");
+  } else {
+    for (const [laneName, lane] of Object.entries(doc.lanes)) {
+      if (!WORKSPACE_ID_RE.test(laneName)) errors.push(`invalid lane name: ${laneName}`);
+      if (!lane || typeof lane !== "object" || Array.isArray(lane)) {
+        errors.push(`lane ${laneName} must be an object`);
+        continue;
+      }
+      for (const lk of Object.keys(lane)) {
+        if (!WORKSPACE_LANE_KEYS.has(lk)) errors.push(`lane ${laneName} has unknown key: ${lk}`);
+      }
+      if (typeof lane.caw_profile !== "string" || lane.caw_profile.trim().length === 0) {
+        errors.push(`lane ${laneName} requires caw_profile`);
+      } else if (profileSet && !profileSet.has(lane.caw_profile)) {
+        errors.push(`lane ${laneName} references unknown caw_profile: ${lane.caw_profile}`);
+      }
+      if (!Array.isArray(lane.allowed_ede_verbs) || lane.allowed_ede_verbs.length === 0) {
+        errors.push(`lane ${laneName} requires non-empty allowed_ede_verbs`);
+      } else {
+        for (const v of lane.allowed_ede_verbs) {
+          if (typeof v !== "string" || !WORKSPACE_EDE_VERBS.has(v)) {
+            errors.push(`lane ${laneName} has invalid EDE verb: ${String(v)}`);
+          }
+        }
+      }
+      if (laneName === "release" && lane.require_clean_scan === false) {
+        errors.push("release lane cannot disable require_clean_scan");
+      }
+      if (lane.verify_commands !== undefined) {
+        if (!Array.isArray(lane.verify_commands) || lane.verify_commands.some((c) => typeof c !== "string" || c.trim().length === 0)) {
+          errors.push(`lane ${laneName} verify_commands must be a list of non-empty strings`);
+        }
+      }
+      if (lane.time_limit_secs !== undefined && (!Number.isInteger(lane.time_limit_secs) || lane.time_limit_secs <= 0)) {
+        errors.push(`lane ${laneName} time_limit_secs must be a positive integer`);
+      }
+    }
+  }
+  if (!isSafeWorkspaceRelPath(doc.wrap_coverage)) {
+    errors.push(`invalid wrap_coverage path: ${String(doc.wrap_coverage)}`);
+  }
+  if (Array.isArray(doc.policies)) {
+    for (const pol of doc.policies) {
+      if (!isSafeWorkspaceRelPath(pol)) errors.push(`invalid policy path: ${String(pol)}`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
 }
 
 /**

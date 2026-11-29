@@ -38,6 +38,20 @@ Path: `AEP-User-Experience/examples/end-to-end-run/`
 
 A single documented run that walks every layer twice. The refuse path runs first and every layer fails closed. The pass path runs second and the same layers allow, with a ledger row at the end. The transcript of the run is committed beside the note.
 
+## AEP Workspaces
+
+Path: [`AEP-Workspaces/`](../AEP-Workspaces/README.md)
+
+Default generic multi-repository workspace organization for AEP 2.9 teams, harmonizing Base Node docks, GAP policies, `aep-ede` drafts and `aep-caw` gVisor sandboxes under one CLI (`aep-workspace`).
+
+```bash
+aep-workspace init ./my-workspaces --template multi-workspace
+aep-workspace --root ./my-workspaces check
+bash AEP-Workspaces/proof/workspace-e2e.sh
+```
+
+See [`docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for optimum lane design, `verify_commands` authoring and step-by-step host deployment.
+
 ## Legacy 2.9 harness
 
 Retained at repo root for reference only.
@@ -59,6 +73,7 @@ Retained at repo root for reference only.
 | Document | Serves | Topic |
 |----------|--------|-------|
 | [`docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | 01 AEP Base Node with 02, 08, 11 and 13 | Secure deployment of the whole stack |
+| [`docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | 01, 06, 11 and EDE | Default generic AEP Workspaces usage, lane design and host deployment |
 | [`docs/DATA-DOCK.md`](docs/DATA-DOCK.md) | 01 AEP Base Node | The HTTP JSON surface for admitted records |
 | [`docs/ERROR-CATALOG.md`](docs/ERROR-CATALOG.md) | 04 Admit Gate | The public deny dialect with every refusal reason |
 | [`docs/WHAT-IS-COMPILED.md`](docs/WHAT-IS-COMPILED.md) | 10 Base Node Pulse | Which kernel values are compiled constants |

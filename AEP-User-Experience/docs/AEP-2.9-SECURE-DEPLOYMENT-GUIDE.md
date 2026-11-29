@@ -287,3 +287,7 @@ Read the error catalogue for the refuse dialect. Read the compiled note for the 
 ## 10. Key repair notes
 
 Sign key, dock key and seal key refuses are usually mode and provision repairs. Set 0600 on dock-seal.key, dock-kem and the agent sign keys. Provision a missing sign key with the base node tool and an agent id. Read the error catalogue for the refuse list.
+
+## 11. Multi-repository organization with AEP Workspaces
+
+Teams running coding agents across multiple repositories or services should deploy **AEP Workspaces** ([`AEP-Workspaces/README.md`](../../AEP-Workspaces/README.md)) on top of Base Node, `aep-ede` and `aep-caw`. Follow [`AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for topology initialization, exclusive repository ownership, per-lane `verify_commands` inside gVisor, live `check` validation and SHA-256 ledger auditing.

@@ -17,7 +17,10 @@ import {
   resolveCawProfile,
   resolveGapProfileFile,
   synthesizeTaskManifestFromGap,
+  GAP_ROOT,
   validatePlanAgainstGapTemplate,
+  validateWorkspaceDefinitionDoc,
+  validateWorkspaceTopologyDoc,
 } from "../lib/gap-compile.mjs";
 import gapEngineDefault, { createGapConstrainedEngine } from "../lib/gap-constrained-engine.mjs";
 
@@ -622,5 +625,64 @@ describe("validatePlanAgainstGapTemplate", () => {
   it("is valid when no template exists", () => {
     root = mkdtempSync(join(tmpdir(), "aep-"));
     expect(validatePlanAgainstGapTemplate({}, root)).toEqual({ valid: true, warnings: [] });
+  });
+});
+
+describe("AEP Workspaces GAP validation", () => {
+  it("parses and validates the shipped workspace-default.gap reference policy", () => {
+    const refPath = join(GAP_ROOT, "policies/reference/workspace-default.gap");
+    const parsed = parseGapFile(refPath);
+    const topo = parsed.runtime.find((d) => d.kind === "aep.workspace.topology");
+    const def = parsed.runtime.find((d) => d.kind === "aep.workspace.definition");
+    expect(topo).toBeDefined();
+    expect(def).toBeDefined();
+    expect(validateWorkspaceTopologyDoc(topo)).toEqual({ valid: true, errors: [] });
+    const profiles = new Set(Object.keys(compileMountProfilesFromGap()));
+    expect(validateWorkspaceDefinitionDoc(def, profiles)).toEqual({ valid: true, errors: [] });
+  });
+
+  it("refuses unknown keys, path traversal, unknown CAW profiles and bad EDE verbs", () => {
+    const badTopo = validateWorkspaceTopologyDoc({
+      kind: "aep.workspace.topology",
+      schema_id: "aep.workspace.topology.v1",
+      base_node_data: "/var/lib/aep",
+      dock_socket: "/var/lib/aep/sockets/validation",
+      ede_operator_conf: "/etc/aep-ede/operator.conf",
+      caw_config: "/var/lib/aep/caw-framework/caw.toml",
+      ledger_dir: "/var/lib/aep/workspaces",
+      workspaces: ["../escape/workspace.gap"],
+      unexpected_field: true,
+    });
+    expect(badTopo.valid).toBe(false);
+    expect(badTopo.errors.some((e) => e.includes("unknown topology key"))).toBe(true);
+    expect(badTopo.errors.some((e) => e.includes("invalid workspace manifest path"))).toBe(true);
+
+    const badDef = validateWorkspaceDefinitionDoc(
+      {
+        kind: "aep.workspace.definition",
+        schema_id: "aep.workspace.v1",
+        workspace_id: "Bad_ID",
+        role: "broken",
+        repositories: ["owner/repo.git"],
+        lanes: {
+          release: {
+            caw_profile: "missing-profile",
+            allowed_ede_verbs: ["ede.bogus"],
+            require_clean_scan: false,
+            verify_commands: [""],
+          },
+        },
+        wrap_coverage: "/abs/path.yaml",
+        extra_key: 1,
+      },
+      new Set(["ede-draft", "restricted"]),
+    );
+    expect(badDef.valid).toBe(false);
+    expect(badDef.errors.some((e) => e.includes("unknown workspace key"))).toBe(true);
+    expect(badDef.errors.some((e) => e.includes("invalid workspace_id"))).toBe(true);
+    expect(badDef.errors.some((e) => e.includes("invalid repository identifier"))).toBe(true);
+    expect(badDef.errors.some((e) => e.includes("unknown caw_profile"))).toBe(true);
+    expect(badDef.errors.some((e) => e.includes("invalid EDE verb"))).toBe(true);
+    expect(badDef.errors.some((e) => e.includes("release lane cannot disable require_clean_scan"))).toBe(true);
   });
 });
