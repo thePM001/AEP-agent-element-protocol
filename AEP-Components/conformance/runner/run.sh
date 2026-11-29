@@ -39,7 +39,11 @@ echo "-- Build release binaries (profile $PROFILE) --"
 cargo build --profile "$PROFILE" -p aep-base-node -p aep-conformance -p aep-lattice-memory
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
   | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).target_directory))')"
-BIN="$TARGET_DIR/$PROFILE"
+BIN_DIR="$PROFILE"
+if [ "$PROFILE" = "dev" ]; then
+  BIN_DIR="debug"
+fi
+BIN="$TARGET_DIR/$BIN_DIR"
 export AEP_LATTICE_LOG_BIN="$BIN/aep-lattice-log"
 export AEP_LATTICE_MEMORY_CLI="$BIN/aep-lattice-memory"
 echo

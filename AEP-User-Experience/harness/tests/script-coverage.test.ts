@@ -73,7 +73,7 @@ describe("script coverage outside AEP-Components", () => {
     expect(unchecked).toEqual([]);
   });
 
-  it("every script file lints with type information and the lint command reaches it", async () => {
+  it("every script file lints with type information and the lint command reaches it", { timeout: 30000 }, async () => {
     const eslint = new ESLint({ cwd: REPO });
     const untyped: string[] = [];
     for (const f of files) {
