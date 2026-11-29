@@ -1,6 +1,6 @@
 # 05 / Graph Engine
 
-Status: normative. Stability: evolving.
+Status: normative. Stability: evolving. Readiness: Prototype / Unwired (35 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
 
 ## What it is
 
@@ -89,6 +89,7 @@ With no gate, execute refuses to run the node and does not tick the local clock.
 
 ## Limits
 
+- Readiness vs plan: Prototype / Unwired (35 %, estimated by Gemini 4 Neon on 29.11.2026). Parallel branch execution and state-restoring checkpoint resume remain planned; the TypeScript engine ships as a standalone library with zero default Base Node callers.
 - The engine owns no graph state. The live graph belongs to dynAEP (07).
 - Its local step counter is not the kernel check. The AEP Base Node (01) still judges drift, age, sequence and replay.
 - It does not replace the Admit Gate (04).

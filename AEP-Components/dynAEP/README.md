@@ -1,6 +1,6 @@
 # 07 / dynAEP
 
-Status: normative. Stability: evolving. The Action Lattice, the hook loader and the webhook, SSE and poll observers are tested; the MLE hook is host supplied.
+Status: normative. Stability: evolving. The Action Lattice, the hook loader and the webhook, SSE and poll observers are tested; the MLE hook is host supplied. Readiness: Active - Partial (40 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
 
 ## What it is
 
@@ -814,6 +814,7 @@ The agent provides the semantic intelligence, the Action Lattice provides the ev
 
 ## Limits
 
+- Readiness vs plan: Active - Partial (40 %, estimated by Gemini 4 Neon on 29.11.2026). The EDE lifecycle wall, hyperlattice boot check and wrap coverage are live, while the standalone CLI clock wiring, observers and planned bridge, clock, causal-store and forecast runtime classes remain open.
 - dynAEP does not own the kernel wait, because the Base Node Pulse (10) compiles it into the kernel.
 - The TypeScript event path is not the product verdict, which is the Admit Gate (04) in the AEP Base Node (01).
 - dynAEP owns the live graph state. The hyperlattice and the Graph Engine (05) keep projections only.

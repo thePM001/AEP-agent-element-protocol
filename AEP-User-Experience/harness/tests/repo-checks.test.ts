@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import {
   collectRelativeTargets,
   collectTreePaths,
   isRelativeTarget,
+  readinessFindings,
   registryFindings,
   resolveTarget,
   selectSections,
@@ -216,5 +217,27 @@ describe("root check", () => {
     const r = registryFindings(REPO);
     expect(r.findings).toEqual([]);
     expect(r.rows).toBeGreaterThan(0);
+  });
+
+  it("matches all 18 readiness ratings in README.md and fails on drift", () => {
+    const map = JSON.parse(readFileSync(join(REPO, "AEP-Components/component-map.json"), "utf8")) as {
+      components: Parameters<typeof readinessFindings>[0];
+    };
+    const readme = readFileSync(join(REPO, "README.md"), "utf8");
+    expect(map.components.length).toBe(18);
+    expect(readinessFindings(map.components, readme)).toEqual([]);
+
+    const driftedLevel = readme.replace("| 01 | AEP Base Node | Active - Hardening | 80 % |", "| 01 | AEP Base Node | Active - Partial | 80 % |");
+    expect(readinessFindings(map.components, driftedLevel)).toEqual([
+      'README.md: master table row 01 readiness "Active - Partial" differs from component-map.json "Active - Hardening"',
+    ]);
+
+    const driftedSection = readme.replace(
+      "**Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026)",
+      "**Readiness vs plan:** Active - Hardening (50 %, estimated by Gemini 4 Neon on 29.11.2026)",
+    );
+    expect(readinessFindings(map.components, driftedSection)).toEqual([
+      'README.md: section "## 01 / AEP Base Node" lacks "**Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026)"',
+    ]);
   });
 });

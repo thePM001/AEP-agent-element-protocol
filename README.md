@@ -97,26 +97,33 @@ flowchart TB
   RUN --> RECORD
 ```
 
-| No | Component | What it is | Home folder | README |
-|----|-----------|------------|-------------|--------|
-| 01 | AEP Base Node | The local governance kernel that opens every sealed capsule, judges it and applies only the allowed action | `AEP-Base-Node/` | [README](AEP-Base-Node/README.md) |
-| 02 | UCB | The Universal Connect Bridge, the airlock through which the work of an external system reaches the Base Node as a sealed capsule | `AEP-Base-Node/AEP-Docks/ucb/` | [README](AEP-Base-Node/AEP-Docks/ucb/README.md) |
-| 03 | One Validation Envelope | The one container in which every validation target of an action is checked in a single pass | `AEP-Components/envelope/` | [README](AEP-Components/envelope/README.md) |
-| 04 | Admit Gate | The pass in which every wall of an action is collected and judged together, with deny as the default | `AEP-Components/admit/` | [README](AEP-Components/admit/README.md) |
-| 05 | Graph Engine | The workflow runner behind every run, with a checkpoint after each node | `AEP-Components/graph-engine/` | [README](AEP-Components/graph-engine/README.md) |
-| 06 | GAP | Governed Agentic Programming, the instruction language of every policy and agent profile | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
-| 07 | dynAEP | The runtime for time rules and causal event order, with the hyperlattice as its policy wrap | `AEP-Components/dynAEP/` | [README](AEP-Components/dynAEP/README.md) |
-| 08 | Lattice Channels | The encrypted transport on which every message travels to the Base Node as a sealed capsule | `AEP-Components/lattice-channels/` | [README](AEP-Components/lattice-channels/README.md) |
-| 09 | Evidence Ledger | The hash chained audit record with Merkle proofs for a later reader to verify | `AEP-Components/evidence-ledger/` | [README](AEP-Components/evidence-ledger/README.md) |
-| 10 | Base Node Pulse | The compiled 1000 ms interval, which freezes a capsule at its seal before the checks run | `AEP-Components/base-node-pulse/` | [README](AEP-Components/base-node-pulse/README.md) |
-| 11 | CAWs | The host sandboxes in which an agent process runs under the written policy. The Rust CAW runs each command in gVisor, on the host or in the Docker image | `AEP-CAWs-RustGvisor/` | [README](AEP-CAWs-RustGvisor/README.md) |
-| 12 | Scanners | The content scanners, which read the text of a proposal for secrets, personal data, injection and more | `AEP-Components/scanners/` | [README](AEP-Components/scanners/README.md) |
-| 13 | AgentMesh | The identity layer with local issuance of certificates and identifiers for agents, built by the crate in `AEP-Components/agentmesh/crate/` | `AEP-Components/agentmesh/` | [README](AEP-Components/agentmesh/README.md) |
-| 14 | Economics | Cost estimation before a model call, budget caps and x402 payments | `AEP-Components/economics/` | [README](AEP-Components/economics/README.md) |
-| 15 | Lattice Memory | The record of the verdicts of the Admit Gate with attractors of the accepted shapes, kept for audit and health telemetry | `AEP-Components/lattice-memory/` | [README](AEP-Components/lattice-memory/README.md) |
-| 16 | Intent Ledger | The append-only record linking the declared intent of a code change to its commit | `AEP-Components/intent-ledger/` | [README](AEP-Components/intent-ledger/README.md) |
-| 17 | Model Gateway | The governed route for model calls to several providers, with checks on the stream | `AEP-Components/model-gateway/` | [README](AEP-Components/model-gateway/README.md) |
-| 18 | TLA+ | The formal models of the kernel rules and the checker for their shape | `AEP-Components/tla/` | [README](AEP-Components/tla/README.md) |
+Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.2026):
+
+- **Active - Hardening**: Live and wired in the default runtime; core architecture works while specific security or edge-case hardening items remain open.
+- **Active - Partial**: Live for a core subset of the concept; major planned features or parity gaps remain open.
+- **Standalone / Early**: Working library or CLI with tests; unwired from the default Base Node runtime and missing key planned enforcement.
+- **Prototype / Unwired**: Early code or skeleton with zero production callers and major unbuilt capabilities vs plan.
+
+| No | Component | Readiness | Vs plan | What it is | Home folder | README |
+|----|-----------|-----------|---------|------------|-------------|--------|
+| 01 | AEP Base Node | Active - Hardening | 80 % | The local governance kernel that opens every sealed capsule, judges it and applies only the allowed action | `AEP-Base-Node/` | [README](AEP-Base-Node/README.md) |
+| 02 | UCB | Active - Partial | 65 % | The Universal Connect Bridge, the airlock through which the work of an external system reaches the Base Node as a sealed capsule | `AEP-Base-Node/AEP-Docks/ucb/` | [README](AEP-Base-Node/AEP-Docks/ucb/README.md) |
+| 03 | One Validation Envelope | Active - Partial | 70 % | The one container in which every validation target of an action is checked in a single pass | `AEP-Components/envelope/` | [README](AEP-Components/envelope/README.md) |
+| 04 | Admit Gate | Active - Partial | 70 % | The pass in which every wall of an action is collected and judged together, with deny as the default | `AEP-Components/admit/` | [README](AEP-Components/admit/README.md) |
+| 05 | Graph Engine | Prototype / Unwired | 35 % | The workflow runner behind every run, with a checkpoint after each node | `AEP-Components/graph-engine/` | [README](AEP-Components/graph-engine/README.md) |
+| 06 | GAP | Active - Partial | 65 % | Governed Agentic Programming, the instruction language of every policy and agent profile | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
+| 07 | dynAEP | Active - Partial | 40 % | The runtime for time rules and causal event order, with the hyperlattice as its policy wrap | `AEP-Components/dynAEP/` | [README](AEP-Components/dynAEP/README.md) |
+| 08 | Lattice Channels | Active - Hardening | 80 % | The encrypted transport on which every message travels to the Base Node as a sealed capsule | `AEP-Components/lattice-channels/` | [README](AEP-Components/lattice-channels/README.md) |
+| 09 | Evidence Ledger | Standalone / Early | 40 % | The hash chained audit record with Merkle proofs for a later reader to verify | `AEP-Components/evidence-ledger/` | [README](AEP-Components/evidence-ledger/README.md) |
+| 10 | Base Node Pulse | Active - Hardening | 80 % | The compiled 1000 ms interval, which freezes a capsule at its seal before the checks run | `AEP-Components/base-node-pulse/` | [README](AEP-Components/base-node-pulse/README.md) |
+| 11 | CAWs | Active - Hardening | 70 % | The host sandboxes in which an agent process runs under the written policy. The Rust CAW runs each command in gVisor, on the host or in the Docker image | `AEP-CAWs-RustGvisor/` | [README](AEP-CAWs-RustGvisor/README.md) |
+| 12 | Scanners | Standalone / Early | 40 % | The content scanners, which read the text of a proposal for secrets, personal data, injection and more | `AEP-Components/scanners/` | [README](AEP-Components/scanners/README.md) |
+| 13 | AgentMesh | Active - Partial | 65 % | The identity layer with local issuance of certificates and identifiers for agents, built by the crate in `AEP-Components/agentmesh/crate/` | `AEP-Components/agentmesh/` | [README](AEP-Components/agentmesh/README.md) |
+| 14 | Economics | Standalone / Early | 35 % | Cost estimation before a model call, budget caps and x402 payments | `AEP-Components/economics/` | [README](AEP-Components/economics/README.md) |
+| 15 | Lattice Memory | Active - Partial | 55 % | The record of the verdicts of the Admit Gate with attractors of the accepted shapes, kept for audit and health telemetry | `AEP-Components/lattice-memory/` | [README](AEP-Components/lattice-memory/README.md) |
+| 16 | Intent Ledger | Prototype / Unwired | 30 % | The append-only record linking the declared intent of a code change to its commit | `AEP-Components/intent-ledger/` | [README](AEP-Components/intent-ledger/README.md) |
+| 17 | Model Gateway | Prototype / Unwired | 35 % | The governed route for model calls to several providers, with checks on the stream | `AEP-Components/model-gateway/` | [README](AEP-Components/model-gateway/README.md) |
+| 18 | TLA+ | Active - Partial | 55 % | The formal models of the kernel rules and the checker for their shape | `AEP-Components/tla/` | [README](AEP-Components/tla/README.md) |
 
 ## Quick start
 
@@ -187,6 +194,8 @@ flowchart TB
 
 **What ships in 2.9:** The daemon `aep-base-node` listens on four Unix socket docks named inference, validation, regulation and future. It verifies each sealed capsule, keeps it for one pulse, judges every wall in one pass, writes the runtime ledger and only then applies the action. The Data Dock serves admitted records as JSON on port 8413. The component registry, the Agent Control Hub and the Potomitan mesh crate live in the same folder. The Potomitan crate ships a packet plane with tests. The shipped daemon reads the mesh peer file and reports the mesh mode in its health answer. Mesh traffic from the daemon is planned. A multi base node mode exists as an optional experimental crate outside the default build.
 
+**Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026) - Live daemon with four docks, ML-KEM/ML-DSA, Hub and Data Dock; rate-limit order, TLS handshake timeout, Data Dock async offload, Potomitan packet authentication and multi-node federation remain open.
+
 **Where it lives:** [`AEP-Base-Node/`](AEP-Base-Node/) with the crate in `AEP-Base-Node/AEP-Crate/`, plus `AEP-Components/kernel-types/`, `AEP-Components/live-entry/`, `AEP-Components/one-live-evaluation/` and `AEP-Components/wall-set-backpressure/`.
 
 **Run and test:** `cargo build --release -p aep-base-node`, `./rust/target/release/aep-base-node --self-test` and `cargo test -p aep-base-node --lib`. The component README has the detail: [`AEP-Base-Node/README.md`](AEP-Base-Node/README.md).
@@ -206,6 +215,8 @@ flowchart LR
 
 **What ships in 2.9:** The service `aep-ucb` listens on port 8412 with key authentication. Every ingest needs a task manifest, the written contract of the external agent. UCB invents none: without a manifest the ingest is refused. Each ingest check runs in a separate process confined by a seccomp filter. UCB also ships model delegation, rollback of the last journal record, an egress proxy bound to the manifest and an MCP adapter. Components of this tree talk to the Base Node docks directly, so UCB is optional and `UCB=0` turns it off. The page describes UCB as the foundation of the internal docking ports. In this tree the internal docks are Unix sockets of the Base Node and the shared foundation is planned.
 
+**Readiness vs plan:** Active - Partial (65 %, estimated by Gemini 4 Neon on 29.11.2026) - Live airlock with seccomp-confined validator and signed manifests; egress Admit gating, delegate perimeter defaults, fuller perimeter scanning and the shared internal dock foundation remain open.
+
 **Where it lives:** [`AEP-Base-Node/AEP-Docks/ucb/`](AEP-Base-Node/AEP-Docks/ucb/), the dock specs in `AEP-Base-Node/AEP-Docks/`, plus `AEP-Components/dock-line-reader/`, `AEP-Components/dock-post-beat-collect/`, `AEP-Components/dock-request-poison/` and `AEP-Components/egress-address/`.
 
 **Run and test:** `cargo build --release -p aep-ucb` and `cargo test -p aep-ucb`. The component README has the detail: [`AEP-Base-Node/AEP-Docks/ucb/README.md`](AEP-Base-Node/AEP-Docks/ucb/README.md).
@@ -222,6 +233,8 @@ flowchart LR
 ```
 
 **What ships in 2.9:** The crate `aep-envelope` evaluates 15 walls for each action: membership and parents in the action lattice, agent permission, writing, scene, time, channel dock, session rate, the scanner result, three policy walls, covenant tools, causal sequence and the anomaly forecast. A missing scene, timestamp or sequence number closes a wall. The crate `aep-evaluation-chain` derives a record of 15 named rows from the same evaluation for a later reader.
+
+**Readiness vs plan:** Active - Partial (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rust 15-wall envelope is live; rate.session and output ceiling enforcement, negative sequence handling, JS-to-Rust parity and evaluation-chain runtime wiring remain open.
 
 **Where it lives:** [`AEP-Components/envelope/`](AEP-Components/envelope/), plus `AEP-Components/envelope-walls/`, `AEP-Components/evaluation-chain/` and `AEP-Components/unbound-field-close/`.
 
@@ -243,6 +256,8 @@ flowchart LR
 
 **What ships in 2.9:** The crate `aep-admit` contains the one collect-all function for every caller. The writing rules, the agent permissions written in GAP, the time bounds, the channel order, the window budgets and the policy files of `AEP-Policy-System/reference/` compile into walls of the same pass. Covenants are the permit, forbid and require rules of an agent. They belong to this component together with the data permission system. An empty action lattice closes the membership wall, so nothing passes without written rules.
 
+**Readiness vs plan:** Active - Partial (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rust Admit Gate is live with signer binding, writing walls, temporal bounds and windowed budget caps; mandatory channel policy binding, non-opt-in LRP walls, closed unknown invariants, full 11-rule JS parity and covenant hardening remain open.
+
 **Where it lives:** [`AEP-Components/admit/`](AEP-Components/admit/), plus `AEP-Components/admit-budget-window/`, `AEP-Components/admit-channel-order-walls/`, `AEP-Components/admit-live-dock/`, `AEP-Components/admit-temporal-bounds/`, `AEP-Components/admit-writing-walls/`, `AEP-Components/policy-system-admit/`, `AEP-Components/covenant/` and `AEP-Components/permissions/`.
 
 **Run and test:** `cargo test -p aep-admit -p aep-admit-live-dock` and `npx vitest run AEP-Components/admit`. The component README has the detail: [`AEP-Components/admit/README.md`](AEP-Components/admit/README.md).
@@ -261,6 +276,8 @@ flowchart LR
 ```
 
 **What ships in 2.9:** `GraphEngine` in TypeScript with five node types: action, decision, wait, parallel and loop. A node starts only after the admit function of the engine allows it and an engine without such a function runs nothing. Loops are bounded, retries back off and a wait node can time out to an escalation. The engine owns no graph state and it does not replace the kernel check. Task decomposition, session state, the kill switch and the recovery engine belong to this component.
+
+**Readiness vs plan:** Prototype / Unwired (35 %, estimated by Gemini 4 Neon on 29.11.2026) - Standalone TypeScript runner with zero default daemon callers; parallel branch execution, stateful checkpoint resume, non-loop cycle rejection and decomposition/session/recovery hardening remain open.
 
 **Where it lives:** [`AEP-Components/graph-engine/`](AEP-Components/graph-engine/), plus `AEP-Components/decomposition/`, `AEP-Components/session/` and `AEP-Components/recovery/`.
 
@@ -282,6 +299,8 @@ flowchart LR
 ```
 
 **What ships in 2.9:** The GAP meta-schema in version 1.3 with six composition types: atomic, sequence, conditional, loop, parallel and abstraction. The tree ships reference policies, a compiler from GAP profiles to CAW sandbox settings, transpilers to OPA Rego and Cedar, a YAML policy importer, the Policy Builder and the Schema Builder. The schema has the fields for self-generation and the builders estimate rules from data. A runtime with self-generation of policies through LRT and MLE is planned.
+
+**Readiness vs plan:** Active - Partial (65 %, estimated by Gemini 4 Neon on 29.11.2026) - GAP v1.3 profile crate, CAW profile compiler and byte-pinned gapc check are live; full runtime schema validation, top-level .gap normalization and policy-engine plus transpiler wiring remain open.
 
 **Where it lives:** [`AEP-Components/gap/`](AEP-Components/gap/) and [`AEP-Policy-System/`](AEP-Policy-System/), plus `AEP-Components/gap-schema-profile-v13/`, `AEP-Components/policy-engine/` and `AEP-Components/policy-leftover-skins/`.
 
@@ -314,6 +333,8 @@ flowchart LR
 
 **What ships in 2.9:** The Action Lattice, the one live graph of actions with their parents and constraints, in TypeScript with a Rust crate beside it. Events pass time checks and causal order checks. Observers bring in webhook, SSE and poll events. The hyperlattice is the wrap around one governed system: scene, action paths, written policy, compliance modules and dock channels are nodes and edges of one graph and all of them must pass together. A wrap coverage report lists which parts of a deployment sit inside the wrap. The 1000 ms kernel wait belongs to the Base Node Pulse (10) and is no dynAEP setting.
 
+**Readiness vs plan:** Active - Partial (40 %, estimated by Gemini 4 Neon on 29.11.2026) - EDE lifecycle wall, hyperlattice boot check and wrap coverage are live; standalone CLI clock setup, YAML constraint enforcement, observer wiring and planned bridge/clock/causal-store/forecast classes remain open.
+
 **Where it lives:** [`AEP-Components/dynAEP/`](AEP-Components/dynAEP/), plus `AEP-Components/hyperlattice/`, `AEP-Components/named-surfaces/` and `AEP-Components/wrap-coverage/`. The guide for a domain of your own is [`CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md).
 
 **Run and test:** `npx vitest run AEP-Components/dynAEP AEP-Components/hyperlattice` and `cargo test -p aep-dynaep`. The component README has the detail: [`AEP-Components/dynAEP/README.md`](AEP-Components/dynAEP/README.md).
@@ -345,6 +366,8 @@ flowchart TB
 
 **What ships in 2.9:** The crate `aep-lattice-channel` seals and opens capsules with ML-KEM-768 for the key exchange, AES-256-GCM for the content and ML-DSA-65 for the signature. A dock accepts sealed capsules only. A plain ping, event or register message is refused and logged as an attempt to bypass the seal. The same capsule bytes are never judged twice. JavaScript helpers seal capsules for clients and send outbound web requests of an agent through the Base Node.
 
+**Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026) - Pure-Rust ML-KEM/ML-DSA/AES-GCM v2 framing and DNS-pinned gated fetch are live; secret zeroization, no-proxy enforcement, encoded path normalization, JS TLS helper hardening and wasm-lattice wiring remain open.
+
 **Where it lives:** [`AEP-Components/lattice-channels/`](AEP-Components/lattice-channels/), plus `AEP-Components/lattice-crypto/` and `AEP-Components/lattice-gated-fetch/`.
 
 **Run and test:** `cargo test -p aep-lattice-channel -p aep-lattice-crypto` and `npx vitest run AEP-Components/lattice-channels`. The component README has the detail: [`AEP-Components/lattice-channels/README.md`](AEP-Components/lattice-channels/README.md).
@@ -365,6 +388,8 @@ flowchart LR
 
 **What ships in 2.9:** A SHA-256 hash chain with verification, Merkle trees with proofs for single entries, ML-DSA-65 signatures, a queue for external timestamps, an offline ledger with later sync and a rollback manager with compensation plans. Proof bundles pack a session for a third party and include the reliability index theta. An OpenTelemetry exporter ships with it. The runtime ledger of the kernel is the SQLite lattice log of the Base Node (01) and this component is a capability beside it.
 
+**Readiness vs plan:** Standalone / Early (40 %, estimated by Gemini 4 Neon on 29.11.2026) - Base Node uses its own SQLite runtime ledger; TypeScript Evidence Ledger is optional and proof-bundle, rollback, offline sync, timestamp queue and telemetry remain standalone modules needing integrity hardening.
+
 **Where it lives:** [`AEP-Components/evidence-ledger/`](AEP-Components/evidence-ledger/), plus `AEP-Components/proof-bundle/` and `AEP-Components/telemetry/`.
 
 **Run and test:** Run `npx vitest run AEP-Components/evidence-ledger AEP-Components/proof-bundle AEP-Components/telemetry` from the repository root. The component README has the detail: [`AEP-Components/evidence-ledger/README.md`](AEP-Components/evidence-ledger/README.md).
@@ -384,6 +409,8 @@ flowchart LR
 
 **What ships in 2.9:** The crate `aep-base-node-pulse` with the compiled constants: a hold of 1000 ms, an allowed clock drift of 50 ms and a maximum age of 5000 ms. A timestamp ahead of the Base Node clock by more than the drift is refused. A timestamp older than the age is refused too. The queue has room for 256 capsules and one signer may fill at most half of it. The wait is no environment variable and no configuration key. A builder who wants another wait rebuilds the Base Node.
 
+**Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026) - Compiled 1000 ms hold, frozen snapshot checks and queue caps are live in Base Node; signed drift overflow guards, concurrent beat serialization, monotonic hold timing and a standalone CLI binary remain open.
+
 **Where it lives:** The whole component lives in the one folder [`AEP-Components/base-node-pulse/`](AEP-Components/base-node-pulse/) and no other folder belongs to it.
 
 **Run and test:** Run `cargo test -p aep-base-node-pulse` from the repository root. The component README has the detail: [`AEP-Components/base-node-pulse/README.md`](AEP-Components/base-node-pulse/README.md).
@@ -393,6 +420,8 @@ flowchart LR
 **What it is:** CAWs (Containerized Agentic Workflows) are the sandboxes on the host in which an agent process runs. A CAW confines the shell commands, files, network connections and processes of the agent under the written policy.
 
 **What ships in 2.9:** The Rust CAW. The program `aep-caw` runs every agent command inside gVisor (`runsc`, systrap platform) as a user that is not root, after the kernel dock of the Base Node admitted a sealed ping. Profiles, egress policies and toolsets are written in GAP (06). Every denied file, program or destination is an event in a hash chained audit log. The Go CAW of earlier releases is retired. The CI job `caw-gvisor` proves the sandbox on a GitHub runner and `THREAT_MODEL.md` Layer 4 names the check behind every claim.
+
+**Readiness vs plan:** Active - Hardening (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rootless Rust gVisor sandbox, pinned rootfs, DNS-pinned egress and hash-chained audit are live; full command authorization at the kernel dock, read-only egress socket mount, file masks, HTTP proxy hardening, memory/CPU rlimits and intercept/mcp-security wiring remain open.
 
 **Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus `AEP-Components/isolation/`, `AEP-Components/intercept/`, `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
 
@@ -412,6 +441,8 @@ flowchart LR
 
 **What ships in 2.9:** A pipeline of 13 scanners in TypeScript: personal data (PII), injection, prompt injection, supply chain, secrets, jailbreak, toxicity, URLs, data profile, predictions, brand, regulatory wording and temporal claims. A scanner error fails the pipeline and never counts as a clean result. One shared rule table feeds the scanners and the kernel. The page lists eleven threat vectors under partly different names and the README of the component maps both lists.
 
+**Readiness vs plan:** Standalone / Early (40 %, estimated by Gemini 4 Neon on 29.11.2026) - Thirteen TypeScript scanners run only where TypeScript callers invoke them; Rust Admit reads budget sensitivity weights only while full in-kernel scanning, Unicode/encoding normalization, ReDoS hardening and broader credential patterns remain open.
+
 **Where it lives:** The whole component lives in the one folder [`AEP-Components/scanners/`](AEP-Components/scanners/) and no other folder belongs to it.
 
 **Run and test:** Run `npx vitest run AEP-Components/scanners` from the repository root. The component README has the detail: [`AEP-Components/scanners/README.md`](AEP-Components/scanners/README.md).
@@ -421,6 +452,8 @@ flowchart LR
 **What it is:** AgentMesh gives each agent an identity issued on the local node. The Base Node and the docks use it to know which agent signed a capsule.
 
 **What ships in 2.9:** The crate `aep-agentmesh` issues X.509 workload certificates from a local certificate authority, writes `did:aep` identifier documents and builds the mTLS settings for Lattice Channel endpoints over TCP. Issuance is local: no external certificate authority and no attestation by other nodes takes part. The TypeScript identity manager adds Ed25519 keys with a challenge and response.
+
+**Readiness vs plan:** Active - Partial (65 %, estimated by Gemini 4 Neon on 29.11.2026) - Local CA, X.509 expiry/reissue and Rustls mTLS are live in Base Node; mTLS peer-to-frame agent binding, EKU/KeyUsage separation, revocation, SPIFFE Workload API and trusted TypeScript identity verification remain open.
 
 **Where it lives:** [`AEP-Components/agentmesh/`](AEP-Components/agentmesh/), plus `AEP-Components/agentmesh-local-issuance/` and `AEP-Components/identity/`.
 
@@ -432,6 +465,8 @@ flowchart LR
 
 **What ships in 2.9:** A TypeScript library with a price catalog, a cost estimator, a budget enforcer with daily and monthly periods, a limiter for concurrent requests, provider selection by weight or latency, a fallback to a healthy provider and the x402 verify and settle flow. The Model Gateway (17) calls these hooks before and after each model call.
 
+**Readiness vs plan:** Standalone / Early (35 %, estimated by Gemini 4 Neon on 29.11.2026) - Economics hooks are optional on the TypeScript Model Gateway; latency routing is planned, spaceless token estimation and budget edge cases need hardening and x402, balance and model-mapping remain standalone libraries.
+
 **Where it lives:** The whole component lives in the one folder [`AEP-Components/economics/`](AEP-Components/economics/) and no other folder belongs to it.
 
 **Run and test:** Run `npx vitest run AEP-Components/economics` from the repository root. The component README has the detail: [`AEP-Components/economics/README.md`](AEP-Components/economics/README.md).
@@ -442,6 +477,8 @@ flowchart LR
 
 **What ships in 2.9:** Two pure Rust crates with no database engine and no C code. `aep-lattice-memory-core` computes the shape digest, a 256 bit SimHash, the attractors, the route hint and the exact-match memo. `aep-lattice-memory` stores one append-only log file per domain and ships the program `aep-lattice-memory`. The AEP Base Node (01) hands every verdict of Admit to a bounded queue after the verdict is written. One thread writes the records. The queue never holds a verdict back: it takes every verdict it has room for and counts the ones it drops. The health answer shows the gap to the Evidence Ledger (09). Admit reads one thing, a memo of the writing walls for byte identical text. Every verdict is the same with and without memory.
 
+**Readiness vs plan:** Active - Partial (55 %, estimated by Gemini 4 Neon on 29.11.2026) - Pure-Rust append-only logs, snapshots and in-process ExactMemo are live in Base Node; shutdown anchoring order, full-chain prefix verification, single-pass writing walls, unused background attractor scans and 2x novel-shape scaling remain open.
+
 **Where it lives:** The whole component lives in the one folder [`AEP-Components/lattice-memory/`](AEP-Components/lattice-memory/). The Base Node side is `AEP-Base-Node/AEP-Crate/src/lattice_memory.rs`.
 
 **Run and test:** Run `cargo test -p aep-lattice-memory-core -p aep-lattice-memory` from the repository root. The component README has the detail: [`AEP-Components/lattice-memory/README.md`](AEP-Components/lattice-memory/README.md).
@@ -451,6 +488,8 @@ flowchart LR
 **What it is:** The Intent Ledger is the provenance record for code changes. A coding agent first declares what it intends to change and the ledger later links the commit to this declaration.
 
 **What ships in 2.9:** An append-only file with a hash chain of solidify records, the records written when a declared change lands as a commit. A chain check, an explain view per intent and a similarity search over past intents through Lattice Memory (15) ship with it. The intent drift detector compares the actions of an agent with its baseline. The page describes commits verified through semantic topology. This tree links commits to intents by record and hash. The semantic verification is planned.
+
+**Readiness vs plan:** Prototype / Unwired (30 %, estimated by Gemini 4 Neon on 29.11.2026) - Provenance JSON library and Lattice Memory knot helper ship in the tree; the documented CLI commands, automatic git commit linking, path-containment and chain-integrity fixes and absolute-path drift detection remain open.
 
 **Where it lives:** [`AEP-Components/intent-ledger/`](AEP-Components/intent-ledger/), plus `AEP-Components/intent/`.
 
@@ -471,6 +510,8 @@ flowchart LR
 
 **What ships in 2.9:** `GovernedModelGateway` in TypeScript with adapters for Anthropic, OpenAI, Ollama and any endpoint with the OpenAI interface. The gateway evaluates the policy before the call, scans the output, writes to the Evidence Ledger (09) and can abort a stream on a violation. The hooks of Economics (14) add the budget check, the concurrency limit and the provider fallback.
 
+**Readiness vs plan:** Prototype / Unwired (35 %, estimated by Gemini 4 Neon on 29.11.2026) - Standalone TypeScript gateway with four provider adapters and zero default runtime callers; pre-call policy enforcement, streaming module wiring, redacted abort logging, baseUrl allowlists and recovery billing remain open.
+
 **Where it lives:** [`AEP-Components/model-gateway/`](AEP-Components/model-gateway/), plus `AEP-Components/streaming/`.
 
 **Run and test:** Run `npx vitest run AEP-Components/model-gateway AEP-Components/streaming` from the repository root. The component README has the detail: [`AEP-Components/model-gateway/README.md`](AEP-Components/model-gateway/README.md).
@@ -480,6 +521,8 @@ flowchart LR
 **What it is:** TLA+ is a language for formal models of a system. AEP writes the central kernel rules as TLA+ models, so a model checker can search every state of a rule for a violation.
 
 **What ships in 2.9:** Five models: AdmitConjunction, DockPulse, WrapComplete, TemporalBounds and LastApplied. Every configuration switches the deadlock check on and names safety invariants and liveness properties and every specification states weak fairness. TLC checks each model exhaustively for the finite instance its configuration names, so a passing run proves the invariants, the liveness properties under that fairness and freedom from deadlock of the model. The models abstract the kernel rules and the Rust kernel remains normative. The checker `aep-tla-verify` tests the shape and the configuration walls of every model in each run and runs TLC when the profile `AEP_TLA_PROFILE` is `warn` or `strict`. Eight mutants that each break one rule must fail the model check. The public Docker image installs neither TLC nor Apalache and no CI job runs TLC yet. The conformance battery and the handshake verification belong to this component.
+
+**Readiness vs plan:** Active - Partial (55 %, estimated by Gemini 4 Neon on 29.11.2026) - Conformance runner, hostile corpus and static TLA+ shape checks run in CI; automated TLC execution in CI, tighter model-to-Rust alignment, live rate-limit conformance testing and signed verification handshakes remain open.
 
 **Where it lives:** [`AEP-Components/tla/`](AEP-Components/tla/), plus `AEP-Components/verification/` and `AEP-Components/conformance/`.
 
@@ -502,7 +545,7 @@ Four folders under `AEP-Components/` serve more than one component:
 |-----------|------|
 | [`AEP-Base-Node/`](AEP-Base-Node/) | Kernel: daemon, registry, Potomitan mesh, Agent Control Hub and the docks with UCB |
 | [`AEP-Components/`](AEP-Components/) | Protocol components and the component map |
-| [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) | CAW host sandboxes, component 11. In this release it holds only its README: the Rust CAW with gVisor lands here |
+| [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) | Rust CAW host sandboxes running agent commands inside gVisor, component 11 |
 | [`AEP-Policy-System/`](AEP-Policy-System/) | GAP policies, presets, Policy Builder and Schema Builder |
 | [`AEP-User-Experience/`](AEP-User-Experience/) | Harness, operator documents and examples |
 | [`AEP-Research-Paper/`](https://github.com/thePM001/AEP-agent-element-protocol/blob/main/AEP-Research-Paper/) | DAL-AEP research paper assets (PDF + OTS proof) |

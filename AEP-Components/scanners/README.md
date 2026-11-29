@@ -1,6 +1,6 @@
 # 12 / Scanners
 
-Status: normative. Stability: evolving. The scanners are pattern lists that the shared rule table still changes.
+Status: normative. Stability: evolving. The scanners are pattern lists that the shared rule table still changes. Readiness: Standalone / Early (40 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
 
 ## What it is
 
@@ -66,6 +66,7 @@ The page lists eleven threat vectors. This table maps them to the scanners of th
 
 ## Limits
 
+- Readiness vs plan: Standalone / Early (40 %, estimated by Gemini 4 Neon on 29.11.2026). The 13 TypeScript scanners run only where TypeScript callers invoke them; Rust Admit currently consumes sensitivity classes from `scan-rule-table.json` via the budget window wall while full in-kernel scanning and Unicode/encoding normalization remain open.
 - The scanners match patterns. They are no proof of safe content.
 - A scanner finding is one wall. The verdict is the Admit Gate (04).
 - The scanners run where a caller invokes them. The page describes all scanners inside one validation interval of the kernel. In this tree the kernel reads the scanner result as a wall and a scanner run inside the Base Node Pulse (10) is planned.

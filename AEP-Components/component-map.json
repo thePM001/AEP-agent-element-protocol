@@ -19,7 +19,12 @@
         "AEP-Components/live-entry",
         "AEP-Components/one-live-evaluation",
         "AEP-Components/wall-set-backpressure"
-      ]
+      ],
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 80,
+      "readiness_note": "Live daemon with four docks, ML-KEM/ML-DSA, Hub and Data Dock; rate-limit order, TLS handshake timeout, Data Dock async offload, Potomitan packet authentication and multi-node federation remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "02",
@@ -34,7 +39,12 @@
         "AEP-Components/dock-post-beat-collect",
         "AEP-Components/dock-request-poison",
         "AEP-Components/egress-address"
-      ]
+      ],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 65,
+      "readiness_note": "Live airlock with seccomp-confined validator and signed manifests; egress Admit gating, delegate perimeter defaults, fuller perimeter scanning and the shared internal dock foundation remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "03",
@@ -46,7 +56,12 @@
         "AEP-Components/envelope-walls",
         "AEP-Components/evaluation-chain",
         "AEP-Components/unbound-field-close"
-      ]
+      ],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 70,
+      "readiness_note": "Rust 15-wall envelope is live; rate.session and output ceiling enforcement, negative sequence handling, JS-to-Rust parity and evaluation-chain runtime wiring remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "04",
@@ -63,7 +78,12 @@
         "AEP-Components/policy-system-admit",
         "AEP-Components/covenant",
         "AEP-Components/permissions"
-      ]
+      ],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 70,
+      "readiness_note": "Rust Admit Gate is live with signer binding, writing walls, temporal bounds and windowed budget caps; mandatory channel policy binding, non-opt-in LRP walls, closed unknown invariants, full 11-rule JS parity and covenant hardening remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "05",
@@ -75,7 +95,12 @@
         "AEP-Components/decomposition",
         "AEP-Components/session",
         "AEP-Components/recovery"
-      ]
+      ],
+      "readiness_level": "Prototype / Unwired",
+      "readiness_percent": 35,
+      "readiness_note": "Standalone TypeScript runner with zero default daemon callers; parallel branch execution, stateful checkpoint resume, non-loop cycle rejection and decomposition/session/recovery hardening remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "06",
@@ -88,7 +113,12 @@
         "AEP-Components/policy-engine",
         "AEP-Components/policy-leftover-skins",
         "AEP-Policy-System"
-      ]
+      ],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 65,
+      "readiness_note": "GAP v1.3 profile crate, CAW profile compiler and byte-pinned gapc check are live; full runtime schema validation, top-level .gap normalization and policy-engine plus transpiler wiring remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "07",
@@ -100,7 +130,12 @@
         "AEP-Components/hyperlattice",
         "AEP-Components/named-surfaces",
         "AEP-Components/wrap-coverage"
-      ]
+      ],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 40,
+      "readiness_note": "EDE lifecycle wall, hyperlattice boot check and wrap coverage are live; standalone CLI clock setup, YAML constraint enforcement, observer wiring and planned bridge/clock/causal-store/forecast classes remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "08",
@@ -111,7 +146,12 @@
       "folders": [
         "AEP-Components/lattice-crypto",
         "AEP-Components/lattice-gated-fetch"
-      ]
+      ],
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 80,
+      "readiness_note": "Pure-Rust ML-KEM/ML-DSA/AES-GCM v2 framing and DNS-pinned gated fetch are live; secret zeroization, no-proxy enforcement, encoded path normalization, JS TLS helper hardening and wasm-lattice wiring remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "09",
@@ -122,7 +162,12 @@
       "folders": [
         "AEP-Components/proof-bundle",
         "AEP-Components/telemetry"
-      ]
+      ],
+      "readiness_level": "Standalone / Early",
+      "readiness_percent": 40,
+      "readiness_note": "Base Node uses its own SQLite runtime ledger; TypeScript Evidence Ledger is optional and proof-bundle, rollback, offline sync, timestamp queue and telemetry remain standalone modules needing integrity hardening.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "10",
@@ -130,7 +175,12 @@
       "home": "AEP-Components/base-node-pulse",
       "readme": "AEP-Components/base-node-pulse/README.md",
       "summary": "The compiled 1000 ms interval that freezes a capsule at its seal before the checks run.",
-      "folders": []
+      "folders": [],
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 80,
+      "readiness_note": "Compiled 1000 ms hold, frozen snapshot checks and queue caps are live in Base Node; signed drift overflow guards, concurrent beat serialization, monotonic hold timing and a standalone CLI binary remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "11",
@@ -143,7 +193,12 @@
         "AEP-Components/intercept",
         "AEP-Components/mcp-security",
         "AEP-Components/caw-cve-demo-trees"
-      ]
+      ],
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 70,
+      "readiness_note": "Rootless Rust gVisor sandbox, pinned rootfs, DNS-pinned egress and hash-chained audit are live; full command authorization at the kernel dock, read-only egress socket mount, file masks, HTTP proxy hardening, memory/CPU rlimits and intercept/mcp-security wiring remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "12",
@@ -151,7 +206,12 @@
       "home": "AEP-Components/scanners",
       "readme": "AEP-Components/scanners/README.md",
       "summary": "The content scanners that read the text of a proposal for secrets, personal data, injection and more.",
-      "folders": []
+      "folders": [],
+      "readiness_level": "Standalone / Early",
+      "readiness_percent": 40,
+      "readiness_note": "Thirteen TypeScript scanners run only where TypeScript callers invoke them; Rust Admit reads budget sensitivity weights only while full in-kernel scanning, Unicode/encoding normalization, ReDoS hardening and broader credential patterns remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "13",
@@ -162,7 +222,12 @@
       "folders": [
         "AEP-Components/agentmesh-local-issuance",
         "AEP-Components/identity"
-      ]
+      ],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 65,
+      "readiness_note": "Local CA, X.509 expiry/reissue and Rustls mTLS are live in Base Node; mTLS peer-to-frame agent binding, EKU/KeyUsage separation, revocation, SPIFFE Workload API and trusted TypeScript identity verification remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "14",
@@ -170,7 +235,12 @@
       "home": "AEP-Components/economics",
       "readme": "AEP-Components/economics/README.md",
       "summary": "Cost estimation before a model call, budget caps and x402 payments.",
-      "folders": []
+      "folders": [],
+      "readiness_level": "Standalone / Early",
+      "readiness_percent": 35,
+      "readiness_note": "Economics hooks are optional on the TypeScript Model Gateway; latency routing is planned, spaceless token estimation and budget edge cases need hardening and x402, balance and model-mapping remain standalone libraries.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "15",
@@ -178,7 +248,12 @@
       "home": "AEP-Components/lattice-memory",
       "readme": "AEP-Components/lattice-memory/README.md",
       "summary": "The record of every verdict of the Admit Gate with attractors of the accepted shapes, kept for audit, health telemetry and a route hint.",
-      "folders": []
+      "folders": [],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 55,
+      "readiness_note": "Pure-Rust append-only logs, snapshots and in-process ExactMemo are live in Base Node; shutdown anchoring order, full-chain prefix verification, single-pass writing walls, unused background attractor scans and 2x novel-shape scaling remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "16",
@@ -188,7 +263,12 @@
       "summary": "The append-only record that links the declared intent of a code change to the commit that carried it out.",
       "folders": [
         "AEP-Components/intent"
-      ]
+      ],
+      "readiness_level": "Prototype / Unwired",
+      "readiness_percent": 30,
+      "readiness_note": "Provenance JSON library and Lattice Memory knot helper ship in the tree; the documented CLI commands, automatic git commit linking, path-containment and chain-integrity fixes and absolute-path drift detection remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "17",
@@ -198,7 +278,12 @@
       "summary": "The governed route for model calls to several providers, with checks on the stream.",
       "folders": [
         "AEP-Components/streaming"
-      ]
+      ],
+      "readiness_level": "Prototype / Unwired",
+      "readiness_percent": 35,
+      "readiness_note": "Standalone TypeScript gateway with four provider adapters and zero default runtime callers; pre-call policy enforcement, streaming module wiring, redacted abort logging, baseUrl allowlists and recovery billing remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     },
     {
       "number": "18",
@@ -209,7 +294,12 @@
       "folders": [
         "AEP-Components/verification",
         "AEP-Components/conformance"
-      ]
+      ],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 55,
+      "readiness_note": "Conformance runner, hostile corpus and static TLA+ shape checks run in CI; automated TLC execution in CI, tighter model-to-Rust alignment, live rate-limit conformance testing and signed verification handshakes remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "29.11.2026"
     }
   ],
   "shared": [
@@ -233,5 +323,6 @@
       "folder": "AEP-Components/ucm",
       "role": "The Universal Computation Module, the exact calculation engine with signed receipts."
     }
-  ]
+  ],
+  "readiness_attribution": "Estimated by Gemini 4 Neon on 29.11.2026"
 }

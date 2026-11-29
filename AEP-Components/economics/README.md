@@ -1,6 +1,6 @@
 # 14 / Economics
 
-Status: reference. Stability: evolving. Model-gateway calls it for cost estimates, budget caps and concurrency.
+Status: reference. Stability: evolving. Model-gateway calls it for cost estimates, budget caps and concurrency. Readiness: Standalone / Early (35 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
 
 ## What it is
 
@@ -60,6 +60,7 @@ const gw = new GovernedModelGateway(options, {
 
 ## Limits
 
+- Readiness vs plan: Standalone / Early (35 %, estimated by Gemini 4 Neon on 29.11.2026). Economics hooks are optional on the TypeScript Model Gateway; latency-based routing in `BalanceEngine` remains planned and `x402`, `balance` and `model-mapping` ship as standalone libraries.
 - The library computes and refuses inside the gateway process. The kernel budget wall is part of the Admit Gate (04).
 - The price catalog is data in the tree. It is no live price feed.
 - x402 settlement talks to the payment endpoint a deployment configures. The tree ships no payment network.

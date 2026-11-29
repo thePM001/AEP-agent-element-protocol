@@ -1,6 +1,6 @@
 # 16 / Intent Ledger
 
-Status: normative. Stability: evolving. Intent knots call the program `aep-lattice-memory` of Lattice Memory for record and search.
+Status: normative. Stability: evolving. Intent knots call the program `aep-lattice-memory` of Lattice Memory for record and search. Readiness: Prototype / Unwired (30 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
 
 ## What it is
 
@@ -72,6 +72,7 @@ Intent knots are records of the domain `intent` in Lattice Memory. Every phase o
 
 ## Limits
 
+- Readiness vs plan: Prototype / Unwired (30 %, estimated by Gemini 4 Neon on 29.11.2026). The tree ships the JavaScript provenance library and Lattice Memory knot helper; the documented `aep propose`, `aep solidify` and `aep semantic` CLI commands and automatic git commit linking are planned.
 - The ledger is a derived provenance view. It is not the runtime ledger of the AEP Base Node (01).
 - The ledger records and links. It does not judge a change. The Admit Gate (04) does.
 - The file ledger is canonical. Intent knots only make it searchable.

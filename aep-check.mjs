@@ -385,6 +385,12 @@ const TEMPLATE_HEADINGS = [
   "Related documents",
 ];
 const STATUS_LINE = /^Status: (normative|reference|sketch)\. Stability: (stable|evolving|experimental)\./;
+const READINESS_LEVELS = new Set([
+  "Active - Hardening",
+  "Active - Partial",
+  "Standalone / Early",
+  "Prototype / Unwired",
+]);
 const OLD_LABEL = /(?<![\w.])v?2\.(?:8(?:b|\.x|\.\d+)?|75)(?![\w.])/;
 const PAPER_NUMBER = /\b(?:Definition|Theorem|Lemma|Proposition|Corollary|Section|Table|Figure|Algorithm)\s+2\.(?:8|75)\b/;
 const SAMPLE_PATH = /[*<>{}$\s]|\.\.\./;
@@ -403,6 +409,11 @@ const RETIRED_CAW_FILES = [
  * @property {string} readme
  * @property {string} home
  * @property {string[]} folders
+ * @property {string} readiness_level
+ * @property {number} readiness_percent
+ * @property {string} readiness_note
+ * @property {string} readiness_assessed_by
+ * @property {string} readiness_assessed_on
  */
 
 /**
@@ -493,7 +504,7 @@ function levelTwoHeadings(content) {
 }
 
 /**
- * Read the component map. Each row must carry the five fields as strings.
+ * Read the component map. Each row must carry the core fields plus readiness metadata.
  * @param {unknown} raw
  * @param {string[]} findings
  */
@@ -507,7 +518,38 @@ function readComponentMap(raw, findings) {
       typeof row.readme === "string" && typeof row.home === "string"
     ) {
       const folders = Array.isArray(row.folders) ? row.folders.filter((f) => typeof f === "string") : [];
-      components.push({ number: row.number, name: row.name, readme: row.readme, home: row.home, folders });
+      const readinessLevel = typeof row.readiness_level === "string" ? row.readiness_level : "";
+      const readinessPercent = typeof row.readiness_percent === "number" ? row.readiness_percent : -1;
+      const readinessNote = typeof row.readiness_note === "string" ? row.readiness_note.trim() : "";
+      const assessedBy = typeof row.readiness_assessed_by === "string" ? row.readiness_assessed_by.trim() : "";
+      const assessedOn = typeof row.readiness_assessed_on === "string" ? row.readiness_assessed_on.trim() : "";
+      if (!READINESS_LEVELS.has(readinessLevel)) {
+        findings.push(`${COMPONENT_MAP}: row ${row.number} has invalid readiness_level "${readinessLevel}"`);
+      }
+      if (!Number.isInteger(readinessPercent) || readinessPercent < 0 || readinessPercent > 100) {
+        findings.push(`${COMPONENT_MAP}: row ${row.number} has invalid readiness_percent ${String(row.readiness_percent)}`);
+      }
+      if (readinessNote.length === 0) {
+        findings.push(`${COMPONENT_MAP}: row ${row.number} lacks a readiness_note`);
+      }
+      if (assessedBy.length === 0) {
+        findings.push(`${COMPONENT_MAP}: row ${row.number} lacks readiness_assessed_by`);
+      }
+      if (!/^\d\d\.\d\d\.\d{4}$/.test(assessedOn)) {
+        findings.push(`${COMPONENT_MAP}: row ${row.number} has invalid readiness_assessed_on "${assessedOn}"`);
+      }
+      components.push({
+        number: row.number,
+        name: row.name,
+        readme: row.readme,
+        home: row.home,
+        folders,
+        readiness_level: readinessLevel,
+        readiness_percent: readinessPercent,
+        readiness_note: readinessNote,
+        readiness_assessed_by: assessedBy,
+        readiness_assessed_on: assessedOn,
+      });
     } else {
       findings.push(`${COMPONENT_MAP}: row ${index + 1} lacks a number, name, readme or home`);
     }
@@ -519,6 +561,60 @@ function readComponentMap(raw, findings) {
     else findings.push(`${COMPONENT_MAP}: a shared part names no folder`);
   }
   return { components, shared };
+}
+
+/**
+ * Verify that root README.md matches the readiness level, percentage and attribution
+ * of every component in component-map.json across both the master table and the 18 sections.
+ * @param {MapRow[]} components
+ * @param {string} rootReadme
+ * @returns {string[]}
+ */
+export function readinessFindings(components, rootReadme) {
+  /** @type {string[]} */
+  const findings = [];
+  const prose = stripFenced(rootReadme);
+  /** @type {Map<string, { name: string, level: string, percent: string }>} */
+  const tableRows = new Map();
+  for (const line of prose.split("\n")) {
+    const match = line.match(/^\|\s*(\d\d)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|/);
+    if (!match) continue;
+    const num = match[1] ?? "";
+    if (!tableRows.has(num)) {
+      tableRows.set(num, {
+        name: (match[2] ?? "").trim(),
+        level: (match[3] ?? "").trim(),
+        percent: (match[4] ?? "").trim(),
+      });
+    }
+  }
+  for (const row of components) {
+    const wantPercent = `${row.readiness_percent} %`;
+    const cell = tableRows.get(row.number);
+    if (!cell) {
+      findings.push(`README.md: master table lacks readiness row for ${row.number} / ${row.name}`);
+    } else {
+      if (cell.name !== row.name) {
+        findings.push(`README.md: master table row ${row.number} names "${cell.name}", "${row.name}" expected`);
+      }
+      if (cell.level !== row.readiness_level) {
+        findings.push(`README.md: master table row ${row.number} readiness "${cell.level}" differs from component-map.json "${row.readiness_level}"`);
+      }
+      if (cell.percent !== wantPercent) {
+        findings.push(`README.md: master table row ${row.number} percentage "${cell.percent}" differs from component-map.json "${wantPercent}"`);
+      }
+    }
+    const heading = `## ${row.number} / ${row.name}`;
+    const start = prose.indexOf(heading);
+    if (start < 0) continue;
+    const next = prose.indexOf("\n## ", start + heading.length);
+    const section = next < 0 ? prose.slice(start) : prose.slice(start, next);
+    const wantPrefix = `**Readiness vs plan:** ${row.readiness_level} (${wantPercent}, estimated by ${row.readiness_assessed_by} on ${row.readiness_assessed_on})`;
+    if (!section.includes(wantPrefix)) {
+      findings.push(`README.md: section "${heading}" lacks "${wantPrefix}"`);
+    }
+  }
+  return findings;
 }
 
 /**
@@ -659,6 +755,9 @@ function readmeSection(root) {
       if (RETIRED_CAW.test(textLine)) findings.push(`${rel}:${i + 1}: says that no host sandbox ships, the Rust CAW is active`);
     });
   }
+
+  /* 7. Readiness ratings in root README match component-map.json. */
+  findings.push(...readinessFindings(components, rootReadme));
 
   for (const item of findings) console.log(item);
   console.log(`readme: ${components.length} component rows, ${readmes.length} README files, ${paths} tree paths, ${folders} component folders, ${findings.length} findings`);

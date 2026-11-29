@@ -1,6 +1,6 @@
 # 17 / Model Gateway
 
-Status: normative. Stability: evolving.
+Status: normative. Stability: evolving. Readiness: Prototype / Unwired (35 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
 
 ## What it is
 
@@ -39,6 +39,7 @@ An application or agent hands a model request to the gateway. The gateway asks t
 
 ## Limits
 
+- Readiness vs plan: Prototype / Unwired (35 %, estimated by Gemini 4 Neon on 29.11.2026). `GovernedModelGateway` and `AEP-Components/streaming/` ship as standalone TypeScript libraries with zero default daemon callers; pre-call policy rule evaluation and wiring `streaming/` into the gateway remain planned.
 - The gateway governs calls made through it. A process calling a provider directly is stopped by the network rules of the CAWs (11) and not by the gateway.
 - The gateway verdict is no kernel verdict. Actions of an agent still pass the Admit Gate (04).
 - Provider keys come from the deployment. The tree ships none.

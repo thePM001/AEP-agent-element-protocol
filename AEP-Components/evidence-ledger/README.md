@@ -1,6 +1,6 @@
 # 09 / Evidence Ledger
 
-Status: normative. Stability: evolving. ML-DSA signing calls the aep-ml-dsa binary of the lattice crypto crate.
+Status: normative. Stability: evolving. ML-DSA signing calls the aep-ml-dsa binary of the lattice crypto crate. Readiness: Standalone / Early (40 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
 
 ## What it is
 
@@ -49,6 +49,7 @@ The named runtime ledger is the SQLite lattice log in Base Node (`AEP-Base-Node/
 
 ## Limits
 
+- Readiness vs plan: Standalone / Early (40 %, estimated by Gemini 4 Neon on 29.11.2026). `EvidenceLedger` is an optional TypeScript session library beside the Base Node SQLite runtime ledger; `proof-bundle`, `rollback`, `offline`, `timestamp` and `telemetry` ship as standalone modules needing caller wiring and verification hardening.
 - The component is not the runtime ledger. The SQLite lattice log of the AEP Base Node (01) is.
 - A rollback runs the compensation a caller registered. The component cannot undo an effect nobody described.
 
