@@ -17,17 +17,28 @@ const TABLE_PATH = join(
   "writing-rules.json",
 );
 
+/** @typedef {{ id: string, wall_id: string, reason: string, detector: string, code_points: number[], patterns: string[] }} WritingRule */
+
+/** @type {WritingRule[] | null} */
 let cachedRules = null;
 
 export function writingRulesPath() {
   return TABLE_PATH;
 }
 
-/** The one rule table. Shape: id, wall_id, reason, detector, code_points, patterns. */
+/**
+ * The one rule table. Shape: id, wall_id, reason, detector, code_points, patterns.
+ * @returns {WritingRule[]}
+ */
 export function writingRuleTable() {
   if (cachedRules === null) {
-    const parsed = JSON.parse(readFileSync(TABLE_PATH, "utf8"));
-    cachedRules = parsed.rules ?? [];
+    /** @type {unknown} */
+    const raw = JSON.parse(readFileSync(TABLE_PATH, "utf8"));
+    const rules =
+      raw !== null && typeof raw === "object" && "rules" in raw && Array.isArray(raw.rules)
+        ? /** @type {WritingRule[]} */ (raw.rules)
+        : [];
+    cachedRules = rules;
   }
   return cachedRules;
 }

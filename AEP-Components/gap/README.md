@@ -280,7 +280,7 @@ Authoring a `.gap` file is itself an instruction write, so the file reaches a ru
 
 The detail of that path lives with the components that own it: the walls and the derived ledger of fifteen rows in `AEP-Components/envelope/README.md`, the kernel pulse in `AEP-Components/base-node-pulse/README.md` and the trust bundle in `AEP-Components/lattice-channels/README.md`. The GAP repository describes the same path from the side of the language in its document [LIVE-EVALUATION.md](https://github.com/thePM001/GAP/blob/main/docs/LIVE-EVALUATION.md) and compares Layer 1 with tools for constrained decoding in [GAP-AND-CONSTRAINED-DECODING.md](https://github.com/thePM001/GAP/blob/main/docs/GAP-AND-CONSTRAINED-DECODING.md).
 
-**What ships:** Layer 2 and Layer 3 in full. This tree is the runtime of GAP, so the clock freeze, the wait, the collect-all Admit and Apply are real code here. A decoder for Layer 1 is planned and the tree does not carry one.
+**What ships:** Layer 2 and Layer 3 in full. This tree is the runtime of GAP, so the clock freeze, the wait, the collect-all Admit and Apply are real code here. A decoder for Layer 1 is unshipped and sits outside the adoption ladder below.
 
 **Where it lives:** `AEP-Components/admit/` for the Admit Gate, `AEP-Components/gap-schema-profile-v13/` for the walls that read an instruction, `AEP-Components/policy-leftover-skins/` for the source check and `AEP-Components/gap/lib/gap-constrained-engine.mjs` for the unwired Layer 1 placeholder.
 
@@ -444,14 +444,14 @@ flowchart LR
 
 | Rung | Name | What it adds | In the AEP tree |
 | --- | --- | --- | --- |
-| 1 | Structured Generation | Output that follows a declared type, with optional Layer 1 authoring | The flag and the types. A decoder is planned |
-| 2 | Types and Constraints | Typed input and output with validators and constraint expressions | The fields and the load check |
+| 1 | Structured Output | Output that follows a declared type validated at Layer 2 by `gapc check` | The schema flag, inline `types` and Layer 2 validation |
+| 2 | Types and Constraints | Typed input and output with validators and `gapdsl` constraint expressions | The fields, `gapdsl` validation in `gapc` and the load check |
 | 3 | Covenants and Scanners | Rules of behaviour and content scanning | Running code in the Admit Gate (04) and the Scanners (12) |
 | 4 | Composition | Sequence, conditional, loop and parallel orchestration | The six types in the schema and the Graph Engine (05) for graphs of steps |
 | 5 | Self-Generation | Specialisation from observed quality | The fields and the two builders. A runtime is planned |
 | 6 | Full Governance | Agent permission, the sha256-structure trust bundle and collect-all Admit then Apply | Running code in the AEP Base Node (01) with the Admit Gate (04) |
 
-**What ships:** Every rung is expressible in the meta-schema today. The column In the AEP tree states for each rung what this repository executes.
+**What ships:** Every rung is expressible in the meta-schema today and relies only on shipped layers (Layer 2 and Layer 3). Unshipped Layer 1 constrained decoding is omitted from the ladder until a decoder ships.
 
 **Where it lives:** The whole tree. The ladder is a way to read it and not a folder.
 
@@ -461,7 +461,7 @@ flowchart LR
 
 This tree vendors classic GAP into `AEP-Components/gap/` from github.com/thePM001/gap.
 
-- `schemas/` holds GAP meta-schema v1.3 as the live Layer 1 authoring constraint mask. v1.1 and v1.2 remain as historical masks. The schemas are byte copies of GAP-OPEN-SOURCE pinned in `gap-pin.txt`.
+- `schemas/` holds GAP meta-schema v1.3 as the live Layer 2 and Layer 3 schema. v1.1 and v1.2 remain as historical schemas. The schemas are byte copies of GAP-OPEN-SOURCE pinned in `gap-pin.txt`.
 - `gap-pin.txt` names the GAP commit that the schemas, `gap-versions.toml` and the profile crate in `AEP-Components/gap-schema-profile-v13/` come from. `bin/check-gap-pin.mjs` checks every pinned byte and that the pinned GAP version values name this AEP release.
 - `policies/reference/` holds reference `.gap` instructions for coding governance, CAW sandbox profiles, task manifests and implementation plans.
 - `lib/gap-compile.mjs` compiles each GAP profile of the tier `gvisor` into one resolved profile record with a sha256 digest. See `FILE-FORMAT.md` for the record kinds.

@@ -26,6 +26,7 @@ import { spawnSync } from "node:child_process";
 import { loadLocalCatalog, loadComponentManifest } from "./AEP-Base-Node/AEP-Registry/lib/registry.mjs";
 import { validateFullCatalog } from "./AEP-Base-Node/AEP-Registry/lib/manifest-validator.mjs";
 import { checkThreatModel } from "./AEP-User-Experience/harness/check-threat-model-trace.mjs";
+import { countWritingRuleSites } from "./AEP-User-Experience/harness/check-writing-rule-sites.mjs";
 
 /** @typedef {{ passed: boolean }} SectionResult */
 /** @typedef {{ name: string, run: (root: string) => SectionResult }} Section */
@@ -764,12 +765,32 @@ function readmeSection(root) {
   return { passed: findings.length === 0 };
 }
 
+/**
+ * @param {string} root
+ * @returns {SectionResult}
+ */
+function writingRuleSitesSection(root) {
+  const result = countWritingRuleSites(root);
+  for (const p of result.problems) console.log("writing rule sites: " + p);
+  console.log(
+    "writing rule sites: " +
+      result.sites.length +
+      " definition sites, " +
+      result.consumers.length +
+      " consumers, " +
+      result.problems.length +
+      " findings",
+  );
+  return { passed: result.problems.length === 0 };
+}
+
 /** @type {Section[]} */
 export const SECTIONS = [
   { name: "registry", run: registrySection },
   { name: "release strings", run: releaseStringsSection },
   { name: "wrap coverage", run: wrapCoverageSection },
   { name: "threat model", run: threatModelSection },
+  { name: "writing rule sites", run: writingRuleSitesSection },
   { name: "rust build", run: rustBuildSection },
   { name: "caw build", run: cawBuildSection },
   { name: "links", run: linksSection },

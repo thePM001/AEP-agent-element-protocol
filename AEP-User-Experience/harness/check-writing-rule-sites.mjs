@@ -20,8 +20,10 @@
 import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writingRuleTable } from '../../AEP-Components/admit/lib/writing-rules.mjs';
 
 const ONE_SITE = 'AEP-Components/admit/crate/src/lib.rs';
+const SELF_SCRIPT = 'AEP-User-Experience/harness/check-writing-rule-sites.mjs';
 const SOURCE = 'AEP-Policy-System/reference/writing.gap';
 
 const FAMILY = [
@@ -34,9 +36,30 @@ const READS_THE_SET = [
   'line_closes_rule', 'compile_writing_walls', 'compileWritingWalls',
   'writingRuleNamed', 'writingRuleTable', 'kernelClosedRules', 'runEpscomValidateWriting',
 ];
+const READS_RE = new RegExp(`\\b(?:${READS_THE_SET.join('|')})\\b`);
 const CODE_EXT = new Set(['.rs', '.mjs', '.js', '.ts', '.tsx', '.mts', '.cjs']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', 'build']);
 const DOC_EXT = new Set(['.md', '.gap', '.json', '.yaml', '.yml', '.txt', '.html']);
+
+/** Build forbidden prose dash and Oxford comma matchers from the one writing rule table. */
+export function dashMatcherPatterns() {
+  /** @type {string[]} */
+  const out = [];
+  for (const rule of writingRuleTable()) {
+    for (const cp of rule.code_points ?? []) {
+      const hex = cp.toString(16).toLowerCase().padStart(4, '0');
+      out.push(`\\u{${hex}}`, `\\u${hex}`);
+    }
+    if (rule.id === 'no_oxford_comma') {
+      for (const pat of rule.patterns ?? []) {
+        if (pat) out.push(pat);
+      }
+    }
+  }
+  return out;
+}
+
+const MATCHER_PATTERNS = dashMatcherPatterns();
 
 /**
  * @param {string} root
@@ -67,21 +90,63 @@ const TEST_OPS = ['.includes(', '.contains(', '.indexOf(', '.test(', '.match(', 
  * @param {string} text
  */
 export function carriesMatcher(text) {
-  const patterns = ['\\u{2014}', '\\u2014', '\\u{2013}', '\\u2013', '\\u{2015}', '\\u2015',
-    '\\u{2e3a}', '\\u2e3a', '\\u{2e3b}', '\\u2e3b', '\\u{2212}', '\\u2212', ', and ', ', or '];
   for (const line of text.split('\n')) {
-    const carriesPattern = patterns.some((p) => line.includes(p));
-    if (!carriesPattern) continue;
-    if (!TEST_OPS.some((op) => line.includes(op))) continue;
     if (/^\s*(\*|#|\/\/)/.test(line)) continue;
+    const carriesPattern = MATCHER_PATTERNS.some((p) => line.includes(p));
+    if (!carriesPattern) continue;
+    const codeOnly = stripCommentsAndStrings(line);
+    if (!TEST_OPS.some((op) => codeOnly.includes(op))) continue;
     return true;
   }
   return false;
 }
 
+/**
+ * Strip comments and quoted string literals from a code line so identifier checks
+ * count real calls/imports of a writing rule site rather than string samples.
+ * @param {string} line
+ */
+function stripCommentsAndStrings(line) {
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (!inSingle && !inDouble && !inBacktick && ch === '/' && next === '/') break;
+    if (!inSingle && !inDouble && !inBacktick && ch === '\\') {
+      out += ' ';
+      continue;
+    }
+    if (inSingle || inDouble || inBacktick) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if ((inSingle && ch === '\'') || (inDouble && ch === '"') || (inBacktick && ch === '`')) {
+        inSingle = false;
+        inDouble = false;
+        inBacktick = false;
+      }
+      out += ' ';
+      continue;
+    }
+    if (ch === '\'') { inSingle = true; out += ' '; continue; }
+    if (ch === '"') { inDouble = true; out += ' '; continue; }
+    if (ch === '`') { inBacktick = true; out += ' '; continue; }
+    out += ch;
+  }
+  return out;
+}
+
 /** @param {string} text */
 export function readsTheSet(text) {
-  return READS_THE_SET.some((marker) => text.includes(marker));
+  for (const line of text.split('\n')) {
+    if (/^\s*(\*|#|\/\/)/.test(line)) continue;
+    if (READS_RE.test(stripCommentsAndStrings(line))) return true;
+  }
+  return false;
 }
 
 /**
@@ -103,6 +168,7 @@ export function countWritingRuleSites(root) {
   const labels = [];
 
   for (const rel of files) {
+    if (rel === SELF_SCRIPT) continue;
     let text = '';
     try { text = readFileSync(join(root, rel), 'utf8'); } catch { continue; }
     if (rel === ONE_SITE) { sites.push(rel); continue; }

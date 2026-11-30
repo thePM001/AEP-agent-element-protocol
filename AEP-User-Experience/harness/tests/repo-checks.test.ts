@@ -94,6 +94,8 @@ describe("writing rule sites", () => {
     const r = countWritingRuleSites(REPO);
     expect(r.problems).toEqual([]);
     expect(r.sites).toEqual(["AEP-Components/admit/crate/src/lib.rs"]);
+    expect(r.consumers).not.toContain("AEP-User-Experience/harness/check-writing-rule-sites.mjs");
+    expect(r.consumers).toContain("AEP-Components/conformance/lib/writing-gap-lint.mjs");
   });
 
   it("tells a matcher from a sample and a reader of the compiled set", () => {
@@ -101,6 +103,8 @@ describe("writing rule sites", () => {
     expect(carriesMatcher("// line.includes(', and ')")).toBe(false);
     expect(carriesMatcher("const sample = 'a, and b';")).toBe(false);
     expect(readsTheSet("compileWritingWalls()")).toBe(true);
+    expect(readsTheSet("const label = 'compileWritingWalls';")).toBe(false);
+    expect(readsTheSet("// compileWritingWalls()")).toBe(false);
   });
 });
 
@@ -196,8 +200,9 @@ describe("base node preflight", () => {
 
 describe("root check", () => {
   it("picks one section by name and refuses an unknown one", () => {
-    expect(selectSections(undefined)?.length).toBe(8);
+    expect(selectSections(undefined)?.length).toBe(9);
     expect(selectSections("readme")?.map((s) => s.name)).toEqual(["readme"]);
+    expect(selectSections("writing rule sites")?.map((s) => s.name)).toEqual(["writing rule sites"]);
     expect(selectSections("no such")).toBeNull();
   });
 

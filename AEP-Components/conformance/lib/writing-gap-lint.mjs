@@ -1,5 +1,5 @@
 /**
- * writing.gap documentation linter for AEP 2.8.6 conformance (CC-16).
+ * writing.gap documentation linter for AEP 2.9.0 conformance (CC-16).
  * Enforces reference policy AEP-Policy-System/reference/writing.gap.
  */
 
@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writingRuleTable } from "../../admit/lib/writing-rules.mjs";
 
 
 /** Resolve the Base Node kernel binary for the one compiled wall set. */
@@ -43,15 +44,35 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "target", "dist", "build"]);
 
 /** @typedef {{ file: string, line: number, rule: string, message: string, snippet: string }} Violation */
 
-// Prose dash circumventions from writing.gap (box-drawing tree glyphs are allowed).
-const FORBIDDEN_DASH_CHARS = [
-  { char: "\u2014", code: "U+2014", name: "em dash", rule: "no_em_dashes" },
-  { char: "\u2013", code: "U+2013", name: "en dash", rule: "no_en_dashes" },
-  { char: "\u2015", code: "U+2015", name: "horizontal bar", rule: "no_dash_substitutes" },
-  { char: "\u2e3a", code: "U+2E3A", name: "two-em dash", rule: "no_dash_substitutes" },
-  { char: "\u2e3b", code: "U+2E3B", name: "three-em dash", rule: "no_dash_substitutes" },
-  { char: "\u2212", code: "U+2212", name: "minus sign used as dash", rule: "no_minus_as_dash" },
-];
+const COMPACT_DASH_RULE_IDS = new Set(["no_en_dashes", "no_minus_as_dash"]);
+const SPACED_DASH_RULE_IDS = new Set(["no_em_dashes", "no_dash_substitutes"]);
+
+/** Derive prose dash, Oxford comma and double-hyphen replacements from the one writing rule table. */
+function buildFixTable() {
+  const dashes = [];
+  const oxfordPatterns = [];
+  const doubleHyphenPatterns = [];
+  for (const rule of writingRuleTable()) {
+    if (SPACED_DASH_RULE_IDS.has(rule.id)) {
+      for (const cp of rule.code_points ?? []) {
+        dashes.push({ char: String.fromCodePoint(cp), replacement: " - " });
+      }
+    } else if (COMPACT_DASH_RULE_IDS.has(rule.id)) {
+      for (const cp of rule.code_points ?? []) {
+        dashes.push({ char: String.fromCodePoint(cp), replacement: "-" });
+      }
+    } else if (rule.id === "no_oxford_comma") {
+      for (const pat of rule.patterns ?? []) {
+        if (pat.startsWith(",")) oxfordPatterns.push({ pat, replacement: pat.slice(1) });
+      }
+    } else if (rule.id === "no_double_hyphen") {
+      for (const pat of rule.patterns ?? []) {
+        if (pat) doubleHyphenPatterns.push(pat);
+      }
+    }
+  }
+  return { dashes, oxfordPatterns, doubleHyphenPatterns };
+}
 
 const DEFAULT_GLOBS = [
   { ext: ".md", kind: "markdown" },
@@ -147,15 +168,20 @@ function isTreeDiagramLine(line) {
 /** @param {string} line */
 export function fixWritingGapProseLine(line) {
   if (isAllowedDoubleHyphenLine(line) || isTreeDiagramLine(line)) return line;
+  const { dashes, oxfordPatterns, doubleHyphenPatterns } = buildFixTable();
   let out = line;
-  for (const dash of FORBIDDEN_DASH_CHARS) {
-    const replacement = dash.char === "\u2013" || dash.char === "\u2212" ? "-" : " - ";
-    out = out.split(dash.char).join(replacement);
+  for (const dash of dashes) {
+    out = out.split(dash.char).join(dash.replacement);
   }
-  out = out.replace(/, and /g, " and ");
-  out = out.replace(/, or /g, " or ");
-  if (!isAllowedDoubleHyphenLine(out) && out.includes(" -- ")) {
-    out = out.replace(/ -- /g, " - ");
+  for (const ox of oxfordPatterns) {
+    out = out.split(ox.pat).join(ox.replacement);
+  }
+  if (!isAllowedDoubleHyphenLine(out)) {
+    for (const dbl of doubleHyphenPatterns) {
+      if (out.includes(dbl)) {
+        out = out.split(dbl).join(" - ");
+      }
+    }
   }
   return out;
 }
