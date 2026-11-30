@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. Local issuance is tested and the workloa
 
 AgentMesh is the identity layer for agents. It issues an X.509 certificate, a decentralized identifier (DID) and mTLS credentials for each agent on the local node. The Base Node uses these identities to know which agent signed a sealed capsule. Issuance is strictly local: no external certificate authority, no attestation by other nodes and no consensus network takes part.
 
-## Place among the 18
+## Place among the 20
 
 The AEP Base Node (01) asks AgentMesh for identities when it registers agents and docks. The Lattice Channels (08) use the mTLS settings for TCP endpoints and UCB (02) uses the identities for external agents. The Admit Gate (04) judges the signer AgentMesh identified.
 

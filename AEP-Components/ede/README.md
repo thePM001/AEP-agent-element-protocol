@@ -1,8 +1,47 @@
-# EDE: enforced draft environments for coding agents
+# 20 / EDEs
 
-A coding agent changes a repository only through a draft. The draft is a clone whose git folder sits beside the tree the agent edits. Every change set is scanned before it lands and lands as one commit, as a pull request on GitHub or as a branch on any git remote. Every step runs under the registered identity and the agent profile of the agent that does the work. No control comes from the environment of the agent: the operator folder holds every one of them.
+Status: normative. Stability: evolving. Enforced draft environments for coding agents.
 
-## 1. Set up the operator folder
+## What it is
+
+Enforced Draft Environments (EDEs) govern how a coding agent changes any repository. A coding agent changes a repository only through a draft: a dedicated clone whose `.git` directory sits beside the working tree the agent edits. Every change set is scanned before it lands and lands as one commit, as a pull request on GitHub or as a branch on any git remote. Every step runs under the registered ML-DSA-65 identity and GAP agent profile of the agent that does the work. Zero control comes from the environment of the agent: the operator folder `/etc/aep-ede` holds every one of them.
+
+## Place among the 20
+
+The EDE (20) is the coding agent side of the Admit Gate (04). It decides how the git state of a coding agent may change at all: through a scanned draft and nothing else. Its lifecycle sits in the action lattice of dynAEP (07) (`ede.seed` to `ede.expire` and the stage nodes `ede.stage` to `ede.revert`). GAP (06) defines each agent profile (`ede-coding-agent.gap`), Lattice Channels crypto (`aep-lattice-crypto`, 08) verifies ML-DSA-65 signed frames, Admit Gate (04) supplies the collect-all writing walls for `scan`, CAWs (11) confine agent commands inside gVisor mounted strictly on the editable draft tree and AEP Workspaces (19) orchestrates EDE drafts together with CAW sessions across multi-repository lanes.
+
+## What ships in 2.9
+
+- The Rust library and binary `aep-ede` running under a dedicated EDE host user (`aep-ede`) with operator controls held exclusively in `/etc/aep-ede`.
+- Agent key generation and registration (`aep-ede agent keygen`, `aep-ede agent register`, `aep-ede profile init`) using ML-DSA-65 signed frames and GAP profiles parsed via `gap-schema-profile-v13`.
+- Full draft lifecycle verbs (`seed`, `path`, `diff`, `status`, `refresh`, `scan`, `promote`, `expire`, `sweep` and `ledger-check`) sealed with `ede.key` and recorded in a SHA-256 hash-chained ledger.
+- Collect-all git blob scanning (`scan`) running AEP Admit writing walls on added prose lines while rejecting symlinks, submodules, corrupt blobs, non-UTF-8 prose and over-quota drafts.
+- Forge landing (`promote`) for GitHub pull requests and Git remotes with branch-tip merge, rescan and audit trailers (`AEP-Agent`, `AEP-EDE-Draft`, `AEP-EDE-Scan`, `AEP-EDE-Base`).
+- Provisional host staging (`stage`, `stage-check`, `stage-revert`, `stage-confirm` and `stage-status`) with saved rollback snapshots, deadlines and operator confirmation.
+- Shared identifier specification and test vectors in `identifier-vectors.rec`, plus CAW pairing proof in `AEP-CAWs-RustGvisor/proof/ede-pairing.sh`.
+
+## Layout
+
+| Path | Role |
+|------|------|
+| `crate/src/main.rs` | The `aep-ede` CLI entrypoint |
+| `crate/src/lib.rs` | Core draft lifecycle, scanning, promote and ledger orchestration |
+| `crate/src/identity.rs` | ML-DSA-65 agent keygen and signed frame verification |
+| `crate/src/profile.rs` | GAP agent profile loading and verb grant checks |
+| `crate/src/operator.rs` | Operator folder (`/etc/aep-ede/operator.conf`) parsing with DENY on miss |
+| `crate/src/git.rs` | Separate-git-dir draft cloning, tree hashing, diffing and branch merges |
+| `crate/src/forge.rs` | GitHub PR and Git remote landing adapters |
+| `crate/src/seal.rs` | HMAC record sealing and verification |
+| `crate/src/store.rs` | Exclusive draft creation, locking, tombstones and hash-chained ledger |
+| `crate/src/privilege.rs` | Dedicated EDE user privilege boundaries |
+| `crate/src/ident.rs` | Strict identifier grammar checks |
+| `crate/src/hoststage/` | Provisional host staging, rollback snapshots and operator confirm |
+| `crate/tests/` | Integration tests (`ede.rs` and `stage.rs`) against local bare repos and stand-in forge |
+| `identifier-vectors.rec` | Canonical identifier grammar test vectors |
+
+## Interfaces
+
+### 1. Set up the operator folder
 
 The operator folder `/etc/aep-ede` belongs to the EDE user of the host (for example `aep-ede`). The `aep-ede` binary belongs to that user and carries the set user id bit, so it reads and writes the operator folder and the record root while the agent cannot.
 
@@ -33,7 +72,7 @@ ede_user: aep-ede
 lattice: /path/to/aep-lattice.yaml # optional, the lattice of dynAEP that ships is the default
 ```
 
-## 2. Register an agent
+### 2. Register an agent
 
 The agent proves who it is with a frame signed by its own ML-DSA-65 key, the same proof the dock of the Base Node asks of an agent. The agent makes its key; the operator registers the public half and writes the profile.
 
@@ -50,13 +89,13 @@ export AEP_AGENT_ID=coding-agent
 export AEP_AGENT_KEY=/home/agent/.aep-ede.seed
 ```
 
-An agent profile is a GAP policy. It names the agent in `agent_permission` records with one record per verb: `ede.seed`, `ede.refresh`, `ede.scan`, `ede.promote` and `ede.expire`. It lists the repositories the agent may change in `extensions.aep.ede_repos`. aep-ede reads it with the GAP schema parser of AEP, so a line inside a block scalar is text and never a record. A profile that does not parse grants nothing. The reference copy is `AEP-Components/gap/policies/reference/ede-coding-agent.gap`.
+An agent profile is a GAP policy. It names the agent in `agent_permission` records with one record per verb: `ede.seed`, `ede.refresh`, `ede.scan`, `ede.promote` and `ede.expire`. It lists the repositories the agent may change in `extensions.aep.ede_repos`. `aep-ede` reads it with the GAP schema parser of AEP, so a line inside a block scalar is text and never a record. A profile that does not parse grants nothing. The reference copy is `AEP-Components/gap/policies/reference/ede-coding-agent.gap`.
 
 - Remove the `ede.promote` record and the agent can prepare and scan drafts while a person lands them.
 - A `*` in `ede_repos` stands for every repository.
 - `diff`, `status` and `path` read a draft under the grant of `ede.scan`.
 
-## 3. Work through drafts
+### 3. Work through drafts
 
 ```
 aep-ede seed owner/repo main        # clone, record the base commit, print the draft id
@@ -69,7 +108,7 @@ Body of the pull request."           # land it
 aep-ede expire <draft>              # end a draft and leave a tombstone
 ```
 
-## What each step guarantees
+#### What each step guarantees
 
 | Step | Guarantee |
 |------|-----------|
@@ -80,7 +119,7 @@ aep-ede expire <draft>              # end a draft and leave a tombstone
 
 Every seed, scan, rescan, refresh, promote, expire and sweep is one entry of a chained ledger in the record root. `aep-ede ledger-check` checks the chain. `aep-ede sweep`, run by the operator, expires drafts past `draft_max_age_secs`.
 
-## 4. Stage a host change provisionally
+### 4. Stage a host change provisionally
 
 A promote that changes a host carries a deploy manifest in its tree. The stage verbs read the manifest and every source from the git tree the scan judged, never from the working folder and put the change in place for a trial with a saved way back.
 
@@ -121,7 +160,7 @@ files:
 
 Writing to a host folder needs the rights of that folder: a stage runs with the user of its caller.
 
-## Identifiers
+### Identifiers
 
 Every draft environment of AEP follows one identifier specification. Its vectors are `identifier-vectors.rec` of this component.
 
@@ -136,22 +175,16 @@ Every draft environment of AEP follows one identifier specification. Its vectors
 | record value | No control character, so a value never breaks a record line. |
 | scan id | sha256 over one length prefixed statement: `aep-ede-scan-v1`, draft id, agent, session, repository, branch, base commit, the git tree id, the sha256 of the full listing of the tree with modes, the digest of the policy, the digest of the CI manifest, the seed second and the scan second. Each field is its length in decimal, a colon and its bytes. aep-ede leaves session and CI manifest empty. |
 
-## Forges
+### Forges
 
 The operator folder picks the forge.
 
-- `github`: seed clones `<github_url>/<owner>/<repo>.git`. promote pushes the landing commit to the branch `aep-ede/<draft>` and opens a pull request against the base branch, so the required status checks of the repository decide the merge. The token comes from `github-token` of the operator folder and remains in memory: it reaches git through the environment of the one git process that fetches or pushes and the API through a header of the request aep-ede sends in process. It is written to no file, git config or command line.
+- `github`: seed clones `<github_url>/<owner>/<repo>.git`. promote pushes the landing commit to the branch `aep-ede/<draft>` and opens a pull request against the base branch, so the required status checks of the repository decide the merge. The token comes from `github-token` of the operator folder and remains in memory: it reaches git through the environment of the one git process that fetches or pushes and the API through a header of the request `aep-ede` sends in process. It is written to no file, git config or command line.
 - `git`: seed clones `<git_remote>/<owner>/<repo>.git`. promote pushes to the branch `aep-ede/<draft>` or to the base branch itself with `git_direct: on`. Credentials come from the git credential helper of the EDE user.
 
-## Where it sits in AEP
+### Run the agent in a sandbox
 
-The EDE is the coding agent side of Admit. The EDE decides how the git state of a coding agent may change at all: through a scanned draft and nothing else. Its lifecycle is part of the action lattice of dynAEP (the nodes `ede.seed` to `ede.expire` and the stage nodes `ede.stage` to `ede.revert`).
-
-The record root and the EDE key are out of reach of an agent only while the agent runs as a user other than the EDE user and other than root. The sandbox that runs the agent carries that side of the boundary.
-
-## Run the agent in a sandbox
-
-The EDE and the CAW (`AEP-CAWs-RustGvisor`) are deployed together. The EDE decides how the git state may change. The CAW decides what a command of the agent can touch while it runs.
+The EDE (20) and the CAW (`AEP-CAWs-RustGvisor`, 11) are deployed together or orchestrated through AEP Workspaces (19). The EDE decides how the git state may change. The CAW decides what a command of the agent can touch while it runs.
 
 ```
 aep-ede seed owner/repo main                                   # outside the sandbox: prints the draft id
@@ -170,10 +203,24 @@ aep-ede promote <draft> -m "Title"                             # outside the san
 
 `AEP-CAWs-RustGvisor/proof/ede-pairing.sh` proves the pairing: it builds and tests a crate inside a sandbox whose workspace has the layout of a draft and shows that the git folder, the record root and the keys are out of reach.
 
-## Build and test
+## Limits
 
-```
+- The record root and the EDE key remain out of reach of an agent only while the agent runs as a user other than the EDE user and other than root. The sandbox that runs the agent carries that side of the boundary.
+- `aep-ede` currently leaves `session` and `CI manifest` empty inside the `scan id` statement; full CI verdict binding belongs to the AEP Workspaces (19) `verify` layer or an external CI gate.
+- `aep-ede` ships as a host binary rather than inside the default public Docker image.
+
+## Run and test
+
+```bash
 cargo test -p aep-ede
 ```
 
 The tests run against local bare repositories and a local stand-in for the GitHub API, so they need no network and no token.
+
+## Related documents
+
+- [`AEP-Workspaces/README.md`](../../AEP-Workspaces/README.md) for AEP Workspaces (19) multi-repository orchestration over EDEs and CAWs
+- [`AEP-CAWs-RustGvisor/README.md`](../../AEP-CAWs-RustGvisor/README.md) for CAWs (11) and `proof/ede-pairing.sh`
+- [`AEP-Components/admit/README.md`](../admit/README.md) for Admit Gate (04) writing walls
+- [`AEP-Components/dynAEP/README.md`](../dynAEP/README.md) for dynAEP (07) EDE lifecycle walls
+- [`AEP-Components/gap/README.md`](../gap/README.md) for GAP (06) and `ede-coding-agent.gap`

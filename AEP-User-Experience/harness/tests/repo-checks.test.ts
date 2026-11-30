@@ -229,7 +229,7 @@ describe("root check", () => {
       components: Parameters<typeof readinessFindings>[0];
     };
     const readme = readFileSync(join(REPO, "README.md"), "utf8");
-    expect(map.components.length).toBe(18);
+    expect(map.components.length).toBe(20);
     expect(readinessFindings(map.components, readme)).toEqual([]);
 
     const driftedLevel = readme.replace("| 01 | AEP Base Node | Active - Hardening | 80 % |", "| 01 | AEP Base Node | Active - Partial | 80 % |");
@@ -244,5 +244,17 @@ describe("root check", () => {
     expect(readinessFindings(map.components, driftedSection)).toEqual([
       'README.md: section "## 01 / AEP Base Node" lacks "**Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026)"',
     ]);
+  });
+
+  it("includes core components 19 AEP Workspaces and 20 EDEs in readiness checks", () => {
+    const map = JSON.parse(readFileSync(join(REPO, "AEP-Components/component-map.json"), "utf8")) as {
+      components: Parameters<typeof readinessFindings>[0];
+    };
+    const readme = readFileSync(join(REPO, "README.md"), "utf8");
+    expect(map.components.map((row) => `${row.number} ${row.name}`).slice(-2)).toEqual([
+      "19 AEP Workspaces",
+      "20 EDEs",
+    ]);
+    expect(readinessFindings(map.components, readme)).toEqual([]);
   });
 });

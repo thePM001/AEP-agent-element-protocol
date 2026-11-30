@@ -350,16 +350,16 @@ function threatModelSection(root) {
 
 /*
  * Section readme. The component map at AEP-Components/component-map.json lists
- * the 18 main components in the order and with the names of the AEP page. The
- * section tests five things against that map and prints one line per finding.
+ * the 20 main components in the order and with the names of the AEP page. The
+ * section tests seven things against that map and prints one line per finding.
  *
- * 1. The root README holds 18 headings of the form "## NN / Name" in the order
+ * 1. The root README holds 20 headings of the form "## NN / Name" in the order
  *    and with the names of the map.
  * 2. Every tree path that a README writes as inline code resolves. A tree path
  *    starts with a top level folder of the tree. A path with a placeholder or a
  *    pattern is sample text, so it is skipped. Relative links are tested by the
  *    section links.
- * 3. Each of the 18 component README files carries the ten parts of the
+ * 3. Each of the 20 component README files carries the ten parts of the
  *    template: the title with number and name, the status line and the eight
  *    headings of TEMPLATE_HEADINGS in that order.
  * 4. Every folder under AEP-Components sits in exactly one row of the map or in
@@ -377,7 +377,7 @@ const COMPONENT_MAP = "AEP-Components/component-map.json";
 const RELEASE_ALLOW_LIST = "AEP-User-Experience/harness/release-allow.list";
 const TEMPLATE_HEADINGS = [
   "What it is",
-  "Place among the 18",
+  "Place among the 20",
   "What ships in 2.9",
   "Layout",
   "Interfaces",
@@ -566,7 +566,7 @@ function readComponentMap(raw, findings) {
 
 /**
  * Verify that root README.md matches the readiness level, percentage and attribution
- * of every component in component-map.json across both the master table and the 18 sections.
+ * of every component in component-map.json across both the master table and the 20 sections.
  * @param {MapRow[]} components
  * @param {string} rootReadme
  * @returns {string[]}
@@ -635,13 +635,13 @@ function readmeSection(root) {
     return { passed: false };
   }
   const { components, shared } = readComponentMap(raw, findings);
-  if (components.length !== 18) findings.push(`${COMPONENT_MAP}: ${components.length} component rows, 18 expected`);
+  if (components.length !== 20) findings.push(`${COMPONENT_MAP}: ${components.length} component rows, 20 expected`);
   components.forEach((row, index) => {
     const number = String(index + 1).padStart(2, "0");
     if (row.number !== number) findings.push(`${COMPONENT_MAP}: row ${index + 1} has number ${row.number}, ${number} expected`);
   });
 
-  /* 1. The 18 sections of the root README. */
+  /* 1. The 20 sections of the root README. */
   let rootReadme = "";
   try {
     rootReadme = readFileSync(join(root, "README.md"), "utf8");
@@ -657,7 +657,7 @@ function readmeSection(root) {
     if (!wanted.includes(heading)) findings.push(`README.md: section "## ${heading}" is not a row of the component map`);
   }
   if (present.length === wanted.length && present.some((heading, index) => heading !== wanted[index])) {
-    findings.push("README.md: the 18 component sections are not in the order of the component map");
+    findings.push("README.md: the 20 component sections are not in the order of the component map");
   }
 
   /* 2. Tree paths in every README. */

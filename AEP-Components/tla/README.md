@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. The five models and the checker ship. Th
 
 TLA+ is a language for formal specifications. A model states the allowed states and steps of a system and a model checker searches every reachable state for a violated invariant, a violated temporal property or a state with no next step. AEP writes its central kernel rules as TLA+ models, so the rules exist once more in a form a machine can check exhaustively.
 
-## Place among the 18
+## Place among the 20
 
 The models describe rules of other components: the conjunction of the Admit Gate (04), the kernel order of the AEP Base Node (01) with the Base Node Pulse (10), the complete wrap of dynAEP (07), the time checks of the dock path and the book of last applied answers of the pulse. The checker reports to the release checks. No component receives a runtime result from it.
 

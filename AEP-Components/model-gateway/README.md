@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. Readiness: Prototype / Unwired (35 % vs 
 
 The Model Gateway is the routing component for model calls to several providers. Every inference request passes one central class, which evaluates the policy before the call, sends the request through the adapter of the chosen provider and inspects the answer. Security checks on the stream can abort an answer while it is still arriving.
 
-## Place among the 18
+## Place among the 20
 
 An application or agent hands a model request to the gateway. The gateway asks the policy engine of GAP (06), runs the Scanners (12) on input and output, calls the hooks of Economics (14) and writes to the Evidence Ledger (09). It returns the governed answer to the caller. Outbound traffic of a deployment is governed by the CAWs (11) and the AEP Base Node (01).
 

@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. The HTTP interface and the manifest rule
 
 The Universal Connect Bridge (UCB) is the secured docking port for systems outside AEP. An external agent framework, an MCP server or a custom HTTP agent hands its work to UCB. UCB checks the task manifest, the written contract of this agent, validates the content and sends the work to the Base Node as a sealed capsule. The external system never touches a dock socket.
 
-## Place among the 18
+## Place among the 20
 
 UCB receives work from external systems and hands sealed capsules over the Lattice Channels (08) to the validation dock of the AEP Base Node (01). The Admit Gate (04) judges each capsule and UCB reports the answer to the caller. Task manifests are written in GAP (06). Identities come from AgentMesh (13).
 

@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. The docks, the kernel pass and the runti
 
 The AEP Base Node is the governance kernel of the protocol. It runs on your own machine as one daemon and every other component docks into it. An agent proposes an action in a sealed capsule and the Base Node opens the capsule, judges it and applies the action only after every check passed. The folder lives at the repository root and not under `AEP-Components/`, because the kernel is mandatory and no component of choice.
 
-## Place among the 18
+## Place among the 20
 
 Work arrives as sealed capsules on the Lattice Channels (08), either straight from a component or through UCB (02). The Base Node hosts UCB (02) under `AEP-Docks/` and it runs the Base Node Pulse (10) as its clock. It places each proposal in the One Validation Envelope (03) and the Admit Gate (04) judges it with the GAP policy (06), the Scanners (12) and the identity from AgentMesh (13). After an allow the CAWs (11) run host commands. After every verdict of Admit is written, the Base Node hands a record of it to Lattice Memory (15) through a bounded queue that never holds a verdict back. Admit reads a route hint and an exact-match memo from that memory and takes no verdict from it.
 

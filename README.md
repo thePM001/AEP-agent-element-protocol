@@ -29,7 +29,7 @@ The control mechanism sits in front of interfaces, workflows, REST APIs, event s
 
 ## How one action is judged
 
-Every action follows one path. The numbers are the numbers of the 18 main components in the next section.
+Every action follows one path. The numbers are the numbers of the 20 main components in the next section.
 
 ```mermaid
 flowchart LR
@@ -56,7 +56,7 @@ flowchart LR
 
 AEP 2.9 is a reference protocol library: a set of working components a builder attaches to a system. The Base Node is the kernel. Every other folder is a protocol component, a runtime installer or a document.
 
-## 18 main components
+## 20 main components
 
 The numbers and names follow the AEP page at https://aep.newlisbon.agency. The data file [`AEP-Components/component-map.json`](AEP-Components/component-map.json) lists every folder of each component.
 
@@ -85,6 +85,10 @@ flowchart TB
     C17[17 Model Gateway]
     C14[14 Economics]
   end
+  subgraph CODE[Coding governance]
+    C19[19 AEP Workspaces]
+    C20[20 EDEs]
+  end
   subgraph RECORD[Record]
     C09[09 Evidence Ledger]
     C15[15 Lattice Memory]
@@ -93,11 +97,14 @@ flowchart TB
   ENTRY --> KERNEL
   POLICY --> KERNEL
   KERNEL --> RUN
+  CODE --> KERNEL
+  CODE --> RUN
   KERNEL --> RECORD
   RUN --> RECORD
+  CODE --> RECORD
 ```
 
-Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.2026):
+Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.2026 and 30.11.2026):
 
 - **Active - Hardening**: Live and wired in the default runtime; core architecture works while specific security or edge-case hardening items remain open.
 - **Active - Partial**: Live for a core subset of the concept; major planned features or parity gaps remain open.
@@ -124,6 +131,8 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 16 | Intent Ledger | Prototype / Unwired | 30 % | The append-only record linking the declared intent of a code change to its commit | `AEP-Components/intent-ledger/` | [README](AEP-Components/intent-ledger/README.md) |
 | 17 | Model Gateway | Prototype / Unwired | 35 % | The governed route for model calls to several providers, with checks on the stream | `AEP-Components/model-gateway/` | [README](AEP-Components/model-gateway/README.md) |
 | 18 | TLA+ | Active - Partial | 55 % | The formal models of the kernel rules and the checker for their shape | `AEP-Components/tla/` | [README](AEP-Components/tla/README.md) |
+| 19 | AEP Workspaces | Active - Partial | 70 % | The declarative multi-repository topology layer that pairs EDE drafts with isolated CAW sandboxes across dev, review and release lanes | `AEP-Workspaces/` | [README](AEP-Workspaces/README.md) |
+| 20 | EDEs | Active - Hardening | 75 % | Enforced Draft Environments, in which a coding agent proven by its registered ML-DSA-65 key changes a repository only through a scanned draft whose git folder and sealed record remain outside the editable tree | `AEP-Components/ede/` | [README](AEP-Components/ede/README.md) |
 
 ## Quick start
 
@@ -528,6 +537,52 @@ flowchart LR
 
 **Run and test:** `cargo test -p aep-tla-verify`, `cargo test -p aep-tla-verify --test model_check` where TLC is installed and `./AEP-Components/conformance/runner/run.sh`. The component README has the detail: [`AEP-Components/tla/README.md`](AEP-Components/tla/README.md).
 
+## 19 / AEP Workspaces
+
+**What it is:** AEP Workspaces is the declarative multi-repository topology layer of AEP. It organizes single or multi-repository deployments into isolated workspaces and lanes (`dev`, `review`, `release`), pairing EDE drafts (20) outside the sandbox with isolated gVisor CAW sessions (11) mounted strictly on the editable draft tree.
+
+```mermaid
+flowchart LR
+  GAPW[aep-workspaces.gap and workspace.gap] --> CLI[aep-workspace CLI]
+  CLI --> OPEN[aep-workspace open]
+  OPEN --> EDE20[EDE draft outside sandbox 20]
+  OPEN --> CAW11[CAW gVisor session on draft tree 11]
+  CAW11 --> VER[aep-workspace verify binds green tree digest]
+  EDE20 --> PROM[aep-workspace scan and promote]
+  VER --> PROM
+  PROM --> LEDW[Hash-chained workspace-ledger.jsonl]
+```
+
+**What ships in 2.9:** The Rust library `aep-workspaces` and CLI `aep-workspace` (`init`, `check`, `check --live`, `list`, `open`, `exec`, `scan`, `verify`, `promote`, `expire`, `status` and `ledger-check`). Every control lives in operator-owned GAP manifests (`aep-workspaces.gap` and per-workspace `workspace.gap`) validated with DENY on miss parsing and exclusive mutable repository ownership. `aep-workspace open` atomically pairs an EDE draft with a CAW session, verifies zero `.git` exposure inside the sandbox mount and rolls back the draft automatically if CAW startup fails. Toolset variables come strictly from lane manifests. `aep-workspace verify` runs declared `verify_commands` inside gVisor and binds the green SHA-256 tree digest into the pairing record and `workspace-ledger.jsonl`, invalidating `promote` on any later edit. The tree ships [`AEP-Workspaces/templates/default-workspace/`](AEP-Workspaces/templates/default-workspace/), the 3-workspace reference topology [`AEP-Workspaces/examples/default-topology/`](AEP-Workspaces/examples/default-topology/), the host deployment guide [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) and the end-to-end proof [`AEP-Workspaces/proof/workspace-e2e.sh`](AEP-Workspaces/proof/workspace-e2e.sh).
+
+**Readiness vs plan:** Active - Partial (70 %, estimated by Gemini 4 Neon on 30.11.2026) - Pure-Rust aep-workspace CLI, GAP manifest validation, atomic EDE plus CAW pairing, verified-tree digest binding, hash-chained ledger and e2e proof are live; default Docker image packaging, CI gVisor proof wiring, shell pipeline verification and multi-host orchestration remain open.
+
+**Where it lives:** The whole component lives in the one folder [`AEP-Workspaces/`](AEP-Workspaces/) with the crate in `AEP-Workspaces/crate/`, templates, examples and proof script, plus the reference schema `AEP-Components/gap/policies/reference/workspace-default.gap`.
+
+**Run and test:** `cargo test -p aep-workspaces`, `cargo build -p aep-workspaces --bin aep-workspace` and `bash AEP-Workspaces/proof/workspace-e2e.sh`. The component README has the detail: [`AEP-Workspaces/README.md`](AEP-Workspaces/README.md).
+
+## 20 / EDEs
+
+**What it is:** Enforced Draft Environments (EDEs) govern how a coding agent changes any repository. Every edit occurs inside a dedicated draft clone whose `.git` directory, sealed record and keys remain outside the editable working tree. Changes land only after a collect-all policy scan as one audited commit or pull request.
+
+```mermaid
+flowchart LR
+  ID[ML-DSA-65 signed agent frame] --> SEED[aep-ede seed draft]
+  SEED --> EDIT[Edit draft tree inside CAW 11]
+  EDIT --> SCAN[aep-ede scan: Admit writing walls 04 and dynAEP 07]
+  SCAN --> PROM[aep-ede promote: single commit or PR]
+  PROM --> STAGE[Optional provisional host stage, check and confirm]
+  PROM --> LEDE[Sealed record and hash-chained ledger]
+```
+
+**What ships in 2.9:** The Rust binary and library `aep-ede` running under a dedicated host EDE user (`aep-ede`) with operator controls held solely in `/etc/aep-ede` (`operator.conf`, GAP agent profiles, registered ML-DSA-65 public keys, forge tokens and `ede.key`). Every verb (`seed`, `path`, `diff`, `status`, `refresh`, `scan`, `promote`, `expire`, `sweep` and `ledger-check`) verifies the agent's signed frame, checks the GAP profile verb grant via `gap-schema-profile-v13` and enforces the EDE lifecycle wall of dynAEP (07). `scan` evaluates git tree blobs collect-all through the writing walls of Admit (04), binds the tree to a SHA-256 scan id and rejects symlinks, submodules and over-quota drafts. `promote` merges onto branch tips, rescans and lands the exact scanned tree with audit trailers on GitHub or any Git remote. Provisional host staging (`stage`, `stage-check`, `stage-revert`, `stage-confirm` and `stage-status`) applies deploy manifests with saved rollback snapshots and operator confirmation. `AEP-CAWs-RustGvisor/proof/ede-pairing.sh` proves pairing with CAWs (11).
+
+**Readiness vs plan:** Active - Hardening (75 %, estimated by Gemini 4 Neon on 30.11.2026) - Pure-Rust aep-ede CLI, ML-DSA-65 signed frames, GAP profile grants, collect-all Admit writing scan, dynAEP lifecycle wall, GitHub/Git forges, provisional host staging and chained ledger are live; CI manifest and session binding in scan ids, live Base Node dock coupling and default Docker packaging remain open.
+
+**Where it lives:** The whole component lives in the one folder [`AEP-Components/ede/`](AEP-Components/ede/) with the crate in `AEP-Components/ede/crate/` and identifier vectors in `AEP-Components/ede/identifier-vectors.rec`, plus the reference profile `AEP-Components/gap/policies/reference/ede-coding-agent.gap`.
+
+**Run and test:** `cargo test -p aep-ede` and `cargo build --release -p aep-ede`. The component README has the detail: [`AEP-Components/ede/README.md`](AEP-Components/ede/README.md).
+
 ## Shared parts
 
 Four folders under `AEP-Components/` serve more than one component:
@@ -535,8 +590,8 @@ Four folders under `AEP-Components/` serve more than one component:
 | Folder | Role |
 |--------|------|
 | [`AEP-Components/datasets/`](AEP-Components/datasets/) | A file based store of evaluation datasets with simple versions |
-| [`AEP-Components/ede/`](AEP-Components/ede/) | Enforced draft environments, in which a coding agent changes a repository only through a scanned draft |
 | [`AEP-Components/platform-core/`](AEP-Components/platform-core/) | Shared path helpers and the catalog of regulation modules |
+| [`AEP-Components/source-check/`](AEP-Components/source-check/) | The one Rust source check of the workspace, parsing crates with `syn` to prove kernel rules |
 | [`AEP-Components/ucm/`](AEP-Components/ucm/) | The Universal Computation Module, the exact calculation engine with signed receipts |
 
 ## Repository layout
@@ -544,8 +599,9 @@ Four folders under `AEP-Components/` serve more than one component:
 | Directory | Role |
 |-----------|------|
 | [`AEP-Base-Node/`](AEP-Base-Node/) | Kernel: daemon, registry, Potomitan mesh, Agent Control Hub and the docks with UCB |
-| [`AEP-Components/`](AEP-Components/) | Protocol components and the component map |
+| [`AEP-Components/`](AEP-Components/) | Protocol components, EDEs (component 20) and the component map |
 | [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) | Rust CAW host sandboxes running agent commands inside gVisor, component 11 |
+| [`AEP-Workspaces/`](AEP-Workspaces/) | Declarative multi-repository workspaces and atomic EDE plus CAW orchestration, component 19 |
 | [`AEP-Policy-System/`](AEP-Policy-System/) | GAP policies, presets, Policy Builder and Schema Builder |
 | [`AEP-User-Experience/`](AEP-User-Experience/) | Harness, operator documents and examples |
 | [`AEP-Research-Paper/`](https://github.com/thePM001/AEP-agent-element-protocol/blob/main/AEP-Research-Paper/) | DAL-AEP research paper assets (PDF + OTS proof) |
@@ -578,15 +634,6 @@ Docker is the packaged run path. The conformance runner is the public-tier batte
 
 Manifest: `AEP-Components/conformance/tests/manifest.json`. Every listed check runs on every run and the runner fails when one does not. Checks in the planned list make no compliance claim. The Rust kernel is normative and the language neutral vectors in `AEP-Components/conformance/vectors/v1` let an implementation in any language check itself without a Rust toolchain.
 
-## AEP Workspaces
-
-AEP 2.9 ships a default generic workspace system in [`AEP-Workspaces/`](AEP-Workspaces/README.md) (`aep-workspace` CLI and `aep-workspaces` Rust crate) that organizes single or multi-repository deployments into isolated workspaces and lanes (`dev`, `review`, `release`) in direct harmony with `aep-ede`, `aep-caw` and `aep-base-node`.
-
-- **What it solves:** Gives adopters an out-of-the-box declarative topology (`aep-workspaces.gap` and per-workspace `workspace.gap`) uniting exclusive repository ownership, GAP policies, CAW profiles, allowed EDE verbs, per-lane `verify_commands`, toolset variables, wrap coverage and quotas with DENY on miss validation.
-- **Optimum workflow:** Separate repositories by blast radius (`app`, `shared-libs`, `ops-release`), keep `ede.promote` out of the `dev` lane, run `aep-workspace open` to atomically pair an EDE draft outside the sandbox with a gVisor CAW session mounted strictly on the draft working tree (auto-rolling back the draft if CAW startup fails), run `aep-workspace scan` and `aep-workspace verify` (executing declared `verify_commands` inside gVisor and binding the green tree digest) before `aep-workspace promote` and audit `aep-workspace ledger-check` on a schedule.
-- **How to deploy:** Follow [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for full host deployment (user separation between `aep` and `aep-ede`, pinned gVisor, Base Node dock grants, GAP CAW profile compilation, `aep-workspace init`, `check --live` and daily agent harness operation).
-- **Starter templates, example topology and proof:** Includes [`AEP-Workspaces/templates/default-workspace/`](AEP-Workspaces/templates/default-workspace/), a generic 3-workspace topology in [`AEP-Workspaces/examples/default-topology/`](AEP-Workspaces/examples/default-topology/) and the end-to-end proof script [`AEP-Workspaces/proof/workspace-e2e.sh`](AEP-Workspaces/proof/workspace-e2e.sh).
-
 ## Documentation index
 
 | Doc | Topic |
@@ -609,6 +656,8 @@ AEP 2.9 ships a default generic workspace system in [`AEP-Workspaces/`](AEP-Work
 | [`AEP-Components/intent-ledger/README.md`](AEP-Components/intent-ledger/README.md) | 16 Intent Ledger: provenance of code changes |
 | [`AEP-Components/model-gateway/README.md`](AEP-Components/model-gateway/README.md) | 17 Model Gateway: governed model calls |
 | [`AEP-Components/tla/README.md`](AEP-Components/tla/README.md) | 18 TLA+: models and checker |
+| [`AEP-Workspaces/README.md`](AEP-Workspaces/README.md) | 19 AEP Workspaces: declarative multi-repository topology, lanes and atomic EDE plus CAW orchestration |
+| [`AEP-Components/ede/README.md`](AEP-Components/ede/README.md) | 20 EDEs: enforced draft environments, signed drafts, scan, promote and provisional host staging |
 
 Operator guides:
 
@@ -616,7 +665,6 @@ Operator guides:
 |-----|-------|
 | [`AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | Secure deployment guide |
 | [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | AEP Workspaces deployment guide: topology, lanes, in-sandbox verification and host setup |
-| [`AEP-Workspaces/README.md`](AEP-Workspaces/README.md) | AEP Workspaces: default generic workspace topology, lanes and atomic EDE plus CAW orchestration |
 | [`AEP-Components/README.md`](AEP-Components/README.md) | Component map, status lines and TypeScript checks |
 | [`AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md) | How to attach a custom sub-lattice |
 | [`AEP-Components/dynAEP/CONFIG.md`](AEP-Components/dynAEP/CONFIG.md) | dynAEP configuration reference |

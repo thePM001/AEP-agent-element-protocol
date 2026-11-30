@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. The Action Lattice, the hook loader and 
 
 dynAEP (dynamic AEP) is the engine for temporal governance and causal event order. It knows which actions exist, what must have happened before each action and how old an event may be. It serves systems in which events arrive all the time, for example live interfaces with several agents.
 
-## Place among the 18
+## Place among the 20
 
 Events come from agents, interfaces and external sources through observers. dynAEP validates them against the Action Lattice and routes them to interested agents. Crossings into the kernel travel on the Lattice Channels (08) to the AEP Base Node (01), where the Admit Gate (04) is the product verdict. The Graph Engine (05) and the hyperlattice read projections of the live graph. Policy nodes are written in GAP (06).
 

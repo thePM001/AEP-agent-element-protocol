@@ -6,7 +6,7 @@ Status: normative. Stability: stable.
 
 GAP (Governed Agentic Programming) is the native instruction language of AEP. An instruction is the smallest unit: a policy, an agent profile, a sandbox profile, a task manifest and a workflow are all instructions. Instructions combine through six composition types: atomic, sequence, conditional, loop, parallel and abstraction. GAP is the only form of policy the Admit Gate loads.
 
-## Place among the 18
+## Place among the 20
 
 An operator writes GAP files. The Admit Gate (04) receives them as walls, the CAWs (11) receive sandbox profiles compiled from them and UCB (02) receives task manifests. The AEP Base Node (01) loads the policy files at start. dynAEP (07) binds policy nodes into the hyperlattice.
 

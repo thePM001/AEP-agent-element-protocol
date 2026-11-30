@@ -6,7 +6,7 @@ Status: reference. Stability: evolving. Model-gateway calls it for cost estimate
 
 Economics is the component for cost telemetry and budget control. It estimates the cost of a model call before the call happens, refuses or warns when a budget cap is reached and handles x402 payments, the small payments an agent makes in answer to an HTTP 402 reply.
 
-## Place among the 18
+## Place among the 20
 
 The Model Gateway (17) calls the economics hooks before and after each model call. The Admit Gate (04) has its own budget wall in `AEP-Components/admit-budget-window/`, judged in the kernel. Spend records can go to the Evidence Ledger (09).
 

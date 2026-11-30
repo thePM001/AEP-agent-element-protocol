@@ -6,7 +6,7 @@ Status: reference. Stability: evolving. The Rust crate `aep-envelope` is the spe
 
 The One Validation Envelope is the single container for everything the kernel checks about one action. The action, the agent, the scene, the time and the channel travel in one record and every wall reads the same frozen snapshot. All walls are evaluated in one pass, so the result never depends on the order of the rules.
 
-## Place among the 18
+## Place among the 20
 
 The AEP Base Node (01) fills the envelope after the Base Node Pulse (10) released the capsule. The envelope hands its walls to the Admit Gate (04), which judges them together with the walls from GAP (06) and the result of the Scanners (12). An open result returns to the Base Node, which applies the action.
 

@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. The scanners are pattern lists that the 
 
 The scanners read the content of a proposal or of a model answer and report findings: a leaked key, personal data, an injection attempt and more. Each finding has a severity. The scanner result is one wall of the validation pass, so a hard finding closes the action together with every other failed rule.
 
-## Place among the 18
+## Place among the 20
 
 The Model Gateway (17) and the streaming checks call the pipeline on input and output. The result reaches the One Validation Envelope (03) as the wall `scanner.bundle` and the Admit Gate (04) judges it. The same rule table compiles into walls of the Admit Gate through the policy loader. UCB (02) uses its own perimeter profile for external content.
 

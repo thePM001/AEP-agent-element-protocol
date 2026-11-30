@@ -6,7 +6,7 @@ Status: normative. Stability: stable. The Rust crate `aep-admit` is the specific
 
 The Admit Gate is the judgement of AEP. A wall is one named check with an open or closed result. Admit takes every wall of an action and closes the action when any wall is closed. It collects every closed wall and never stops at the first, so one answer lists all failed rules with their reasons.
 
-## Place among the 18
+## Place among the 20
 
 The One Validation Envelope (03) hands over its 15 walls. GAP (06) adds the walls compiled from the written policy, the Scanners (12) add their result and the Base Node Pulse (10) supplies the frozen time. The verdict returns to the AEP Base Node (01), which applies an allowed action. UCB (02) and the CAWs (11) rely on the same verdict.
 

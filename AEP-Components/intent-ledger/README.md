@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. Intent knots call the program `aep-latti
 
 The Intent Ledger is the provenance register for coding actions. A coding agent first declares what it intends to change and which files the change reaches. When the change lands as a commit, the ledger writes a solidify record linking the commit to the declaration. The file is append-only and every record includes the hash of the record before it.
 
-## Place among the 18
+## Place among the 20
 
 Coding agents inside the CAWs (11) propose and solidify through the `aep` command line. The validation of a proposal is the Admit Gate (04) with the GAP (06) reference policies. Records refer to a session of the Evidence Ledger (09) and intent records are searchable through Lattice Memory (15).
 

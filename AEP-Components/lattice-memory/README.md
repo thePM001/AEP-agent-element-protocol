@@ -8,7 +8,7 @@ Lattice Memory is the record of what the Admit Gate judged. A recorded verdict i
 
 The memory is pure Rust. It uses no database engine, no query language and no C or C++ code.
 
-## Place among the 18
+## Place among the 20
 
 The AEP Base Node (01) is the one writer of judged proposals. After a verdict of the Admit Gate (04) is written to the Evidence Ledger (09), the dock hands a note of it to a bounded queue and one thread writes it. That thread computes the shape of the proposal, its digest and its fingerprint, so none of that work is on the path of a verdict. The memory never holds a verdict back.
 

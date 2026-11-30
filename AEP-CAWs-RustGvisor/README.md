@@ -8,7 +8,7 @@ CAWs (Containerized Agentic Workflows) are the sandboxes on the host in which an
 
 The Go CAW of earlier releases is retired. Its approve and redirect decisions and its MCP inspection did not move into the Rust CAW: the model gateway and the MCP security gateway keep those jobs.
 
-## Place among the 18
+## Place among the 20
 
 GAP (06) is the only place a sandbox profile is written. The AEP Base Node (01) owns the kernel dock: the CAW starts no command while that dock is silent or refuses its sealed `root:ping`. The Admit Gate (04) still judges every action that reaches a dock. The EDE pairs with the CAW for coding agents: the EDE decides how the git state of a draft may change, the CAW decides what a command may touch while it runs. The registry lists this component as `caw-framework` with the status active.
 

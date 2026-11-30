@@ -1,10 +1,10 @@
 # AEP Protocol Components
 
-This folder contains the protocol components of AEP. The AEP page lists 18 main components and every subfolder here belongs to exactly one of them or to the list of shared parts. The data file `AEP-Components/component-map.json` is the single source of this table and the README check of `aep-check.mjs` reads it.
+This folder contains the protocol components of AEP. The AEP page lists 20 main components and every subfolder here belongs to exactly one of them or to the list of shared parts. The data file `AEP-Components/component-map.json` is the single source of this table and the README check of `aep-check.mjs` reads it.
 
 ## Component map
 
-The home folder of a component contains its README with ten parts: title, status line, What it is, Place among the 18, What ships in 2.9, Layout, Interfaces, Limits, Run and test and Related documents. Three components have their home outside this folder: the AEP Base Node (01), UCB (02) and the CAWs (11).
+The home folder of a component contains its README with ten parts: title, status line, What it is, Place among the 20, What ships in 2.9, Layout, Interfaces, Limits, Run and test and Related documents. Four components have their home outside this folder: the AEP Base Node (01), UCB (02), the CAWs (11) and AEP Workspaces (19).
 
 | No | Component | Home folder | Folders that belong to it |
 |----|-----------|-------------|---------------------------|
@@ -26,6 +26,8 @@ The home folder of a component contains its README with ten parts: title, status
 | 16 | Intent Ledger | `AEP-Components/intent-ledger` | `intent` |
 | 17 | Model Gateway | `AEP-Components/model-gateway` | `streaming` |
 | 18 | TLA+ | `AEP-Components/tla` | `verification`, `conformance` |
+| 19 | AEP Workspaces | `AEP-Workspaces` | none |
+| 20 | EDEs | `AEP-Components/ede` | none |
 
 ## Shared parts
 
@@ -34,7 +36,6 @@ These folders serve more than one component:
 | Folder | Role |
 |--------|------|
 | `datasets` | A file based store of evaluation datasets with simple versions. |
-| `ede` | Enforced draft environments, in which a coding agent changes a repository only through a scanned draft. |
 | `platform-core` | Shared path helpers and the catalog of regulation modules that several components import. |
 | `source-check` | The one source check of the workspace. It parses Rust with syn, finds an item by its identifier and fails when the item is absent, for the crates that prove a kernel rule by reading its source. |
 | `ucm` | The Universal Computation Module, the exact calculation engine with signed receipts. |
@@ -47,6 +48,7 @@ Infrastructure and top-level surfaces outside this folder:
 
 - `AEP-Base-Node/` - **mandatory AEP governance kernel**, component 01
 - `AEP-CAWs-RustGvisor/` - CAW host sandboxes, component 11. The Rust CAW runs every agent command inside gVisor; the Go CAW is retired
+- `AEP-Workspaces/` - declarative multi-repository workspaces and atomic EDE plus CAW orchestration, component 19
 - `AEP-Base-Node/AEP-Docks/` - socket dock specs, the UCB bridge of component 02 and the Universal Connect Dock (UCD)
 - `AEP-Policy-System/` - policy files plus `policy-builder/` and `schema-builder/`, part of component 06
 - `docker/` - container entrypoint and runtime deps

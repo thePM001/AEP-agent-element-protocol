@@ -1,6 +1,6 @@
 # AEP User Experience
 
-This folder serves all 18 main components: it contains the harness, the operator documents and two example runs. The tables below state for each document the component it serves, by the numbers of the component map in `AEP-Components/component-map.json`.
+This folder serves all 20 main components: it contains the harness, the operator documents and two example runs. The tables below state for each document the component it serves, by the numbers of the component map in `AEP-Components/component-map.json`.
 
 Operator-facing tooling: harness, agent skill, validation shortcuts and the wrap example.
 
@@ -73,7 +73,7 @@ Retained at repo root for reference only.
 | Document | Serves | Topic |
 |----------|--------|-------|
 | [`docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | 01 AEP Base Node with 02, 08, 11 and 13 | Secure deployment of the whole stack |
-| [`docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | 01, 06, 11 and EDE | Default generic AEP Workspaces usage, lane design and host deployment |
+| [`docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | 01, 06, 11, 19 and 20 | Default generic AEP Workspaces usage, lane design and host deployment |
 | [`docs/DATA-DOCK.md`](docs/DATA-DOCK.md) | 01 AEP Base Node | The HTTP JSON surface for admitted records |
 | [`docs/ERROR-CATALOG.md`](docs/ERROR-CATALOG.md) | 04 Admit Gate | The public deny dialect with every refusal reason |
 | [`docs/WHAT-IS-COMPILED.md`](docs/WHAT-IS-COMPILED.md) | 10 Base Node Pulse | Which kernel values are compiled constants |

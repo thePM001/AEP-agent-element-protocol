@@ -19,7 +19,7 @@ From the repository root:
 
 ## Crate groups by component
 
-Each crate of the workspace belongs to one of the 18 main components or to the shared parts. The numbers follow `AEP-Components/component-map.json` and the README of each component has the detail.
+Each crate of the workspace belongs to one of the 20 main components or to the shared parts. The numbers follow `AEP-Components/component-map.json` and the README of each component has the detail.
 
 | Component | Crates |
 |-----------|--------|
@@ -35,6 +35,8 @@ Each crate of the workspace belongs to one of the 18 main components or to the s
 | 13 AgentMesh | `aep-agentmesh` and `aep-agentmesh-local-issuance` |
 | 15 Lattice Memory | `aep-lattice-memory-core` and `aep-lattice-memory` |
 | 18 TLA+ | `aep-tla-verify` and `aep-conformance` |
-| Shared parts | `aep-ede`, `aep-source-check`, `aep-ucm-core`, `aep-ucm-receipt`, `aep-ucm-lookup` and `aep-ucm` |
+| 19 AEP Workspaces | `aep-workspaces` and the program `aep-workspace` |
+| 20 EDEs | `aep-ede` |
+| Shared parts | `aep-source-check`, `aep-ucm-core`, `aep-ucm-receipt`, `aep-ucm-lookup` and `aep-ucm` |
 
 The components 05, 09, 12, 14, 16 and 17 are written in TypeScript and have no crate. The example crate `aep-end-to-end-run` lives in `AEP-User-Experience/examples/end-to-end-run`.

@@ -1,7 +1,7 @@
 {
   "title": "AEP component map",
   "release": "2.9.0",
-  "note": "The 18 main components in the order and with the names of the AEP page. Every folder under AEP-Components sits in exactly one row or in the list of shared parts. The README check of aep-check.mjs reads this file.",
+  "note": "The 20 main components in the order and with the names of the AEP page. Every folder under AEP-Components sits in exactly one row or in the list of shared parts. The README check of aep-check.mjs reads this file.",
   "components": [
     {
       "number": "01",
@@ -300,16 +300,38 @@
       "readiness_note": "Conformance runner, hostile corpus and static TLA+ shape checks run in CI; automated TLC execution in CI, tighter model-to-Rust alignment, live rate-limit conformance testing and signed verification handshakes remain open.",
       "readiness_assessed_by": "Gemini 4 Neon",
       "readiness_assessed_on": "29.11.2026"
+    },
+    {
+      "number": "19",
+      "name": "AEP Workspaces",
+      "home": "AEP-Workspaces",
+      "readme": "AEP-Workspaces/README.md",
+      "summary": "The declarative multi-repository topology layer that pairs EDE drafts with isolated CAW sandboxes across dev, review and release lanes.",
+      "folders": [],
+      "readiness_level": "Active - Partial",
+      "readiness_percent": 70,
+      "readiness_note": "Pure-Rust aep-workspace CLI, GAP manifest validation, atomic EDE plus CAW pairing, verified-tree digest binding, hash-chained ledger and e2e proof are live; default Docker image packaging, CI gVisor proof wiring, shell pipeline verification and multi-host orchestration remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "30.11.2026"
+    },
+    {
+      "number": "20",
+      "name": "EDEs",
+      "home": "AEP-Components/ede",
+      "readme": "AEP-Components/ede/README.md",
+      "summary": "Enforced Draft Environments, in which a coding agent proven by its registered ML-DSA-65 key changes a repository only through a scanned draft whose git folder and sealed record remain outside the editable tree.",
+      "folders": [],
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 75,
+      "readiness_note": "Pure-Rust aep-ede CLI, ML-DSA-65 signed frames, GAP profile grants, collect-all Admit writing scan, dynAEP lifecycle wall, GitHub/Git forges, provisional host staging and chained ledger are live; CI manifest and session binding in scan ids, live Base Node dock coupling and default Docker packaging remain open.",
+      "readiness_assessed_by": "Gemini 4 Neon",
+      "readiness_assessed_on": "30.11.2026"
     }
   ],
   "shared": [
     {
       "folder": "AEP-Components/datasets",
       "role": "A file based store of evaluation datasets with simple versions."
-    },
-    {
-      "folder": "AEP-Components/ede",
-      "role": "Enforced draft environments, in which a coding agent proven by its registered key changes a repository only through a scanned draft whose sealed record it cannot write, and stages the host change of a promote provisionally with a saved way back and an operator confirm."
     },
     {
       "folder": "AEP-Components/platform-core",
@@ -324,5 +346,5 @@
       "role": "The Universal Computation Module, the exact calculation engine with signed receipts."
     }
   ],
-  "readiness_attribution": "Estimated by Gemini 4 Neon on 29.11.2026"
+  "readiness_attribution": "Estimated by Gemini 4 Neon on 29.11.2026 (01-18) and 30.11.2026 (19-20)"
 }

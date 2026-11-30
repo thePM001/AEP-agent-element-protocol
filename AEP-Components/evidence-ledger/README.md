@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. ML-DSA signing calls the aep-ml-dsa bina
 
 The Evidence Ledger is the cryptographic audit trail a frontend or a gateway writes for a session. Every entry includes the SHA-256 hash of the entry before it, so a later change to any entry breaks the chain. Merkle trees over the entries let a third party verify one entry without the whole file.
 
-## Place among the 18
+## Place among the 20
 
 The Model Gateway (17) and the session tools of the Graph Engine (05) write entries. The Intent Ledger (16) refers to a session ledger by reference. A later reader, an auditor or a counterparty receives the proof bundle. The runtime ledger of the kernel remains in the AEP Base Node (01).
 

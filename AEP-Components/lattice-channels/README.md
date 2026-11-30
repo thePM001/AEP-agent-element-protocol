@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. Frame sealing calls the aep-lattice-log 
 
 Lattice Channels are the transport of AEP. Every message to the Base Node travels as a sealed capsule: the content is encrypted, the sender signs it and the header binds it to one dock. Post-quantum schemes protect both the key exchange and the signature. No other path leads into the Base Node.
 
-## Place among the 18
+## Place among the 20
 
 Every component hands its messages to the channel and UCB (02) seals the work of external systems for it. The capsule ends at a dock of the AEP Base Node (01), where the Base Node Pulse (10) takes over. AgentMesh (13) supplies the identity of the signer and the mTLS settings for TCP endpoints.
 

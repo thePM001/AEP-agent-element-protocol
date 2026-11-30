@@ -6,7 +6,7 @@ Status: normative. Stability: stable. The constants are compiled and crate tests
 
 The Base Node Pulse is the fixed validation interval of the kernel. When a capsule arrives, the Base Node freezes its clock for this capsule, keeps the capsule for 1000 ms and then runs every check against the frozen time. Proposals arriving in the same interval are judged against the same clock rule, so timing never decides a verdict by accident.
 
-## Place among the 18
+## Place among the 20
 
 The AEP Base Node (01) hands each verified capsule from the Lattice Channels (08) to the pulse queue. After the wait the content enters the One Validation Envelope (03) and the Admit Gate (04) judges it. The time walls of Admit measure against the frozen time. dynAEP (07) does not own this wait.
 

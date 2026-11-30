@@ -6,7 +6,7 @@ Status: normative. Stability: evolving. Readiness: Prototype / Unwired (35 % vs 
 
 The Graph Engine is the workflow state machine and runner of AEP. A workflow is a graph of nodes and the engine moves a run from node to node. After each node it saves a checkpoint, so a run stopped by a failure or by a waiting human resumes from the last checkpoint.
 
-## Place among the 18
+## Place among the 20
 
 A workflow author hands a graph to the engine. Before each node the engine asks its admit function, which a deployment connects to the Admit Gate (04). The engine reads the scene graph owned by dynAEP (07) and it keeps the checkpoints of a run in a store, which a deployment sets to Lattice Memory (15) to resume a run after a restart. Its result is the finished or paused run with its checkpoints.
 
