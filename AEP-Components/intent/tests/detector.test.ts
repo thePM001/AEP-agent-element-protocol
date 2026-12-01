@@ -106,6 +106,6 @@ describe("IntentDriftDetector drift", () => {
     detector.recordAction("fs:read", { path: "docs/readme.txt" });
     detector.recordAction("fs:read", { path: "/abs/file" });
     detector.recordAction("fs:read", { id: "nodash", path: "lib/x.ts" });
-    expect([...detector.getBaseline().targetPrefixes.keys()].sort()).toEqual(["btn", "docs", "lib"]);
+    expect([...detector.getBaseline().targetPrefixes.keys()].sort()).toEqual(["abs", "btn", "docs", "lib"]);
   });
 });

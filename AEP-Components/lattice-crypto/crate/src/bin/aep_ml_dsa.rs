@@ -6,8 +6,8 @@
 //!   aep-ml-dsa verify --public-hex <hex> --signature-hex <hex> --message <utf8> | --message-hex <hex>
 
 use aep_lattice_crypto::{
-    generate_sign_keypair, mldsa65_sign_detached, mldsa65_verify_detached, SignKeypair,
-    SIGNATURE_LABEL,
+    generate_sign_keypair, mldsa65_public_from_secret, mldsa65_sign_detached,
+    mldsa65_verify_detached, SignKeypair, SIGNATURE_LABEL,
 };
 use clap::{Parser, Subcommand};
 use serde::Serialize;
@@ -123,9 +123,18 @@ fn run(cmd: Cmd) -> Result<(String, i32), CliError> {
                 .or_else(|| std::env::var("AEP_ML_DSA_SECRET_HEX").ok())
                 .ok_or(CliError::SecretMissing)?;
             let secret = decode("secret-hex", &secret_hex)?;
+            let derived_public = mldsa65_public_from_secret(&secret).map_err(CliError::Sign)?;
             let public = match public_hex.as_ref() {
-                Some(p) => decode("public-hex", p)?,
-                None => Vec::new(),
+                Some(p) => {
+                    let provided = decode("public-hex", p)?;
+                    if provided != derived_public {
+                        return Err(CliError::Message(String::from(
+                            "public-hex does not match key derived from secret-hex",
+                        )));
+                    }
+                    provided
+                }
+                None => derived_public,
             };
             let msg = message_bytes(message, message_hex).map_err(CliError::Message)?;
             let kp = SignKeypair { public, secret };
@@ -212,6 +221,20 @@ mod tests {
         };
         assert_eq!(verify("aep"), 0);
         assert_eq!(verify("other"), 1);
+    }
+
+    #[test]
+    fn sign_rejects_mismatched_public_hex() {
+        let kp = generate_sign_keypair();
+        let other = generate_sign_keypair();
+        let err = run(Cmd::Sign {
+            secret_hex: Some(hex::encode(&kp.secret)),
+            message: Some(String::from("aep")),
+            message_hex: None,
+            public_hex: Some(hex::encode(&other.public)),
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("does not match"), "{err}");
     }
 }
 // AEP 2.9 release line.

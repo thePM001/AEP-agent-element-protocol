@@ -145,7 +145,16 @@ export class TaskDecompositionManager {
     input: Record<string, unknown>
   ): string | null {
     const task = this.taskIndex.get(taskId);
-    if (!task) return null; // No task = no scope restriction
+    if (!task) {
+      return `Task "${taskId}" not found (DENY on miss).`;
+    }
+    if (
+      task.status === "cancelled" ||
+      task.status === "failed" ||
+      task.status === "completed"
+    ) {
+      return `Task "${taskId}" has inactive status "${task.status}".`;
+    }
 
     const scope = task.scope;
 

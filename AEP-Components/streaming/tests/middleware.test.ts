@@ -67,12 +67,14 @@ describe("StreamMiddleware.wrap", () => {
     const entries = ledger.entries();
     expect(entries).toHaveLength(1);
     expect(entries[0]?.type).toBe("stream:abort");
-    expect(entries[0]?.data).toEqual({
-      accumulated: "ok bad",
+    expect(entries[0]?.data).toMatchObject({
+      accumulated: "[REDACTED]",
+      accumulatedLength: 6,
       violationAt: 5,
       rule: "covenant:forbid:bad",
       reason: 'Covenant "guard" forbids "bad"',
     });
+    expect(typeof entries[0]?.data.accumulatedSha256).toBe("string");
   });
 
   it("aborts without a ledger too", async () => {

@@ -631,6 +631,28 @@ fn handle_frame(
         }
     }
 
+    if let Some(ref cert) = presented {
+        let cn = cert.subject_cn.as_deref().unwrap_or("");
+        if cn == aep_agentmesh::tls::DOCK_SERVER_NAME {
+            return deny_closed(
+                None,
+                String::from("mTLS client certificate uses reserved dock server identity"),
+                "agentmesh.mtls.reserved",
+                CLASS_SECURITY,
+            );
+        }
+        if cn != frame.agent_id {
+            return deny_closed(
+                None,
+                format!(
+                    "mTLS peer identity '{}' does not match frame agent_id '{}'",
+                    cn, frame.agent_id
+                ),
+                "agentmesh.mtls.identity_mismatch",
+                CLASS_SECURITY,
+            );
+        }
+    }
     // The node keeps one AgentMesh identity per agent; a frame without one is refused.
     if let Err(resp) = resolve_agent_bundle(runtime, &frame.agent_id, &signer_public) {
         return resp;

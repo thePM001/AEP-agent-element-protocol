@@ -298,7 +298,7 @@ pub async fn ingest_foreign_payload(rt: &Arc<UcbRuntime>, body: ForeignIngestBod
         Ok(e) => e,
         Err(err) => return deny_to_value(DenyReport::from_error(&err)),
     };
-    let manifest = match manifest::load_or_provided(
+    let (manifest, persist_manifest) = match manifest::resolve_or_provided(
         &rt.manifests,
         &rt.signers,
         manifest::strict_mode(rt.config.manifest_strict),
@@ -306,22 +306,53 @@ pub async fn ingest_foreign_payload(rt: &Arc<UcbRuntime>, body: ForeignIngestBod
         &event.session_id,
         body.task_manifest.clone(),
     ) {
-        Ok(m) => m,
+        Ok(pair) => pair,
         Err(report) => return deny_to_value(report),
     };
     if let Err(report) = manifest::bind_session(&manifest, &event.session_id) {
         return deny_to_value(report);
     }
+    // Stage a newly validated provided manifest so Base Node Admit can verify it
+    // from the shared manifest directory, and roll back if Admit refuses the frame.
+    let previous_manifest = if persist_manifest {
+        let prev = rt.manifests.load(&event.agent_id);
+        if let Err(e) = rt.manifests.save(&manifest) {
+            return deny_to_value(DenyReport::from_error(&format!(
+                "manifest persist failed: {e}"
+            )));
+        }
+        Some(prev)
+    } else {
+        None
+    };
+    let rollback_manifest = |prev_opt: Option<Option<crate::store::TaskManifestV1>>| {
+        if let Some(prev) = prev_opt {
+            match prev {
+                Some(old) => {
+                    let _ = rt.manifests.save(&old);
+                }
+                None => {
+                    let _ = rt.manifests.remove(&event.agent_id);
+                }
+            }
+        }
+    };
     // The task manifest, never the foreign agent, says which payload fields are computed.
     // Admit checks each of them for a valid UCM receipt (policy ucm-computed-claims).
     bind_manifest_computed_fields(&mut event.payload, &manifest.computed_fields);
     let socket_path = match rt.lattice.dock_path(&event.docking_port) {
         Ok(p) => p,
-        Err(e) => return deny_to_value(DenyReport::from_error(&e)),
+        Err(e) => {
+            rollback_manifest(previous_manifest);
+            return deny_to_value(DenyReport::from_error(&e));
+        }
     };
     let built = match rt.lattice.build_frame(&event).await {
         Ok(b) => b,
-        Err(e) => return deny_to_value(DenyReport::from_error(&e)),
+        Err(e) => {
+            rollback_manifest(previous_manifest);
+            return deny_to_value(DenyReport::from_error(&e));
+        }
     };
     let docked = match rt
         .lattice
@@ -333,9 +364,13 @@ pub async fn ingest_foreign_payload(rt: &Arc<UcbRuntime>, body: ForeignIngestBod
         .await
     {
         Ok(d) => d,
-        Err(e) => return ingest_from_lattice_deny(e),
+        Err(e) => {
+            rollback_manifest(previous_manifest);
+            return ingest_from_lattice_deny(e);
+        }
     };
     if persist_journal_if_admit(admit_allow(&docked), || ()).is_none() {
+        rollback_manifest(previous_manifest);
         return dock_denied_ack(&docked, vec![admit_ledger_row(&docked)]);
     }
     // The dock Admit of the frame is the one Admit of this ingest and its ledger row

@@ -8,10 +8,13 @@ import { CostEstimate, PriceCatalogEntry, ProviderId } from './types.js';
 
 export function estimateTokens(text: string): number {
   if (!text || text.length === 0) return 0;
-  // Split on any whitespace: the gateway joins messages with newlines, and a split on
-  // spaces alone merged the last word of one message with the first of the next.
+  // Split on any whitespace, and take the max against char-based estimation so
+  // spaceless, CJK or minified payloads cannot bypass cost limits.
   const words = text.split(/\s+/).filter(function(w) { return w.length > 0; });
-  if (words.length > 0) return Math.ceil(words.length * 1.3);
+  if (words.length > 0) {
+    const nonWsLen = text.replace(/\s+/g, "").length;
+    return Math.max(Math.ceil(words.length * 1.3), Math.ceil(nonWsLen / 4));
+  }
   return Math.ceil(text.length / 4);
 }
 

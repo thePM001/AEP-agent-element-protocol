@@ -23,11 +23,17 @@ function extractDomain(url: string): string {
       .replace(/\[dot\]/gi, ".")
       .replace(/\[.\]/g, ".");
     const parsed = new URL(normalized);
-    return parsed.hostname;
+    return parsed.hostname.replace(/\.+$/, "");
   } catch {
-    // Fallback: extract domain-like pattern
-    const match = url.match(/(?:https?:\/\/|hxxps?:\/\/)([^/\s:]+)/i);
-    return match?.[1]?.replace(/\[dot\]/gi, ".") ?? url;
+    // Fallback: extract authority host safely, stripping userinfo and malformed port suffix
+    const match = url.match(/(?:https?:\/\/|hxxps?:\/\/)([^/?#\s]+)/i);
+    const authority = match?.[1] ?? "";
+    if (!authority) return "";
+    const afterAt = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+    const host = afterAt.startsWith("[")
+      ? afterAt.slice(0, afterAt.indexOf("]") + 1)
+      : afterAt.split(":")[0] ?? "";
+    return host.replace(/\[dot\]/gi, ".").replace(/\.+$/, "");
   }
 }
 
@@ -75,10 +81,11 @@ export class URLScanner implements Scanner {
     return findings;
   }
 
-  /** BM-17: host equality or explicit suffix boundary (evil.example.com.attacker not match example.com). */
+  /** BM-17: host equality or explicit suffix boundary (strip trailing FQDN dots too). */
   private hostMatches(domain: string, rule: string): boolean {
-    const d = domain.toLowerCase();
-    const r = rule.toLowerCase().replace(/^\./, "");
+    const d = domain.toLowerCase().replace(/\.+$/, "");
+    const r = rule.toLowerCase().replace(/^\.+/, "").replace(/\.+$/, "");
+    if (!d || !r) return false;
     if (d === r) return true;
     return d.endsWith("." + r);
   }

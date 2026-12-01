@@ -178,14 +178,15 @@ export function quantumVerify(
     return false;
   }
   try {
+    const msgHex = Buffer.from(String(data), "utf8").toString("hex");
     const raw = runMlDsa([
       "verify",
       "--public-hex",
       signature.publicKey,
       "--signature-hex",
       signature.signature,
-      "--message",
-      data,
+      "--message-hex",
+      msgHex,
     ]);
     const out = parseJson<{ algorithm: string; valid: boolean }>(raw, "verify");
     return isMlDsa65(out.algorithm) && out.valid === true;

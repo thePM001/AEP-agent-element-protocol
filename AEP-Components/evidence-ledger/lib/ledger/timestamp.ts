@@ -1,3 +1,5 @@
+import { checkUrl, egressPolicyFromEnv } from "../../../egress-address/lib/egress-address.mjs";
+
 export interface TimestampRequest {
   entryHash: string;
   queuedAt: number;
@@ -98,6 +100,8 @@ export class TimestampQueue {
     }
 
     const { createHash } = await import("node:crypto");
+    // Validate TSA URL against SSRF policy (blocks loopback, private, link-local, userinfo, non-http/https)
+    checkUrl(this.options.tsaUrl, egressPolicyFromEnv());
     const body = JSON.stringify({
       hash,
       algorithm: "sha256",
@@ -111,6 +115,7 @@ export class TimestampQueue {
         Accept: "application/timestamp-reply, application/json",
       },
       body,
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
 
@@ -118,14 +123,27 @@ export class TimestampQueue {
       throw new Error(`TSA rejected request: HTTP ${res.status}`);
     }
 
-    const contentType = res.headers.get("content-type") ?? "";
+    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
     if (contentType.includes("application/json")) {
       const data = (await res.json()) as { token?: string; timestamp_token?: string };
-      const token = data.token ?? data.timestamp_token;
-      if (token) return token.startsWith("tsa:") ? token : `tsa:${token}`;
+      const token = (data.token ?? data.timestamp_token ?? "").trim();
+      if (!token) {
+        throw new Error("TSA JSON reply missing token field");
+      }
+      return token.startsWith("tsa:") ? token : `tsa:${token}`;
+    }
+
+    if (
+      !contentType.includes("application/timestamp-reply") &&
+      !contentType.includes("application/octet-stream")
+    ) {
+      throw new Error(`TSA returned unsupported content-type: ${contentType || "none"}`);
     }
 
     const raw = Buffer.from(await res.arrayBuffer());
+    if (raw.length === 0) {
+      throw new Error("TSA returned empty timestamp reply");
+    }
     const digest = createHash("sha256").update(raw).digest("hex").slice(0, 32);
     return `tsa:${digest}`;
   }

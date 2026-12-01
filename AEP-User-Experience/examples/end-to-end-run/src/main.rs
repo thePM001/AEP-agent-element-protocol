@@ -1325,7 +1325,7 @@ mod tests {
         signers.insert("agent-a", ctx.manifest_signer.public.clone());
         assert!(aep_ucb::manifest::verify_task_signature(&compiled, &signers).is_ok());
         let mut other = aep_ucb_perimeter_v1::ManifestSigners::new();
-        other.insert("agent-a", generate_sign_keypair().public);
+        other.insert("agent-a", generate_sign_keypair().public.clone());
         assert!(aep_ucb::manifest::verify_task_signature(&compiled, &other).is_err());
     }
 

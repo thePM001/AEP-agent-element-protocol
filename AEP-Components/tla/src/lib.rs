@@ -365,6 +365,10 @@ pub fn run(args: Vec<String>) -> i32 {
         denied = true;
     }
     if files.is_empty() && missing.is_empty() {
+        if profile == Profile::Strict {
+            report(profile, "-", "aep-tla-verify", "deny", "no-files", "-");
+            return 1;
+        }
         report(profile, "-", "aep-tla-verify", "allow", "no-files", "-");
         return 0;
     }

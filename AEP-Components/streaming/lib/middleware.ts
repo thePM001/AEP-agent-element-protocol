@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import type { EvidenceLedger } from "../../evidence-ledger/lib/ledger/ledger.js";
 import type { AEPStreamValidator } from "./validator.js";
 
 export interface StreamAbortInfo {
   accumulated: string;
+  accumulatedLength?: number;
+  accumulatedSha256?: string;
   violationAt: number;
   rule: string;
   reason: string;
@@ -39,9 +42,11 @@ export class StreamMiddleware {
           const verdict = validator.onChunk(chunk, accumulated);
 
           if (!verdict.continue && verdict.violation) {
-            // Log abort to evidence ledger
+            // Log abort to evidence ledger without leaking raw detected secrets or PII
             const abortInfo: StreamAbortInfo = {
-              accumulated,
+              accumulated: "[REDACTED]",
+              accumulatedLength: accumulated.length,
+              accumulatedSha256: createHash("sha256").update(accumulated).digest("hex"),
               violationAt: accumulated.length - chunk.length,
               rule: verdict.violation.rule,
               reason: verdict.violation.reason,

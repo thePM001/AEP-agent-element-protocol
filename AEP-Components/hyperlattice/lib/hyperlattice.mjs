@@ -327,8 +327,10 @@ export function validateHyperlatticeOnBoot(config, repoRoot, opts = {}) {
   if (opts.dataDir) {
     try {
       composerGraph = loadGraph(opts.dataDir);
-    } catch {
-      /* optional canvas */
+    } catch (err) {
+      if (err && err.code !== "ENOENT") {
+        errors.push(`hyperlattice: failed to load composer graph: ${err.message ?? String(err)}`);
+      }
     }
   }
 

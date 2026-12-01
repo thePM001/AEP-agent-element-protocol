@@ -93,7 +93,8 @@ pub fn class(name: &str, text: &str) -> bool {
 
 fn spec_hit(spec: &Value, text: &str) -> bool {
     let kind = field_str(spec, "kind");
-    let low = if spec.get("ci").and_then(|v| v.as_bool()).unwrap_or(false) {
+    let ci = spec.get("ci").and_then(|v| v.as_bool()).unwrap_or(false);
+    let hay = if ci {
         text.to_ascii_lowercase()
     } else {
         text.to_string()
@@ -109,10 +110,10 @@ fn spec_hit(spec: &Value, text: &str) -> bool {
             let needle = field_str(spec, "text");
             if needle.is_empty() {
                 false
-            } else if spec.get("ci").and_then(|v| v.as_bool()).unwrap_or(false) {
-                low.contains(&needle.to_ascii_lowercase())
+            } else if ci {
+                hay.contains(&needle.to_ascii_lowercase())
             } else {
-                text.contains(needle)
+                hay.contains(needle)
             }
         }
         "any_literal" => {
@@ -120,8 +121,15 @@ fn spec_hit(spec: &Value, text: &str) -> bool {
             if let Some(a) = spec.get("texts").and_then(|v| v.as_array()) {
                 for t in a {
                     if let Some(s) = t.as_str() {
-                        let needle = s.to_ascii_lowercase();
-                        if !needle.is_empty() && low.contains(&needle) {
+                        if s.is_empty() {
+                            continue;
+                        }
+                        let matched = if ci {
+                            hay.contains(&s.to_ascii_lowercase())
+                        } else {
+                            hay.contains(s)
+                        };
+                        if matched {
                             hit = true;
                         }
                     }
@@ -129,25 +137,56 @@ fn spec_hit(spec: &Value, text: &str) -> bool {
             }
             hit
         }
-        "all_any" => match_all_any(spec, &low),
+        "all_any" => match_all_any(spec, &hay, ci),
         "prefix_len" => {
-            let prefix = field_str(spec, "prefix").to_ascii_lowercase();
+            let raw_prefix = field_str(spec, "prefix");
+            if raw_prefix.is_empty() {
+                return false;
+            }
+            let needle = if ci {
+                raw_prefix.to_ascii_lowercase()
+            } else {
+                raw_prefix.to_string()
+            };
             let min = spec
                 .get("min_text_len")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(1) as usize;
-            !prefix.is_empty() && low.contains(&prefix) && text.len() >= min
+            let mut search_from = 0usize;
+            while let Some(rel) = hay[search_from..].find(&needle) {
+                let start = search_from + rel;
+                let prev_is_word = hay[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !prev_is_word {
+                    let token_len = hay[start..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .count();
+                    if token_len >= min {
+                        return true;
+                    }
+                }
+                search_from = start + needle.len();
+            }
+            false
         }
         _ => false,
     }
 }
 
-fn match_all_any(spec: &Value, low: &str) -> bool {
+fn match_all_any(spec: &Value, hay: &str, ci: bool) -> bool {
     let mut all_ok = true;
     if let Some(a) = spec.get("all").and_then(|v| v.as_array()) {
         for t in a {
             if let Some(s) = t.as_str() {
-                if !low.contains(&s.to_ascii_lowercase()) {
+                let matched = if ci {
+                    hay.contains(&s.to_ascii_lowercase())
+                } else {
+                    hay.contains(s)
+                };
+                if !matched {
                     all_ok = false;
                 }
             }
@@ -164,7 +203,12 @@ fn match_all_any(spec: &Value, low: &str) -> bool {
             let mut any_ok = false;
             for t in a {
                 if let Some(s) = t.as_str() {
-                    if low.contains(&s.to_ascii_lowercase()) {
+                    let matched = if ci {
+                        hay.contains(&s.to_ascii_lowercase())
+                    } else {
+                        hay.contains(s)
+                    };
+                    if matched {
                         any_ok = true;
                     }
                 }

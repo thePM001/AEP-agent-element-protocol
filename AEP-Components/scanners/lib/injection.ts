@@ -39,6 +39,10 @@ export class InjectionScanner implements Scanner {
       pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
+        if (match[0].length === 0) {
+          pattern.lastIndex += 1;
+          continue;
+        }
         findings.push({
           scanner: this.name,
           severity: this.severity,

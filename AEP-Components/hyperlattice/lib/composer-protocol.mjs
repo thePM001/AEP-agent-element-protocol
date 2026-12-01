@@ -62,6 +62,8 @@ export const INTERACTION_MATRIX = [
   { from: "dock_validation", to: "agent", kinds: ["policy"], default_kind: "policy" },
   { from: "dock_inference", to: "agent", kinds: ["policy"], default_kind: "policy" },
   { from: "agent", to: "agent", kinds: ["communicate"], default_kind: "communicate" },
+  { from: "agent", to: "connector", kinds: ["integrate"], default_kind: "integrate" },
+  { from: "connector", to: "agent", kinds: ["integrate"], default_kind: "integrate" },
 ];
 
 const interactionLookup = new Map();
@@ -100,7 +102,7 @@ function edgeKindAllowed(fromType, toType, kind) {
   if (row) return row.kinds.includes(k);
   const reverse = interactionLookup.get(`${toType}->${fromType}`);
   if (reverse) return reverse.kinds.includes(k);
-  return ALLOWED_EDGE_KINDS.includes(k);
+  return false;
 }
 
 /**
@@ -185,7 +187,11 @@ export function validateComposerTopology(graphOrPlan) {
       errors.push(`composer protocol: edge ${edge.id ?? `${edge.from}->${edge.to}`} references unknown node`);
       continue;
     }
-    if (edge.transport === "raw_http" || edge.bypass_lattice === true) {
+    if (
+      edge.transport === "raw_http"
+      || edge.bypass_lattice === true
+      || (typeof edge.transport === "string" && edge.transport !== REQUIRED_EDGE_CHANNEL)
+    ) {
       errors.push(`composer protocol: edge ${edge.from}->${edge.to} must use lattice channels`);
     }
     const kind = edge.kind ?? inferDefaultEdgeKind(from.type, to.type);

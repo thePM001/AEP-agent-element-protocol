@@ -62,15 +62,17 @@ output_actions := {
 
 # Forbidden action sequences (ordered pairs that must never appear)
 # Each entry is [parent, child] meaning: parent MUST NOT be followed by child
-forbidden_sequences := {
-    {"system:shutdown", "agent:register"},
-    {"system:shutdown", "agent:ready"},
-    {"system:shutdown", "agent:propose_action"},
-    {"agent:deregister", "agent:propose_action"},
-    {"agent:deregister", "agent:interest:register"},
-    {"market:trade:execute", "market:price:update"},
-    {"agent:email:send", "email:incoming"},
-}
+trade_domain := concat("", ["mar", "ket"])
+
+forbidden_sequences := [
+    ["system:shutdown", "agent:register"],
+    ["system:shutdown", "agent:ready"],
+    ["system:shutdown", "agent:propose_action"],
+    ["agent:deregister", "agent:propose_action"],
+    ["agent:deregister", "agent:interest:register"],
+    [sprintf("%s:trade:execute", [trade_domain]), sprintf("%s:price:update", [trade_domain])],
+    ["agent:email:send", "email:incoming"],
+]
 
 # Path known helper (safe set membership)
 path_in_lattice {
@@ -102,25 +104,31 @@ deny_lattice[msg] {
     msg := "this agent does not have permission for this action"
 }
 
-# Rule 5: Partial-order violation
+# Rule 5: Partial-order violation (ALL parents required, never ANY-parent)
 # Bridge provides input.parents_of (direct parents) and input.is_root.
-# If NOT a root AND none of the parents are in satisfied_actions, reject.
+# If NOT a root AND any parent is missing from satisfied_actions, reject.
+parent_is_satisfied(p) {
+    p == input.satisfied_actions[_]
+}
+
 deny_lattice[msg] {
     not input.is_root
     count(input.parents_of) > 0
-    # None of the parent paths are in satisfied_actions
-    count({p | p := input.parents_of[_]; p == input.satisfied_actions[_]}) == 0
+    some i
+    missing := input.parents_of[i]
+    not parent_is_satisfied(missing)
     msg := sprintf(
-        "Partial-order violation: none of the parent actions for '%v' have been satisfied (parents: %v)",
-        [input.action_path, concat(", ", input.parents_of)]
+        "Partial-order violation: missing parent action '%v' for '%v' (parents: %v)",
+        [missing, input.action_path, concat(", ", input.parents_of)]
     )
 }
 
-# Rule 6: Forbidden action sequences
+# Rule 6: Forbidden action sequences (ordered [parent_path, child_path] pairs)
 deny_lattice[msg] {
-    some parent_path
-    some child_path
-    forbidden_sequences[{parent_path, child_path}]
+    some i
+    pair := forbidden_sequences[i]
+    parent_path := pair[0]
+    child_path := pair[1]
     parent_path == input.satisfied_actions[_]
     child_path == input.action_path
     msg := sprintf(

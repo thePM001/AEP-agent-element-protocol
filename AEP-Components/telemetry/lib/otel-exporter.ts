@@ -94,8 +94,9 @@ function toOtlpAttributes(
 export class AEPTelemetryExporter {
   private options: OTELExporterOptions;
   private spans: OTELSpan[] = [];
-  private rootSpanId: string | null = null;
-  private traceId: string | null = null;
+  private sessionTraces: Map<string, string> = new Map();
+  private sessionRoots: Map<string, string> = new Map();
+  private lastSessionId: string | null = null;
 
   constructor(options: OTELExporterOptions) {
     this.options = {
@@ -108,23 +109,37 @@ export class AEPTelemetryExporter {
     return this.options.enabled !== false;
   }
 
+  private resolveSession(entry: LedgerEntry): { sessionId: string; traceId: string; rootSpanId: string | null } {
+    const raw = (entry.data as Record<string, unknown>).sessionId;
+    const sessionId =
+      typeof raw === "string" && raw.trim().length > 0
+        ? raw
+        : (this.lastSessionId ?? "unknown");
+    this.lastSessionId = sessionId;
+    let traceId = this.sessionTraces.get(sessionId);
+    if (!traceId) {
+      traceId = traceIdFromSession(sessionId);
+      this.sessionTraces.set(sessionId, traceId);
+    }
+    const rootSpanId = this.sessionRoots.get(sessionId) ?? null;
+    return { sessionId, traceId, rootSpanId };
+  }
+
   /**
    * Export a single ledger entry as an OTEL span or span event.
    */
   exportEntry(entry: LedgerEntry): void {
     if (!this.enabled) return;
 
-    const sessionId = (entry.data as Record<string, unknown>).sessionId as string ?? "unknown";
-    if (!this.traceId) {
-      this.traceId = traceIdFromSession(sessionId);
-    }
+    const { sessionId, traceId, rootSpanId } = this.resolveSession(entry);
 
     switch (entry.type) {
-      case "session:start":
-        this.rootSpanId = spanIdFromSeq(entry.seq, entry.hash);
+      case "session:start": {
+        const newRootId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
+        this.sessionRoots.set(sessionId, newRootId);
         this.spans.push({
-          traceId: this.traceId,
-          spanId: this.rootSpanId,
+          traceId,
+          spanId: newRootId,
           parentSpanId: null,
           name: "aep.session",
           kind: "INTERNAL",
@@ -139,10 +154,11 @@ export class AEPTelemetryExporter {
           status: { code: "OK" },
         });
         break;
+      }
 
       case "session:terminate": {
-        // Update root span end time
-        const root = this.spans.find((s) => s.spanId === this.rootSpanId);
+        // Update this session's root span end time
+        const root = rootSpanId ? this.spans.find((s) => s.spanId === rootSpanId && s.traceId === traceId) : undefined;
         if (root) {
           root.endTimeUnixNano = isoToNano(entry.ts);
           const reason = (entry.data as Record<string, unknown>).reason as string ?? "";
@@ -155,7 +171,7 @@ export class AEPTelemetryExporter {
 
       case "action:evaluate": {
         const data = entry.data as Record<string, unknown>;
-        const spanId = spanIdFromSeq(entry.seq, entry.hash);
+        const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
 
         // Build attributes, including chain stats if present
         const attrs: Record<string, string | number | boolean> = {
@@ -175,9 +191,9 @@ export class AEPTelemetryExporter {
         }
 
         this.spans.push({
-          traceId: this.traceId,
+          traceId,
           spanId,
-          parentSpanId: this.rootSpanId,
+          parentSpanId: rootSpanId,
           name: `aep.action.${data.tool as string ?? "unknown"}`,
           kind: "INTERNAL",
           startTimeUnixNano: isoToNano(entry.ts),
@@ -194,11 +210,11 @@ export class AEPTelemetryExporter {
 
       case "chain:evaluate": {
         const data = entry.data as Record<string, unknown>;
-        const spanId = spanIdFromSeq(entry.seq, entry.hash);
+        const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
         this.spans.push({
-          traceId: this.traceId,
+          traceId,
           spanId,
-          parentSpanId: this.rootSpanId,
+          parentSpanId: rootSpanId,
           name: `aep.chain.${data.tool as string ?? "unknown"}`,
           kind: "INTERNAL",
           startTimeUnixNano: isoToNano(entry.ts),
@@ -219,11 +235,11 @@ export class AEPTelemetryExporter {
 
       case "recovery:attempt": {
         const data = entry.data as Record<string, unknown>;
-        const spanId = spanIdFromSeq(entry.seq, entry.hash);
+        const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
         this.spans.push({
-          traceId: this.traceId,
+          traceId,
           spanId,
-          parentSpanId: this.rootSpanId,
+          parentSpanId: rootSpanId,
           name: "aep.recovery.attempt",
           kind: "INTERNAL",
           startTimeUnixNano: isoToNano(entry.ts),
@@ -239,9 +255,9 @@ export class AEPTelemetryExporter {
       }
 
       case "scanner:finding": {
-        // Add as an event on the root span
+        // Add as an event on this session's root span
         const data = entry.data as Record<string, unknown>;
-        const root = this.spans.find((s) => s.spanId === this.rootSpanId);
+        const root = rootSpanId ? this.spans.find((s) => s.spanId === rootSpanId && s.traceId === traceId) : undefined;
         root?.events.push({
           name: `scanner.${data.scanner as string ?? "unknown"}`,
           timeUnixNano: isoToNano(entry.ts),
@@ -256,11 +272,11 @@ export class AEPTelemetryExporter {
 
       case "workflow:phase_enter": {
         const data = entry.data as Record<string, unknown>;
-        const spanId = spanIdFromSeq(entry.seq, entry.hash);
+        const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
         this.spans.push({
-          traceId: this.traceId,
+          traceId,
           spanId,
-          parentSpanId: this.rootSpanId,
+          parentSpanId: rootSpanId,
           name: `aep.workflow.phase.${data.phase as string ?? "unknown"}`,
           kind: "INTERNAL",
           startTimeUnixNano: isoToNano(entry.ts),
@@ -278,11 +294,11 @@ export class AEPTelemetryExporter {
 
       case "model:call": {
         const data = entry.data as Record<string, unknown>;
-        const spanId = spanIdFromSeq(entry.seq, entry.hash);
+        const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
         this.spans.push({
-          traceId: this.traceId,
+          traceId,
           spanId,
-          parentSpanId: this.rootSpanId,
+          parentSpanId: rootSpanId,
           name: `aep.model.${data.provider as string ?? "unknown"}.${data.model as string ?? "unknown"}`,
           kind: "CLIENT",
           startTimeUnixNano: isoToNano(entry.ts),

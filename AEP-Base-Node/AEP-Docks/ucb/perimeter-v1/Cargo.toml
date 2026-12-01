@@ -12,6 +12,7 @@ thiserror.workspace = true
 sha2.workspace = true
 hex.workspace = true
 aep-lattice-crypto = { path = "../../../../AEP-Components/lattice-crypto/crate" }
+aep-policy-system-admit = { path = "../../../../AEP-Components/policy-system-admit/crate" }
 
 [lints]
 workspace = true

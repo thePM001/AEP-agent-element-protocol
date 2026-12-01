@@ -4,7 +4,6 @@
 
 mod vectors;
 
-use aep_agentmesh::create_bundle;
 use aep_base_node::{
     health, open_lattice_db, process_request, pulse_beat, DockFrameResponse, DockingRuntime,
     HealthInput,
@@ -247,8 +246,10 @@ fn cc_lattice_channel_frame() -> Result<(), String> {
 }
 
 fn cc_agentmesh_identity_binding() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bundle =
-        create_bundle("AG-MESH-CONF", b"pk", vec![], 1_700_000_000).map_err(|e| e.to_string())?;
+        aep_agentmesh::create_bundle_in(dir.path(), "AG-MESH-CONF", b"pk", vec![], 1_700_000_000)
+            .map_err(|e| e.to_string())?;
     if bundle.mtls.cert_fingerprint.len() != 64 {
         return Err("AgentMesh mTLS fingerprint is not a SHA-256 hex digest".into());
     }
@@ -658,30 +659,40 @@ fn cc_plain_event_rejected() -> Result<(), String> {
 
 fn cc_docking_rate_limit() -> Result<(), String> {
     let (_dir, rt) = temp_docking_runtime()?;
+    let sign = arm_test_agent(&rt, "AG-RATE-CONF", &["dynaep-action-lattice"])?;
+    let rate_key = aep_base_node::dock_keys::signer_rate_key(&sign.public);
     {
         let mut limiter = rt.defence.rate_limiter.lock().map_err(|e| e.to_string())?;
         for _ in 0..120 {
-            limiter.check("AG-RATE-CONF").map_err(|e| e.to_string())?;
+            limiter.check(&rate_key).map_err(|e| e.to_string())?;
         }
     }
-    let kem = generate_kem_keypair();
-    let sign = generate_sign_keypair();
-    let frame = build_frame(
+    let at = now_unix();
+    let frame = conformance_frame_for_dock(
         "ch-rate",
         "AG-RATE-CONF",
-        "sess-rate",
         DockingPort::ValidationEngine,
         "dynaep-action-lattice",
-        b"x",
-        &kem,
+        &admit_payload("", 1, at),
+        at,
+        rt.keys.dock_kem.public.as_slice(),
         &sign,
-        now_unix(),
-    )
-    .map_err(|e| e.to_string())?;
-    let line = serde_json::json!({ "frame": frame }).to_string();
+    )?;
+    let signer_public_hex: String = sign.public.iter().map(|b| format!("{b:02x}")).collect();
+    let line = serde_json::json!({
+        "frame": frame,
+        "signer_public_hex": signer_public_hex,
+    })
+    .to_string();
     let resp = process_request(&rt, &DockingPort::ValidationEngine, &line);
     if resp.ok {
         return Err("rate limited frame should be rejected".into());
+    }
+    let err = resp.error.unwrap_or_default();
+    if !err.to_ascii_lowercase().contains("rate") {
+        return Err(format!(
+            "CC-08 expected rate-limit rejection after valid auth, got: {err}"
+        ));
     }
     Ok(())
 }

@@ -48,6 +48,8 @@ pub struct PulseState {
     pub(crate) queue: PulseQueue,
     pub(crate) held: HashMap<String, HeldCapsule>,
     pub(crate) clock_ms: Option<i64>,
+    pub(crate) mono_origin: std::time::Instant,
+    pub(crate) mono_origin_wall_ms: i64,
     pub(crate) last_applied: HashMap<String, DockFrameResponse>,
     pub(crate) last_applied_at: HashMap<String, i64>,
     pub(crate) last_applied_order: VecDeque<String>,
@@ -57,10 +59,16 @@ pub struct PulseState {
 
 impl Default for PulseState {
     fn default() -> Self {
+        let mono_origin_wall_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
         Self {
             queue: PulseQueue::new(),
             held: HashMap::new(),
             clock_ms: None,
+            mono_origin: std::time::Instant::now(),
+            mono_origin_wall_ms,
             last_applied_at: HashMap::new(),
             last_applied_order: VecDeque::new(),
             last_applied: HashMap::new(),
@@ -142,6 +150,7 @@ impl DockingRuntime {
                 drain_aborted_tasks: AtomicU64::new(0),
             },
             keys: crate::dock_parts::DockKeys {
+                data_dir: data_dir.to_path_buf(),
                 dock_kem: Arc::new(load_or_create_dock_kem(data_dir)),
                 agent_sign_keys: Arc::new(Mutex::new(AgentSignKeyStore::load(data_dir))),
                 agent_bundles: Arc::new(Mutex::new(HashMap::new())),
@@ -185,6 +194,7 @@ impl DockingRuntime {
             record: crate::dock_parts::DockRecord {
                 db,
                 pulse: Arc::new(Mutex::new(PulseState::default())),
+                beat_lock: Arc::new(Mutex::new(())),
                 sqlite_closed: AtomicBool::new(false),
                 memory: memory.memory,
                 memory_status: memory.status,
@@ -290,9 +300,19 @@ pub(crate) fn pulse_now_ms(runtime: &DockingRuntime) -> Result<i64, DockFrameRes
     if let Some(ms) = pulse.clock_ms {
         return Ok(ms);
     }
+    let mono_ms = pulse.mono_origin_wall_ms.saturating_add(
+        pulse
+            .mono_origin
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64,
+    );
     drop(pulse);
     let live = lock_or_deny(&runtime.admit.live_entry, "live_entry")?;
-    Ok(live.now_ms())
+    if let Some(override_ms) = live.clock_override_ms() {
+        return Ok(override_ms);
+    }
+    Ok(mono_ms)
 }
 
 /// Stamp of the agent in milliseconds, when the opened event carries one.
@@ -524,6 +544,12 @@ pub fn pulse_decay_rate(runtime: &DockingRuntime) {
 }
 
 pub fn pulse_beat(runtime: &DockingRuntime) -> BeatRelease {
+    // Non-blocking try_lock serializes concurrent pulse beats without blocking
+    // pulse_collect callers while an active beat is inside Admit/Apply.
+    let _beat_guard = match runtime.record.beat_lock.try_lock() {
+        Ok(g) => g,
+        Err(_) => return BeatRelease::default(),
+    };
     let now = match pulse_now_ms(runtime) {
         Ok(ms) => ms,
         Err(_) => return BeatRelease::default(),

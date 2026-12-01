@@ -72,6 +72,7 @@ name = "aep-agent-control-hub"
 version = "2.9.0"
 dependencies = [
  "serde",
+ "serde_yaml",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -399,6 +400,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -545,6 +547,7 @@ name = "aep-ucb-perimeter-v1"
 version = "2.9.0"
 dependencies = [
  "aep-lattice-crypto",
+ "aep-policy-system-admit",
  "hex",
  "serde",
  "serde_json",

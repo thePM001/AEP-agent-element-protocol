@@ -25,6 +25,7 @@ pub struct DockIo {
     pub drain_aborted_tasks: AtomicU64,
 }
 pub struct DockKeys {
+    pub data_dir: std::path::PathBuf,
     pub dock_kem: Arc<KemKeypair>,
     pub agent_sign_keys: Arc<Mutex<AgentSignKeyStore>>,
     pub agent_bundles: Arc<Mutex<HashMap<String, aep_agentmesh::AgentMeshBundle>>>,
@@ -44,6 +45,8 @@ pub struct DockAdmit {
 pub struct DockRecord {
     pub db: Arc<Mutex<Connection>>,
     pub pulse: Arc<Mutex<crate::docking::PulseState>>,
+    /// Serializes pulse_beat() across concurrent beat/collect callers so apply runs in order.
+    pub beat_lock: Arc<Mutex<()>>,
     pub sqlite_closed: AtomicBool,
     /// Lattice Memory of the node. None when it is off or could not be opened: the node
     /// then judges every proposal on the cold path.

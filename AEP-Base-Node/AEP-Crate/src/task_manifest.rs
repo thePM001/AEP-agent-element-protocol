@@ -102,6 +102,16 @@ impl ManifestRegistry {
         fs::metadata(&path).ok().and_then(|m| m.modified().ok())
     }
 
+    pub fn touch_reload_stamp(dir: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let path = dir.join(".reload-stamp");
+        let now_ns = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        fs::write(&path, format!("{now_ns}\n"))
+    }
+
     fn stamp_changed(&mut self) -> bool {
         let Some(mtime) = self.stamp_mtime() else {
             return true;
@@ -134,16 +144,19 @@ impl ManifestRegistry {
     pub fn reload(&mut self) {
         self.cache.clear();
         self.last_reload = Some(Instant::now());
+        self.last_stamp_mtime = self.stamp_mtime();
         if !self.dir.is_dir() {
             return;
         }
         let entries = fs::read_dir(&self.dir).ok();
         let Some(entries) = entries else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        for path in paths {
             let text = match fs::read_to_string(&path) {
                 Ok(t) => t,
                 Err(e) => {

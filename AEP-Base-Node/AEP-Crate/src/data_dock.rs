@@ -13,8 +13,8 @@ use crate::lattice_log::{
 };
 use crate::task_manifest::TaskManifestV1;
 use crate::{
-    bootstrap_contracts, build_transport_frame, default_lattice_db_path, docking_port_specs,
-    process_request, resolve_mesh_peers, runtime_status, DockFrameResponse, DockingRuntime,
+    build_transport_frame, default_lattice_db_path, docking_port_specs, process_request,
+    resolve_mesh_peers, runtime_status, DockFrameResponse, DockingRuntime,
 };
 use aep_base_node_pulse::PULSE_MS;
 use aep_lattice_channel::DockingPort;
@@ -494,10 +494,10 @@ pub fn provision_server_identity(
     data_dir: &Path,
 ) -> Result<(), crate::BaseNodeError> {
     {
-        let mut store = match runtime.keys.agent_sign_keys.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let mut store =
+            runtime.keys.agent_sign_keys.lock().map_err(|_| {
+                crate::BaseNodeError::Io(String::from("agent_sign_keys lock poisoned"))
+            })?;
         crate::dock_keys::first_mint_data_dock(&mut store, DATA_DOCK_AGENT)?;
     }
     let manifest_dir = std::env::var("AEP_TASK_MANIFEST_DIR")
@@ -521,10 +521,12 @@ pub fn provision_server_identity(
         .map_err(|e| crate::BaseNodeError::Io(format!("data-dock manifest encode: {e}")))?;
     std::fs::write(&path, text)
         .map_err(|e| crate::BaseNodeError::Io(format!("data-dock manifest write: {e}")))?;
-    let mut manifests = match runtime.admit.manifests.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
+    let _ = crate::task_manifest::ManifestRegistry::touch_reload_stamp(&manifest_dir);
+    let mut manifests = runtime
+        .admit
+        .manifests
+        .lock()
+        .map_err(|_| crate::BaseNodeError::Io(String::from("manifests lock poisoned")))?;
     manifests.reload();
     Ok(())
 }
@@ -621,10 +623,11 @@ fn read_public_rows(
     runtime: &DockingRuntime,
     limit: u32,
 ) -> Result<Vec<DataDockLedgerRow>, String> {
-    let db = match runtime.record.db.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
+    let db = runtime
+        .record
+        .db
+        .lock()
+        .map_err(|_| String::from("db lock poisoned"))?;
     let exported = export_dynaep_events(&db, Some(limit)).map_err(|e| e.to_string())?;
     Ok(exported.into_iter().map(public_row_from_export).collect())
 }
@@ -633,7 +636,13 @@ async fn ledger_handler(
     State(state): State<DataDockState>,
     Query(q): Query<LedgerQuery>,
 ) -> impl IntoResponse {
-    match read_public_rows(&state.runtime, clamp_limit(q.limit)) {
+    let rt = state.runtime.clone();
+    let limit = clamp_limit(q.limit);
+    let result = match tokio::task::spawn_blocking(move || read_public_rows(&rt, limit)).await {
+        Ok(res) => res,
+        Err(e) => Err(format!("blocking pool error: {e}")),
+    };
+    match result {
         Ok(rows) => {
             dock_event!(
                 debug,
@@ -665,7 +674,13 @@ async fn events_handler(
     State(state): State<DataDockState>,
     Query(q): Query<LedgerQuery>,
 ) -> impl IntoResponse {
-    match read_public_rows(&state.runtime, clamp_limit(q.limit)) {
+    let rt = state.runtime.clone();
+    let limit = clamp_limit(q.limit);
+    let result = match tokio::task::spawn_blocking(move || read_public_rows(&rt, limit)).await {
+        Ok(res) => res,
+        Err(e) => Err(format!("blocking pool error: {e}")),
+    };
+    match result {
         Ok(rows) => {
             dock_event!(
                 debug,
@@ -712,43 +727,48 @@ fn wire_to_port(wire: &DockingPortWire) -> DockingPort {
     }
 }
 
-fn db_path_from_runtime(runtime: &DockingRuntime) -> PathBuf {
-    let db = match runtime.record.db.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    db.path()
+fn db_path_from_runtime(runtime: &DockingRuntime) -> Result<PathBuf, String> {
+    let db = runtime
+        .record
+        .db
+        .lock()
+        .map_err(|_| String::from("db lock poisoned"))?;
+    Ok(db
+        .path()
         .map(PathBuf::from)
-        .unwrap_or_else(default_lattice_db_path)
+        .unwrap_or_else(default_lattice_db_path))
 }
 
 fn signer_public_hex(runtime: &DockingRuntime, agent_id: &str) -> Result<String, String> {
-    let store = match runtime.keys.agent_sign_keys.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
+    let store = runtime
+        .keys
+        .agent_sign_keys
+        .lock()
+        .map_err(|_| String::from("agent_sign_keys lock poisoned"))?;
     let key = store.get(agent_id).map_err(|e| e.to_string())?;
     Ok(hex::encode(&key.public))
 }
 
 /// Runs the DockDefence limiters for the data-dock signer before any frame is
 /// built. The check does not spend a slot, so the dock counts each action once.
+/// Per-signer quota is checked before the fleet limiter so a bursting signer
+/// gets its own refusal first.
 fn http_rate_gate(runtime: &DockingRuntime, signer_hex: &str) -> Result<(), String> {
     let signer = hex::decode(signer_hex).map_err(|e| e.to_string())?;
     let rate_key = signer_rate_key(&signer);
-    let global_ok = match runtime.defence.global_rate_limiter.lock() {
-        Ok(g) => g.would_allow("global"),
-        Err(_) => false,
-    };
-    if !global_ok {
-        return Err(String::from("rate limited: fleet limit reached"));
-    }
     let signer_ok = match runtime.defence.rate_limiter.lock() {
         Ok(g) => g.would_allow(&rate_key),
         Err(_) => false,
     };
     if !signer_ok {
         return Err(String::from("rate limited: data-dock signer limit reached"));
+    }
+    let global_ok = match runtime.defence.global_rate_limiter.lock() {
+        Ok(g) => g.would_allow("global"),
+        Err(_) => false,
+    };
+    if !global_ok {
+        return Err(String::from("rate limited: fleet limit reached"));
     }
     Ok(())
 }
@@ -837,39 +857,65 @@ async fn submit_action(
         docking_port: docking_port.clone(),
         payload,
     };
-    let signer = match signer_public_hex(runtime, DATA_DOCK_AGENT) {
-        Ok(h) => h,
-        Err(error) => {
+    let rt_build = runtime.clone();
+    let input_for_build = input.clone();
+    let build_res = match tokio::task::spawn_blocking(
+        move || -> Result<(String, aep_lattice_channel::LatticeChannelFrame), (StatusCode, Value)> {
+            let signer = signer_public_hex(&rt_build, DATA_DOCK_AGENT).map_err(|error| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({ "ok": false, "error": error }),
+                )
+            })?;
+            if let Err(detail) = http_rate_gate(&rt_build, &signer) {
+                dock_event!(
+                    warn,
+                    DockEvent::DataDockRateLimited,
+                    "Data Dock action over the defence limit"
+                );
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({ "ok": false, "error": detail }),
+                ));
+            }
+            let db_path = db_path_from_runtime(&rt_build).map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "ok": false, "error": error }),
+                )
+            })?;
+            let contracts = rt_build.admit.contracts.lock().map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "ok": false, "error": "contracts lock poisoned" }),
+                )
+            })?;
+            let frame =
+                build_transport_frame(&input_for_build, &contracts, &db_path).map_err(|e| {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        json!({
+                            "ok": false,
+                            "error": e.to_string()
+                        }),
+                    )
+                })?;
+            Ok((signer, frame))
+        },
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
             return Err((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                json!({ "ok": false, "error": error }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "ok": false, "error": format!("blocking pool error: {e}") }),
             ));
         }
     };
-    if let Err(detail) = http_rate_gate(runtime, &signer) {
-        dock_event!(
-            warn,
-            DockEvent::DataDockRateLimited,
-            "Data Dock action over the defence limit"
-        );
-        return Err((
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "ok": false, "error": detail }),
-        ));
-    }
-    let db_path = db_path_from_runtime(runtime);
-    let contracts = bootstrap_contracts();
-    let frame = match build_transport_frame(&input, &contracts, &db_path) {
-        Ok(f) => f,
-        Err(e) => {
-            return Err((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                json!({
-                    "ok": false,
-                    "error": e.to_string()
-                }),
-            ));
-        }
+    let (signer, frame) = match build_res {
+        Ok(pair) => pair,
+        Err(err) => return Err(err),
     };
     let line = json!({
         "frame": frame,
@@ -912,7 +958,13 @@ async fn submit_action(
             ));
         }
     };
-    let rows = match read_public_rows(runtime, 500) {
+    let rt_rows = runtime.clone();
+    let rows_res = match tokio::task::spawn_blocking(move || read_public_rows(&rt_rows, 500)).await
+    {
+        Ok(res) => res,
+        Err(e) => Err(format!("blocking pool error: {e}")),
+    };
+    let rows = match rows_res {
         Ok(r) => r,
         Err(error) => {
             return Err((

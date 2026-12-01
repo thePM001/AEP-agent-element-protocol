@@ -231,6 +231,9 @@ impl LiveEntry {
             self.snapshot.bridge_ts_ms = ms;
         }
     }
+    pub fn clock_override_ms(&self) -> Option<i64> {
+        self.clock_override_ms
+    }
     pub fn freeze_temporal_snapshot(&mut self, bridge_ts_ms: i64) {
         self.frozen_bridge_ts_ms = Some(bridge_ts_ms);
         self.snapshot.bridge_ts_ms = bridge_ts_ms;

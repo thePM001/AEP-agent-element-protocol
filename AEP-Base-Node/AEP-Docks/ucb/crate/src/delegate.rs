@@ -1,12 +1,15 @@
 //! Lattice-gated LLM delegation (inference_engine dock audit + outbound HTTP).
 
-use crate::bridge::{ingest_foreign_payload, UcbRuntime};
+use crate::bridge::{deny_to_value, ingest_foreign_payload, UcbRuntime};
 use crate::inference::{resolve_api_key, resolve_inference_config, InferenceConfig};
 use crate::ingress::ForeignIngestBody;
 use crate::lattice::ACTION_DELEGATE;
+use crate::manifest;
 use crate::translator::{normalize_protocol, LatticeEvent};
+use aep_ucb_perimeter_v1::{DefaultScannerPack, ScannerPack};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 #[derive(Debug, Default, Deserialize)]
@@ -43,6 +46,29 @@ pub async fn delegate_to_foreign_model(rt: &Arc<UcbRuntime>, body: DelegateBody)
     let Some(prompt) = prompt else {
         return json!({ "ok": false, "error": "prompt or message required for delegation" });
     };
+
+    if let Err(finding) = DefaultScannerPack.scan(&prompt) {
+        return json!({
+            "ok": false,
+            "error": format!("delegate prompt refused by scanner ({}): {}", finding.reason, format!("{:?}", finding.scanner_id)),
+            "scanner_id": finding.scanner_id,
+        });
+    }
+
+    let (task_manifest, _) = match manifest::resolve_or_provided(
+        &rt.manifests,
+        &rt.signers,
+        manifest::strict_mode(rt.config.manifest_strict),
+        &agent_id,
+        &session_id,
+        None,
+    ) {
+        Ok(pair) => pair,
+        Err(report) => return deny_to_value(report),
+    };
+    if let Err(report) = manifest::bind_session(&task_manifest, &session_id) {
+        return deny_to_value(report);
+    }
 
     let inference = match resolve_inference_config(&rt.config.data_dir) {
         Ok(c) => c,
@@ -117,7 +143,6 @@ pub async fn delegate_to_foreign_model(rt: &Arc<UcbRuntime>, body: DelegateBody)
                 "session_id": session_id,
                 "protocol": protocol,
                 "inference": inference_json(&inference),
-                "result": model_output,
                 "ingest": ingest_value,
                 "error": ingest_value.get("error").cloned().unwrap_or(json!("delegate result ingest rejected")),
             });
@@ -158,7 +183,8 @@ async fn lattice_gate_delegate(
             "model": inference.model,
             "protocol": protocol,
             "capability_scope": capability_scope,
-            "prompt_preview": prompt.chars().take(120).collect::<String>(),
+            "prompt": prompt,
+            "prompt_sha256": hex::encode(Sha256::digest(prompt.as_bytes())),
         }),
     };
     let built = rt.lattice.build_frame(&event).await?;
@@ -292,5 +318,85 @@ mod tests {
         assert_eq!(inputs.len(), 1, "{inputs:?}");
         assert_eq!(inputs[0]["action_path"], "ucb:delegate");
         assert_eq!(gate, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn delegate_enforces_scanner_and_manifest_and_audits_full_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = UcbRuntime::new(UcbConfig {
+            listen_host: String::from("127.0.0.1"),
+            listen_port: 8412,
+            data_dir: dir.path().to_path_buf(),
+            manifest_dir: dir.path().join("manifests"),
+            api_key: Some(String::from("k")),
+            strict_egress: true,
+            socket_base: dir.path().join("sockets"),
+            predicate_profile: PredicateProfile::PerimeterV1,
+            wire_limits: WireLimits::default(),
+            manifest_strict: true,
+        })
+        .unwrap();
+        rt.lattice.socket_base = dir.path().join("sockets");
+        rt.lattice.lattice_log_bin = crate::test_support::recording_lattice_log(dir.path());
+        let rt = Arc::new(rt);
+
+        // Prompt with secret hidden after char 120 must be refused before any network call.
+        let long_secret = format!("{} AWS_SECRET_ACCESS_KEY=xyz", "a".repeat(140));
+        let denied_scan = delegate_to_foreign_model(
+            &rt,
+            DelegateBody {
+                agent_id: Some("agent-a".into()),
+                session_id: Some("sess-1".into()),
+                prompt: Some(long_secret),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(denied_scan["ok"], Value::Bool(false));
+        assert!(denied_scan["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("scanner"));
+
+        // Clean prompt without a task manifest must be refused with ManifestMissing.
+        let denied_manifest = delegate_to_foreign_model(
+            &rt,
+            DelegateBody {
+                agent_id: Some("agent-a".into()),
+                session_id: Some("sess-1".into()),
+                prompt: Some("clean summary request".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(denied_manifest["error"], json!("ManifestMissing"));
+
+        // Full prompt > 120 chars is audited without truncation in lattice_gate_delegate.
+        let dock = crate::test_support::allowing_dock(&dir.path().join("sockets/inference"));
+        let inference = InferenceConfig {
+            provider: String::from("llama_cpp"),
+            model: String::from("fixture"),
+            base_url: String::from("http://127.0.0.1:1"),
+            api_key_env: None,
+        };
+        let long_clean = format!("{} tail-token-untruncated", "x".repeat(150));
+        lattice_gate_delegate(
+            &rt,
+            &inference,
+            "fixture",
+            "agent-a",
+            "sess-1",
+            &long_clean,
+            "read-only-delegation",
+        )
+        .await
+        .expect("gate");
+        dock.abort();
+        let inputs = crate::test_support::lattice_inputs(dir.path());
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0]["payload"]["prompt"], json!(long_clean));
+        assert!(inputs[0]["payload"]["prompt_sha256"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64));
     }
 }

@@ -108,7 +108,7 @@ describe("AEPStreamValidator", () => {
     expect(v.onChunk("", "meh").continue).toBe(true);
     expect(v.onChunk("", "a leak").violation).toEqual({
       rule: "scanner:word:w",
-      reason: 'Content scanner "word" detected: leak',
+      reason: 'Content scanner "word" blocked category "w"',
     });
   });
 

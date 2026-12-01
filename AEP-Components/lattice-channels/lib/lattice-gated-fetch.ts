@@ -354,7 +354,13 @@ export async function latticeGatedFetch(
   meta: LatticeGatewayMeta = {},
   socketBase?: string,
 ): Promise<Response> {
-  assertUrlNotSsrf(url);
+  // Ollama runs locally on loopback by default; allow loopback (never private/link_local)
+  // when meta.gateway === "ollama" and the destination host is loopback.
+  const ssrfEnv =
+    meta.gateway === "ollama"
+      ? { ...process.env, AEP_LATTICE_ALLOW_LOOPBACK: "1" }
+      : process.env;
+  assertUrlNotSsrf(url, undefined, ssrfEnv);
   if (!latticeStrictEnabled()) {
     // The dev path of AEP_LATTICE_STRICT_DEV=1 with AEP_LATTICE_STRICT=0 only.
     // eslint-disable-next-line no-restricted-globals -- the one dev path, refused outside AEP_LATTICE_STRICT_DEV=1

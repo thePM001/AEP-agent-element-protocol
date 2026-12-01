@@ -25,6 +25,8 @@ pub const GATEWAY_ACTION_PATH: &str = "gateway:outbound_http";
 pub const MAX_HTTP_BODY: usize = 8 * 1024 * 1024;
 /// Time to open the connection to one checked address.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Time to resolve DNS before refusing the request.
+pub const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Time for the whole request, from the connection to the last byte of the reply.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 /// Environment variable that names the route list file.
@@ -175,7 +177,22 @@ fn normalized_host(scheme: &str, host: &str) -> Option<String> {
     url.host_str().map(|h| h.to_ascii_lowercase())
 }
 
+fn path_has_traversal(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains('\\')
+    {
+        return true;
+    }
+    path.split('/').any(|seg| seg == ".." || seg == ".")
+}
+
 fn path_on_prefix(path: &str, prefix: &str) -> bool {
+    if path_has_traversal(path) {
+        return false;
+    }
     if prefix == "/" || prefix.is_empty() {
         return true;
     }
@@ -264,6 +281,15 @@ impl GatewayRoutes {
     /// The route that opens this request. The scheme, the host, the port, the path and the
     /// method must all match one route.
     pub fn route_for(&self, spec: &GatewaySpec) -> Result<&GatewayRoute, String> {
+        let raw_lower = spec.url.to_ascii_lowercase();
+        if raw_lower.contains("%2e")
+            || raw_lower.contains("%2f")
+            || raw_lower.contains("%5c")
+            || spec.url.contains("/../")
+            || spec.url.ends_with("/..")
+        {
+            return Err(String::from("gateway request url contains path traversal"));
+        }
         let url = url::Url::parse(&spec.url)
             .map_err(|_| String::from("gateway request url does not parse"))?;
         let scheme = url.scheme().to_ascii_lowercase();
@@ -314,10 +340,30 @@ fn deny_text(e: &EgressDeny) -> String {
     }
 }
 
+fn resolve_checked_bounded(
+    target: &aep_egress_address::EgressTarget,
+    policy: &SsrfPolicy,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    if target.literal.is_some() {
+        return resolve_checked(target, policy).map_err(|e| deny_text(&e));
+    }
+    let target_cloned = target.clone();
+    let policy_cloned = *policy;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = resolve_checked(&target_cloned, &policy_cloned).map_err(|e| deny_text(&e));
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(DNS_TIMEOUT) {
+        Ok(res) => res,
+        Err(_) => Err(String::from("lattice-gated-fetch: DNS resolve timed out")),
+    }
+}
+
 /// Check a URL and every address of its host against the policy.
 pub fn assert_url_not_ssrf(raw: &str, policy: &SsrfPolicy) -> Result<(), String> {
     let target = check_url(raw, policy).map_err(|e| deny_text(&e))?;
-    resolve_checked(&target, policy).map_err(|e| deny_text(&e))?;
+    resolve_checked_bounded(&target, policy)?;
     Ok(())
 }
 
@@ -340,13 +386,14 @@ pub fn execute_bound_http_after_allow_with_policy(
         return Err(String::from("lattice-gated-fetch: missing url"));
     }
     let target = check_url(&spec.url, policy).map_err(|e| deny_text(&e))?;
-    let pinned = resolve_checked(&target, policy).map_err(|e| deny_text(&e))?;
+    let pinned = resolve_checked_bounded(&target, policy)?;
     let method = if spec.method.is_empty() {
         String::from("GET")
     } else {
         spec.method.to_ascii_uppercase()
     };
     let mut builder = reqwest::blocking::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT);
@@ -715,5 +762,21 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "rows with the wrong verdict: {wrong:?}");
+    }
+
+    #[test]
+    fn route_for_refuses_percent_encoded_and_dotdot_path_escape() {
+        let r = routes();
+        for bad in [
+            "https://api.example.com/v1/%2e%2e/admin",
+            "https://api.example.com/v1/%2E%2E/admin",
+            "https://api.example.com/v1/../admin",
+            "https://api.example.com/v1/sub%2f..%2fadmin",
+        ] {
+            assert!(
+                r.route_for(&spec("GET", bad)).is_err(),
+                "path escape must be refused: {bad}"
+            );
+        }
     }
 }

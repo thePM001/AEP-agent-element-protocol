@@ -138,7 +138,8 @@ export class IntentDriftDetector {
     }
     const path = input.path;
     if (typeof path === "string") {
-      const parts = path.split("/");
+      const normalized = path.replace(/^\/+/, "");
+      const parts = normalized.split("/");
       return parts[0] || null;
     }
     return null;

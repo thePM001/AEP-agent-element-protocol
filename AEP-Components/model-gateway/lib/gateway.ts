@@ -144,9 +144,27 @@ export class GovernedModelGateway {
       throw err;
     }
 
-    // Step 2: Scan input messages
+    // Step 2: Scan input messages and enforce policy forbidden patterns
+    const inputContent = messages.map(m => m.content).join("\n");
+    const inputPolicy = this.evaluatePolicyForbidden(inputContent);
+    if (inputPolicy.hard.length > 0) {
+      const err = new Error(
+        `Input blocked by policy forbidden pattern: ${inputPolicy.hard.join(", ")}`,
+      );
+      releaseEconomicsOnError(err);
+      this.logToLedger("model:call", {
+        provider: this.config.provider,
+        model: this.config.model,
+        decision: "deny",
+        reason: "policy_forbidden_input",
+        findings: inputPolicy.hard.map(r => `policy:forbidden:${r}`),
+      });
+      throw err;
+    }
+    if (inputPolicy.soft.length > 0) {
+      trustDelta -= inputPolicy.soft.length * 5;
+    }
     if (this.scanInput && this.scanner) {
-      const inputContent = messages.map(m => m.content).join("\n");
       const inputScan = this.scanner.scan(inputContent);
       if (!inputScan.passed) {
         const hardFindings = collectHardFindings(inputScan);
@@ -208,12 +226,34 @@ export class GovernedModelGateway {
       throw err;
     }
 
-    // Step 5: Scan output
+    // Step 5: Enforce policy forbidden patterns and scan output
     let scanFindings: string[] = [];
+    const outputPolicy = this.evaluatePolicyForbidden(response.content);
+    if (outputPolicy.hard.length > 0) {
+      const policyFindings = outputPolicy.hard.map(r => `policy:forbidden:${r}`);
+      trustDelta -= outputPolicy.hard.length * 50;
+      this.logToLedger("model:call", {
+        provider: this.config.provider,
+        model: response.model,
+        decision: "deny",
+        reason: "policy_forbidden_output",
+        findings: policyFindings,
+        usage: response.usage,
+        latencyMs: response.latencyMs,
+      });
+      const outErr = new Error(
+        `Output blocked by policy forbidden pattern: ${outputPolicy.hard.join(", ")}`,
+      );
+      releaseEconomicsOnError(outErr);
+      throw outErr;
+    }
+    if (outputPolicy.soft.length > 0) {
+      scanFindings.push(...outputPolicy.soft.map(r => `policy:forbidden:${r}`));
+    }
     if (this.scanOutput && this.scanner) {
       const outputScan = this.scanner.scan(response.content);
       if (!outputScan.passed) {
-        scanFindings = outputScan.findings.map(f => `${f.scanner}:${f.category}`);
+        scanFindings.push(...outputScan.findings.map(f => `${f.scanner}:${f.category}`));
 
         const hardFindings = collectHardFindings(outputScan);
         if (hardFindings.length > 0) {
@@ -257,31 +297,87 @@ export class GovernedModelGateway {
           );
 
           // H-24: re-call with buildCorrectionPrompt (never treat the prompt as recovered output)
-          {
-            const correctionPrompt = this.recovery.buildCorrectionPrompt(softViolation);
-            try {
-              const recoveryRequest: ModelRequest = {
-                ...enrichedRequest,
-                messages: [
-                  ...enrichedRequest.messages,
-                  { role: "assistant", content: response.content },
-                  { role: "user", content: correctionPrompt },
-                ],
-              };
-              const recoveredResponse = await this.adapter.complete(recoveryRequest, this.config);
+          const correctionPrompt = this.recovery.buildCorrectionPrompt(softViolation);
+          let recoveredResponse: ModelResponse | null = null;
+          try {
+            const recoveryRequest: ModelRequest = {
+              ...enrichedRequest,
+              messages: [
+                ...enrichedRequest.messages,
+                { role: "assistant", content: response.content },
+                { role: "user", content: correctionPrompt },
+              ],
+            };
+            recoveredResponse = await this.adapter.complete(recoveryRequest, this.config);
+          } catch {
+            // Recovery re-call failed, keep original response
+          }
 
-              // Re-scan the recovered output
-              if (this.scanner) {
-                const closingScan = this.scanner.scan(recoveredResponse.content);
-                if (closingScan.passed) {
-                  response = recoveredResponse;
-                  recoverySucceeded = true;
-                  trustDelta += 10;
-                  scanFindings = [];
-                }
+          if (recoveredResponse) {
+            const combinedUsage = {
+              inputTokens: response.usage.inputTokens + recoveredResponse.usage.inputTokens,
+              outputTokens: response.usage.outputTokens + recoveredResponse.usage.outputTokens,
+              totalTokens: response.usage.totalTokens + recoveredResponse.usage.totalTokens,
+            };
+            const combinedLatency = (response.latencyMs ?? 0) + (recoveredResponse.latencyMs ?? 0);
+            response = {
+              ...response,
+              usage: combinedUsage,
+              latencyMs: combinedLatency,
+            };
+
+            const recPolicy = this.evaluatePolicyForbidden(recoveredResponse.content);
+            if (recPolicy.hard.length > 0) {
+              const policyFindings = recPolicy.hard.map(r => `policy:forbidden:${r}`);
+              trustDelta -= recPolicy.hard.length * 50;
+              this.logToLedger("model:call", {
+                provider: this.config.provider,
+                model: recoveredResponse.model,
+                decision: "deny",
+                reason: "recovery_policy_forbidden_output",
+                findings: policyFindings,
+                usage: combinedUsage,
+                latencyMs: combinedLatency,
+              });
+              const outErr = new Error(
+                `Recovered output blocked by policy forbidden pattern: ${recPolicy.hard.join(", ")}`,
+              );
+              releaseEconomicsOnError(outErr);
+              throw outErr;
+            }
+
+            // Re-scan the recovered output; never downgrade a HARD finding to softDenied
+            if (this.scanner) {
+              const closingScan = this.scanner.scan(recoveredResponse.content);
+              const closingHard = collectHardFindings(closingScan);
+              if (closingHard.length > 0) {
+                const hardList = closingHard.map(f => `${f.scanner}:${f.category}`);
+                trustDelta -= closingHard.length * 50;
+                this.logToLedger("model:call", {
+                  provider: this.config.provider,
+                  model: recoveredResponse.model,
+                  decision: "deny",
+                  reason: "recovery_output_scan_hard_violation",
+                  findings: hardList,
+                  usage: combinedUsage,
+                  latencyMs: combinedLatency,
+                });
+                const outErr = new Error(
+                  `Recovered output blocked by scanner: ${closingHard.map(f => f.category).join(", ")}`,
+                );
+                releaseEconomicsOnError(outErr);
+                throw outErr;
               }
-            } catch {
-              // Recovery re-call failed, keep original response
+              if (closingScan.passed && recPolicy.soft.length === 0) {
+                response = {
+                  ...recoveredResponse,
+                  usage: combinedUsage,
+                  latencyMs: combinedLatency,
+                };
+                recoverySucceeded = true;
+                trustDelta += 10;
+                scanFindings = [];
+              }
             }
           }
 
@@ -460,9 +556,28 @@ export class GovernedModelGateway {
 
       const messages = [...request.messages];
 
+      const streamInputContent = messages.map(m => m.content).join("\n");
+      const streamInputPolicy = this.evaluatePolicyForbidden(streamInputContent);
+      if (streamInputPolicy.hard.length > 0) {
+        releaseEconomicsOnError(
+          new Error(`Input blocked by policy forbidden pattern: ${streamInputPolicy.hard.join(", ")}`),
+        );
+        yield {
+          content: "",
+          done: true,
+          accumulated: "",
+          index: 0,
+          governance: {
+            aborted: true,
+            reason: `Input blocked by policy: ${streamInputPolicy.hard.join(", ")}`,
+            findings: streamInputPolicy.hard.map(r => `policy:forbidden:${r}`),
+          },
+        };
+        return;
+      }
+
       if (this.scanInput && this.scanner) {
-        const inputContent = messages.map(m => m.content).join("\n");
-        const inputScan = this.scanner.scan(inputContent);
+        const inputScan = this.scanner.scan(streamInputContent);
         if (!inputScan.passed) {
           const hardFindings = collectHardFindings(inputScan);
           if (hardFindings.length > 0) {
@@ -513,6 +628,31 @@ export class GovernedModelGateway {
           index++;
 
           // Scan accumulated output BEFORE yielding each chunk (fail closed).
+          const midPolicy = this.evaluatePolicyForbidden(accumulated);
+          if (midPolicy.hard.length > 0) {
+            aborted = true;
+            const policyFindings = midPolicy.hard.map(r => `policy:forbidden:${r}`);
+            yield {
+              content: "",
+              done: true,
+              accumulated: "",
+              index,
+              governance: {
+                aborted: true,
+                reason: `Stream aborted by policy: ${midPolicy.hard.join(", ")}`,
+                findings: policyFindings,
+              },
+            };
+            this.logToLedger("stream:abort", {
+              sessionId: this.sessionId,
+              provider: this.config.provider,
+              model: this.config.model,
+              reason: "policy_forbidden_mid_stream",
+              findings: policyFindings,
+              chunksProcessed: index,
+            });
+            return;
+          }
           if (this.scanOutput && this.scanner) {
             const midScan = this.scanner.scan(accumulated);
             const hardFindings = collectHardFindings(midScan);
@@ -682,6 +822,32 @@ export class GovernedModelGateway {
     };
   }
 
+  private evaluatePolicyForbidden(content: string): { hard: string[]; soft: string[] } {
+    const hard: string[] = [];
+    const soft: string[] = [];
+    const rules = this.policy?.forbidden ?? [];
+    for (const rule of rules) {
+      if (!rule || typeof rule.pattern !== "string" || rule.pattern.length === 0) continue;
+      let matched: boolean;
+      try {
+        const re = new RegExp(rule.pattern, "i");
+        matched = re.test(content);
+      } catch {
+        // Invalid forbidden regex fails closed (DENY on miss)
+        matched = true;
+      }
+      if (matched) {
+        const label = rule.reason?.trim() || rule.pattern;
+        if ((rule.severity ?? "hard") === "soft") {
+          soft.push(label);
+        } else {
+          hard.push(label);
+        }
+      }
+    }
+    return { hard, soft };
+  }
+
   private findingsToViolation(findings: Finding[]): Violation {
     const hard = collectHardFindings({ findings });
     const use = hard.length > 0 ? hard : findings;
@@ -690,7 +856,12 @@ export class GovernedModelGateway {
       rule: cats.join(", ") || (use[0]?.scanner ?? "scanner"),
       severity: (hard.length > 0 ? "hard" : use[0]?.severity) ?? "soft",
       source: "scanner",
-      details: use.map(f => `${f.scanner}: ${f.match} (${f.category})`).join("; "),
+      details: use
+        .map(f => {
+          const shown = f.scanner === "pii" || f.scanner === "secrets" ? "[REDACTED]" : f.match;
+          return `${f.scanner}: ${shown} (${f.category})`;
+        })
+        .join("; "),
     };
   }
   private logToLedger(type: string, data: Record<string, unknown>): void {

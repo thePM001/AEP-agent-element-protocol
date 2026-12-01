@@ -21,6 +21,10 @@ export interface X402Config {
   enabled: boolean;
   facilitator_url: string;
   service_key: string;
+  /** Separate secret for verifying agent HMAC payment signatures (never sent to facilitator). */
+  hmac_secret?: string;
+  /** Separate Bearer token for authenticating to the settlement facilitator. */
+  facilitator_token?: string;
   default_scheme: PaymentScheme;
   settlement_cache_seconds: number;
   max_unsettled_micro_usd: number;
@@ -35,6 +39,8 @@ export interface X402Session {
 export interface X402VerifyRequest {
   session_id: string; agent_id: string; amount_micro_usd: number;
   scheme: PaymentScheme; signature_format?: SignatureFormat; signature?: string;
+  nonce?: string;
+  expires_at?: number;
 }
 
 export interface X402VerifyResponse {
@@ -59,6 +65,8 @@ export class X402Gateway {
   private config: X402Config;
   private sessions: Map<string, X402Session>;
   private metrics: X402Metrics;
+  private usedNonces: Set<string>;
+  private settling: Map<string, Promise<X402SettleResponse>>;
 
   constructor(config: Partial<X402Config> = {}) {
     this.config = {
@@ -71,6 +79,8 @@ export class X402Gateway {
       ...config,
     };
     this.sessions = new Map();
+    this.usedNonces = new Set();
+    this.settling = new Map();
     this.metrics = { total_sessions: 0, active_sessions: 0, total_verified_micro_usd: 0, total_settled_micro_usd: 0, pending_settlements: 0, failed_verifications: 0, failed_settlements: 0 };
   }
 
@@ -108,6 +118,22 @@ export class X402Gateway {
     if (request.session_id !== session.session_id) {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Session mismatch" };
+    }
+    if (request.scheme !== session.scheme) {
+      this.metrics.failed_verifications++;
+      return { authorized: false, reason: "Payment scheme mismatch" };
+    }
+    if (request.expires_at !== undefined && (!Number.isFinite(request.expires_at) || Date.now() > request.expires_at)) {
+      this.metrics.failed_verifications++;
+      return { authorized: false, reason: "Payment authorization expired" };
+    }
+    if (request.nonce !== undefined) {
+      const nonceKey = `${session.session_id}:${request.nonce}`;
+      if (!request.nonce.trim() || this.usedNonces.has(nonceKey)) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Payment nonce replayed or empty" };
+      }
+      this.usedNonces.add(nonceKey);
     }
     if (!Number.isFinite(request.amount_micro_usd) || request.amount_micro_usd <= 0) {
       this.metrics.failed_verifications++;
@@ -150,14 +176,18 @@ export class X402Gateway {
     if (fmt && fmt !== "hmac-sha256" && fmt !== "hmac_sha256" && fmt !== "hmac") {
       return false;
     }
-    if (!this.config.service_key) return false;
-    const payload = [
+    const hmacKey = this.config.hmac_secret || this.config.service_key;
+    if (!hmacKey) return false;
+    const parts = [
       request.session_id,
       agentId,
       String(request.amount_micro_usd),
       String(request.scheme),
-    ].join("|");
-    const expected = createHmac("sha256", this.config.service_key).update(payload).digest("hex");
+    ];
+    if (request.nonce !== undefined) parts.push(request.nonce);
+    if (request.expires_at !== undefined) parts.push(String(request.expires_at));
+    const payload = parts.join("|");
+    const expected = createHmac("sha256", hmacKey).update(payload).digest("hex");
     const got = (request.signature ?? "").trim().toLowerCase();
     if (!/^[0-9a-f]+$/.test(got) || got.length !== expected.length) return false;
     try {
@@ -177,6 +207,22 @@ export class X402Gateway {
 
   async settle(request: X402SettleRequest): Promise<X402SettleResponse> {
     if (!this.config.enabled) return { settled: true, total_settled_micro_usd: 0 };
+    const existing = this.settling.get(request.agent_id);
+    if (existing) {
+      await existing;
+    }
+    const run = this.settleInner(request);
+    this.settling.set(request.agent_id, run);
+    try {
+      return await run;
+    } finally {
+      if (this.settling.get(request.agent_id) === run) {
+        this.settling.delete(request.agent_id);
+      }
+    }
+  }
+
+  private async settleInner(request: X402SettleRequest): Promise<X402SettleResponse> {
     const session = this.sessions.get(request.agent_id);
     if (!session) {
       this.metrics.failed_settlements++;
@@ -197,7 +243,7 @@ export class X402Gateway {
       };
     }
     session.settled_micro_usd += amount;
-    session.unsettled_micro_usd = 0;
+    session.unsettled_micro_usd = Math.max(0, session.unsettled_micro_usd - amount);
     session.last_settled_at = Date.now();
     this.metrics.total_settled_micro_usd += amount;
     this.metrics.pending_settlements = Math.max(0, this.metrics.pending_settlements - 1);
@@ -214,12 +260,13 @@ export class X402Gateway {
     amount: number,
   ): Promise<{ ok: true; settlementId: string } | { ok: false; error: string }> {
     const url = `${this.config.facilitator_url.replace(/\/$/, "")}/v1/settle`;
+    const bearerToken = this.config.facilitator_token || this.config.service_key;
     try {
       const res = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${this.config.service_key}`,
+          Authorization: `Bearer ${bearerToken}`,
         },
         body: JSON.stringify({
           session_id: request.session_id,
@@ -260,6 +307,10 @@ export class X402Gateway {
     const session = this.sessions.get(agentId);
     if (!session) return { settled: true, total_settled_micro_usd: 0 };
     const result = await this.settle({ session_id: session.session_id, agent_id: agentId, payment_ids: [] });
+    if (!result.settled && session.unsettled_micro_usd > 0) {
+      // Do not wipe unpaid debt when settlement failed.
+      return result;
+    }
     this.sessions.delete(agentId);
     this.metrics.active_sessions = Math.max(0, this.metrics.active_sessions - 1);
     return result;

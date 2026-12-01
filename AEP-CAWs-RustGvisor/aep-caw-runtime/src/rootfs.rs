@@ -258,11 +258,14 @@ fn walk_tree(source: &Path) -> Result<Vec<TreeEntry>, RootError> {
                 ("other", String::new())
             };
             let line = format!(
-                "{tag}\t{:o}\t{}\t{}.{:09}\t{relative}\t{target}\n",
+                "{tag}\t{:o}\t{}\t{}.{:09}\t{}.{:09}\t{}\t{relative}\t{target}\n",
                 meta.mode(),
                 if kind.is_file() { meta.len() } else { 0 },
                 meta.mtime(),
                 meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.ino(),
             );
             let file = kind
                 .is_file()
@@ -279,7 +282,7 @@ fn walk_tree(source: &Path) -> Result<Vec<TreeEntry>, RootError> {
             }
         }
     }
-    out.sort_by(|a, b| a.line.split('\t').nth(4).cmp(&b.line.split('\t').nth(4)));
+    out.sort_by(|a, b| a.line.split('\t').nth(6).cmp(&b.line.split('\t').nth(6)));
     Ok(out)
 }
 

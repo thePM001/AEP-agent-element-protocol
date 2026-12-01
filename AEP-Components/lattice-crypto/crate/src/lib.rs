@@ -21,6 +21,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::Zeroize;
 
 /// Lattice channel crypto profile label for envelope interop.
 pub const PROFILE: &str = "aep-lattice-channel-v1";
@@ -56,16 +57,46 @@ pub struct PQEncryptedCapsule {
     pub signature: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct KemKeypair {
     pub public: Vec<u8>,
     pub secret: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for KemKeypair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KemKeypair")
+            .field("public_len", &self.public.len())
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for KemKeypair {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
+#[derive(Clone)]
 pub struct SignKeypair {
     pub public: Vec<u8>,
     pub secret: Vec<u8>,
+}
+
+impl std::fmt::Debug for SignKeypair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignKeypair")
+            .field("public_len", &self.public.len())
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for SignKeypair {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
 }
 
 fn array_to_vec(bytes: impl AsRef<[u8]>) -> Vec<u8> {
@@ -231,9 +262,10 @@ pub fn seal_with_binding(
 ) -> Result<PQEncryptedCapsule, CryptoError> {
     let ek = ek_from_public(recipient_kem_public)?;
     let (ct, ss) = ek.encapsulate();
-    let aes_key = derive_aes_key_from_shared(&ss)?;
+    let mut aes_key = derive_aes_key_from_shared(&ss)?;
     let cipher =
         Aes256Gcm::new_from_slice(&aes_key).map_err(|e| CryptoError::Encrypt(e.to_string()))?;
+    aes_key.zeroize();
     let nonce_bytes = random_nonce_12();
     let nonce = Nonce::from_slice(&nonce_bytes);
     // Bind frame AAD into AES-GCM (defense-in-depth with ML-DSA binding).
@@ -330,9 +362,10 @@ pub fn open_with_binding(
     verify_capsule_signature_bound(capsule, signer_public, binding_aad)?;
 
     let ss = dk.decapsulate(&ct);
-    let aes_key = derive_aes_key_from_shared(&ss)?;
+    let mut aes_key = derive_aes_key_from_shared(&ss)?;
     let cipher =
         Aes256Gcm::new_from_slice(&aes_key).map_err(|e| CryptoError::Decrypt(e.to_string()))?;
+    aes_key.zeroize();
     if capsule.nonce.len() != 12 {
         return Err(CryptoError::Decrypt("nonce must be 12 bytes".into()));
     }
@@ -517,5 +550,17 @@ mod tests {
         assert!(mldsa65_verify_detached(msg, &bad, &kp.public).is_err());
         let derived = mldsa65_public_from_secret(&kp.secret).expect("pk from seed");
         assert_eq!(derived, kp.public);
+    }
+
+    #[test]
+    fn keypair_debug_redacts_secret_bytes() {
+        let kem = generate_kem_keypair();
+        let sign = generate_sign_keypair();
+        let kem_dbg = format!("{kem:?}");
+        let sign_dbg = format!("{sign:?}");
+        assert!(kem_dbg.contains("<redacted>"), "{kem_dbg}");
+        assert!(sign_dbg.contains("<redacted>"), "{sign_dbg}");
+        assert!(!kem_dbg.contains(&format!("{:?}", kem.secret)));
+        assert!(!sign_dbg.contains(&format!("{:?}", sign.secret)));
     }
 }

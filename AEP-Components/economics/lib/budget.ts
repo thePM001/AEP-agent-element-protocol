@@ -21,12 +21,31 @@ export class BudgetEnforcer {
     if (!this.config.enabled) {
       return { allowed: true, remaining_usd: Infinity, consumed_ratio: 0, warning: false };
     }
+    const promptCost = estimate.estimated_prompt_micro_usd;
+    const compCost = estimate.estimated_completion_micro_usd ?? 0;
+    if (
+      !Number.isFinite(promptCost) ||
+      !Number.isFinite(compCost) ||
+      promptCost < 0 ||
+      compCost < 0
+    ) {
+      return {
+        allowed: false,
+        remaining_usd: 0,
+        consumed_ratio: 1,
+        warning: true,
+        reason: "Invalid negative or non-finite cost estimate",
+      };
+    }
     const key = scope || "default";
-    const proposed = estimate.estimated_prompt_micro_usd + (estimate.estimated_completion_micro_usd || 0);
-    const currentSpent = this.spentMicroUsd.get(key) || 0;
+    const proposed = promptCost + compCost;
+    const isPerRequest =
+      String(this.config.period) === "per-request" ||
+      String(this.config.scope) === "per-request";
+    const currentSpent = isPerRequest ? 0 : (this.spentMicroUsd.get(key) || 0);
     const newTotal = currentSpent + proposed;
     const hardCapMicroUsd = this.config.hard_cap * 1000000;
-    const consumedRatio = newTotal / hardCapMicroUsd;
+    const consumedRatio = hardCapMicroUsd > 0 ? newTotal / hardCapMicroUsd : 1;
     const remaining = hardCapMicroUsd - newTotal;
     const warning = this.config.soft_warning_at > 0 && consumedRatio >= this.config.soft_warning_at;
 
@@ -34,7 +53,7 @@ export class BudgetEnforcer {
       return {
         allowed: false,
         remaining_usd: Math.max(0, (hardCapMicroUsd - currentSpent) / 1000000),
-        consumed_ratio: currentSpent / hardCapMicroUsd,
+        consumed_ratio: hardCapMicroUsd > 0 ? currentSpent / hardCapMicroUsd : 1,
         warning,
         reason: "Budget hard cap exceeded: " + this.config.hard_cap + " USD",
       };
@@ -47,16 +66,36 @@ export class BudgetEnforcer {
 
   record(estimate: CostEstimate, scope?: string): void {
     if (!this.config.enabled) return;
+    const promptCost = estimate.estimated_prompt_micro_usd;
+    const compCost = estimate.estimated_completion_micro_usd ?? 0;
+    if (
+      !Number.isFinite(promptCost) ||
+      !Number.isFinite(compCost) ||
+      promptCost < 0 ||
+      compCost < 0
+    ) {
+      throw new Error("BudgetEnforcer.record refused negative or non-finite cost");
+    }
     const key = scope || "default";
-    const cost = estimate.estimated_prompt_micro_usd + (estimate.estimated_completion_micro_usd || 0);
+    const cost = promptCost + compCost;
     this.spentMicroUsd.set(key, (this.spentMicroUsd.get(key) || 0) + cost);
   }
 
   /** Return a previously recorded charge (for example a reservation); never goes below zero. */
   release(estimate: CostEstimate, scope?: string): void {
     if (!this.config.enabled) return;
+    const promptCost = estimate.estimated_prompt_micro_usd;
+    const compCost = estimate.estimated_completion_micro_usd ?? 0;
+    if (
+      !Number.isFinite(promptCost) ||
+      !Number.isFinite(compCost) ||
+      promptCost < 0 ||
+      compCost < 0
+    ) {
+      return;
+    }
     const key = scope || "default";
-    const cost = estimate.estimated_prompt_micro_usd + (estimate.estimated_completion_micro_usd || 0);
+    const cost = promptCost + compCost;
     this.spentMicroUsd.set(key, Math.max(0, (this.spentMicroUsd.get(key) || 0) - cost));
   }
 

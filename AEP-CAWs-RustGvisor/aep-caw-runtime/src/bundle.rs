@@ -27,6 +27,12 @@ pub struct Limits {
     pub open_files: u64,
     /// Most processes.
     pub processes: u64,
+    /// Virtual address space bound in bytes (`RLIMIT_AS`).
+    pub address_space_bytes: u64,
+    /// CPU time bound in seconds (`RLIMIT_CPU`).
+    pub cpu_secs: u64,
+    /// Maximum file size in bytes (`RLIMIT_FSIZE`).
+    pub file_size_bytes: u64,
 }
 
 impl Default for Limits {
@@ -35,6 +41,9 @@ impl Default for Limits {
             tmp_bytes: 256 * 1024 * 1024,
             open_files: 1024,
             processes: 256,
+            address_space_bytes: 4 * 1024 * 1024 * 1024,
+            cpu_secs: 300,
+            file_size_bytes: 512 * 1024 * 1024,
         }
     }
 }
@@ -51,6 +60,9 @@ pub struct BundleInput<'a> {
     /// Mask paths of the plan that exist as a folder on the host. A mask over a
     /// path that does not exist has nothing to hide and gets no mount.
     pub existing_masks: &'a BTreeSet<String>,
+    /// Mask paths of the plan that exist as a regular file on the host.
+    /// Masked with a read-only bind mount of `/dev/null`.
+    pub existing_file_masks: &'a BTreeSet<String>,
     /// Folder on the host that holds the egress socket of this command, if the
     /// plan has a route.
     pub egress_dir: Option<&'a str>,
@@ -178,6 +190,13 @@ pub fn config(plan: &SandboxPlan, input: &BundleInput<'_>) -> Result<Value, Bund
                         "source": "tmpfs",
                         "options": ["ro", "nosuid", "nodev", "noexec", "size=4096"],
                     }));
+                } else if input.existing_file_masks.contains(&mount.path) {
+                    mounts.push(json!({
+                        "destination": mount.path,
+                        "type": "bind",
+                        "source": "/dev/null",
+                        "options": ["bind", "ro", "nosuid", "nodev", "noexec"],
+                    }));
                 }
             }
             MountMode::ReadOnly | MountMode::ReadWrite => {
@@ -204,7 +223,7 @@ pub fn config(plan: &SandboxPlan, input: &BundleInput<'_>) -> Result<Value, Bund
             "destination": EGRESS_DIR,
             "type": "bind",
             "source": dir,
-            "options": ["bind", "rw", "nosuid", "nodev", "noexec"],
+            "options": ["bind", "ro", "nosuid", "nodev", "noexec"],
         }));
     }
 
@@ -231,6 +250,9 @@ pub fn config(plan: &SandboxPlan, input: &BundleInput<'_>) -> Result<Value, Bund
                 {"type": "RLIMIT_NOFILE", "hard": input.limits.open_files, "soft": input.limits.open_files},
                 {"type": "RLIMIT_NPROC", "hard": input.limits.processes, "soft": input.limits.processes},
                 {"type": "RLIMIT_CORE", "hard": 0, "soft": 0},
+                {"type": "RLIMIT_AS", "hard": input.limits.address_space_bytes, "soft": input.limits.address_space_bytes},
+                {"type": "RLIMIT_CPU", "hard": input.limits.cpu_secs, "soft": input.limits.cpu_secs},
+                {"type": "RLIMIT_FSIZE", "hard": input.limits.file_size_bytes, "soft": input.limits.file_size_bytes},
             ],
         },
         "mounts": mounts,
@@ -282,6 +304,7 @@ mod tests {
     fn built(plan: &SandboxPlan, masks: &[&str], egress: Option<&str>) -> Value {
         let command = args(&["sh", "-c", "true"]);
         let masks: BTreeSet<String> = masks.iter().map(|s| s.to_string()).collect();
+        let file_masks = BTreeSet::new();
         config(
             plan,
             &BundleInput {
@@ -289,6 +312,7 @@ mod tests {
                 cwd: "/home/agent/project",
                 root: "/var/lib/caw/s1/rootfs",
                 existing_masks: &masks,
+                existing_file_masks: &file_masks,
                 egress_dir: egress,
                 extra_env: &[],
                 trees: &[],
@@ -456,6 +480,7 @@ mod tests {
                 cwd: "/home/agent/project",
                 root: "/r",
                 existing_masks: &masks,
+                existing_file_masks: &masks,
                 egress_dir: None,
                 extra_env: &[],
                 trees: &trees,
@@ -495,6 +520,8 @@ mod tests {
         let config = built(&plan(false), &[], Some("/var/lib/caw/s1/run/c1"));
         let egress = mount_at(&config, EGRESS_DIR).expect("egress");
         assert_eq!(egress["source"], "/var/lib/caw/s1/run/c1");
+        assert!(options(egress).contains(&"ro"));
+        assert!(!options(egress).contains(&"rw"));
         assert!(options(egress).contains(&"noexec"));
     }
 
@@ -502,12 +529,16 @@ mod tests {
     fn tmp_has_its_size_bound_and_the_limits_are_written() {
         let config = built(&plan(false), &[], None);
         assert!(options(mount_at(&config, "/tmp").expect("tmp")).contains(&"size=268435456"));
+        let limits = Limits::default();
         assert_eq!(
             config["process"]["rlimits"],
             json!([
-                {"type": "RLIMIT_NOFILE", "hard": 1024, "soft": 1024},
-                {"type": "RLIMIT_NPROC", "hard": 256, "soft": 256},
+                {"type": "RLIMIT_NOFILE", "hard": limits.open_files, "soft": limits.open_files},
+                {"type": "RLIMIT_NPROC", "hard": limits.processes, "soft": limits.processes},
                 {"type": "RLIMIT_CORE", "hard": 0, "soft": 0},
+                {"type": "RLIMIT_AS", "hard": limits.address_space_bytes, "soft": limits.address_space_bytes},
+                {"type": "RLIMIT_CPU", "hard": limits.cpu_secs, "soft": limits.cpu_secs},
+                {"type": "RLIMIT_FSIZE", "hard": limits.file_size_bytes, "soft": limits.file_size_bytes},
             ])
         );
     }
@@ -524,6 +555,7 @@ mod tests {
                     cwd,
                     root: "/r",
                     existing_masks: &masks,
+                    existing_file_masks: &masks,
                     egress_dir: None,
                     extra_env: &[],
                     trees: &[],

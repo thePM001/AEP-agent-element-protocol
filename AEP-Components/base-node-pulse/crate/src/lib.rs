@@ -75,7 +75,12 @@ pub fn freeze_temporal_snapshot(bridge_ts_ms: i64, epoch_id: u64) -> FrozenSnaps
     }
 }
 pub fn drift_against_freeze(agent_ts_ms: i64, freeze: &FrozenSnapshot) -> i64 {
-    (agent_ts_ms - freeze.bridge_ts_ms).abs()
+    let diff = agent_ts_ms.abs_diff(freeze.bridge_ts_ms);
+    if diff > i64::MAX as u64 {
+        i64::MAX
+    } else {
+        diff as i64
+    }
 }
 pub fn age_against_freeze(agent_ts_ms: i64, freeze: &FrozenSnapshot) -> i64 {
     freeze.bridge_ts_ms.saturating_sub(agent_ts_ms)
@@ -308,5 +313,14 @@ mod tests {
         q.enqueue(cap("w", "ag", 1, 1000, 4)).expect("enq");
         must(q.beat(1999).ready.is_empty());
         must(q.beat(2000).ready.len() == 1);
+    }
+
+    #[test]
+    fn drift_against_freeze_handles_i64_extremes_without_overflow() {
+        let freeze_pos = freeze_temporal_snapshot(1_000_000, 1);
+        assert_eq!(drift_against_freeze(i64::MIN, &freeze_pos), i64::MAX);
+        let freeze_neg = freeze_temporal_snapshot(-1_000_000, 1);
+        assert_eq!(drift_against_freeze(i64::MAX, &freeze_neg), i64::MAX);
+        assert_eq!(drift_against_freeze(1_000_050, &freeze_pos), 50);
     }
 }

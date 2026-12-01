@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseGapFile } from "../../../AEP-Components/gap/lib/gap-compile.mjs";
+import { checkUrl, egressPolicyFromEnv } from "../../../AEP-Components/egress-address/lib/egress-address.mjs";
 import {
   COMPOSER_CCA_GAP_POLICIES_DIR,
 } from "./paths.mjs";
@@ -84,7 +85,9 @@ export function loadCcaGapPolicies(repoRoot, env = process.env) {
 export async function gapEngineHealth(env = process.env) {
   const base = resolveGapEngineUrl(env);
   if (base === null) return skippedEngineResult();
-  const res = await fetch(`${base}/api/v1/health`, { signal: AbortSignal.timeout(5000) });
+  const targetUrl = `${base}/api/v1/health`;
+  checkUrl(targetUrl, egressPolicyFromEnv(env));
+  const res = await fetch(targetUrl, { redirect: "error", signal: AbortSignal.timeout(5000) });
   if (res.ok === false) throw new Error(`GAP engine health failed (${res.status})`);
   const body = await res.json();
   return { ...body, configured: true, skipped: false, engine: base };
@@ -93,8 +96,11 @@ export async function gapEngineHealth(env = process.env) {
 export async function validateGapDocument(document, env = process.env) {
   const base = resolveGapEngineUrl(env);
   if (base === null) return skippedEngineResult();
-  const res = await fetch(`${base}/api/v1/validate`, {
+  const targetUrl = `${base}/api/v1/validate`;
+  checkUrl(targetUrl, egressPolicyFromEnv(env));
+  const res = await fetch(targetUrl, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ document }),
     signal: AbortSignal.timeout(15000),

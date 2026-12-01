@@ -67,34 +67,99 @@ fn slice_named_block(src: &str, key: &str) -> String {
         Some(v) => v,
         None => return String::new(),
     };
-    let brace = match src[start_key..].find('{') {
-        Some(v) => start_key + v,
-        None => return String::new(),
+    let tail = &src[start_key..];
+    let (open_off, open_ch, close_ch) = match (tail.find('{'), tail.find('[')) {
+        (Some(b), Some(a)) if a < b => (a, '[', ']'),
+        (Some(b), _) => (b, '{', '}'),
+        (None, Some(a)) => (a, '[', ']'),
+        (None, None) => return String::new(),
     };
+    let start = start_key + open_off;
     let mut depth = 0;
-    let mut end = brace;
-    for (idx, ch) in src[brace..].char_indices() {
-        if ch == '{' {
+    let mut end = start;
+    for (idx, ch) in src[start..].char_indices() {
+        if ch == open_ch {
             depth += 1;
-        } else if ch == '}' {
+        } else if ch == close_ch {
             depth -= 1;
             if depth == 0 {
-                end = brace + idx + 1;
+                end = start + idx + 1;
                 break;
             }
         }
     }
-    if end <= brace {
+    if end <= start {
         return String::new();
     }
-    src[brace..end].to_string()
+    src[start..end].to_string()
+}
+
+fn parse_concat_bindings(rego: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for line in rego.lines() {
+        let trimmed = line.trim();
+        let Some((lhs, rhs)) = trimmed.split_once(":=") else {
+            continue;
+        };
+        let name = lhs.trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let rhs = rhs.trim();
+        if !rhs.starts_with("concat(") {
+            continue;
+        }
+        let parts = quoted_strings(rhs);
+        if parts.len() >= 2 {
+            let sep = &parts[0];
+            let joined = parts[1..].join(sep);
+            map.insert(name.to_string(), joined);
+        }
+    }
+    map
+}
+
+fn expand_block_strings(
+    block: &str,
+    bindings: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    if bindings.is_empty() {
+        return quoted_strings(block);
+    }
+    let mut out = Vec::new();
+    let mut rest = block;
+    while let Some(q1) = rest.find('"') {
+        let after_q1 = &rest[q1 + 1..];
+        let Some(q2) = after_q1.find('"') else {
+            break;
+        };
+        let mut val = after_q1[..q2].to_string();
+        rest = &after_q1[q2 + 1..];
+        if val.contains("%s") {
+            let trimmed = rest.trim_start();
+            if let Some(after_comma) = trimmed.strip_prefix(',') {
+                let after_comma = after_comma.trim_start();
+                if let Some(after_br) = after_comma.strip_prefix('[') {
+                    if let Some(end_br) = after_br.find(']') {
+                        let var = after_br[..end_br].trim();
+                        if let Some(bound) = bindings.get(var) {
+                            val = val.replacen("%s", bound, 1);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(val);
+    }
+    out
 }
 
 pub fn parse_policy_sets(rego: &str) -> PolicySets {
-    let critical = quoted_strings(&slice_named_block(rego, "critical_actions"));
-    let outputs = quoted_strings(&slice_named_block(rego, "output_actions"));
+    let bindings = parse_concat_bindings(rego);
+    let critical = expand_block_strings(&slice_named_block(rego, "critical_actions"), &bindings);
+    let outputs = expand_block_strings(&slice_named_block(rego, "output_actions"), &bindings);
     let forbidden_block = slice_named_block(rego, "forbidden_sequences");
-    let names = quoted_strings(&forbidden_block);
+    let names = expand_block_strings(&forbidden_block, &bindings);
     let mut pairs = Vec::new();
     let mut i = 0;
     while i + 1 < names.len() {

@@ -1076,12 +1076,94 @@ fn gap_profile_binds(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool 
     wrap_or_prefix_binds(&gap.wrap, &gap.prefix, &input.wrap, &input.action_path)
 }
 
+const MAX_GAP_YAML_NESTING: usize = 64;
+
+fn exceeds_yaml_nesting(source: &str, max_depth: usize) -> bool {
+    let mut bracket_depth: usize = 0;
+    for b in source.bytes() {
+        match b {
+            b'[' | b'{' => {
+                bracket_depth = bracket_depth.saturating_add(1);
+                if bracket_depth > max_depth {
+                    return true;
+                }
+            }
+            b']' | b'}' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    for line in source.lines() {
+        let trimmed = line.trim_start_matches(' ');
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len().saturating_sub(trimmed.len());
+        if indent / 2 > max_depth {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_malformed_slash_permission(doc: &Value) -> bool {
+    let Some(perms) = doc
+        .get("metadata")
+        .and_then(|m| m.get("agent_permission"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    for entry in perms {
+        if let Some(s) = entry.as_str() {
+            if let Some((left, right)) = s.split_once('/') {
+                if left.trim().is_empty() || right.trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Validates required top-level fields declared by `gap_schema_profile_v13::SCHEMA_V13_JSON`.
+pub fn compile_schema_v13_required_wall(doc: &Value) -> Option<AdmitWall> {
+    let schema: Value = serde_json::from_str(gap_schema_profile_v13::SCHEMA_V13_JSON).ok()?;
+    let required = schema.get("required").and_then(Value::as_array)?;
+    let obj = doc.as_object();
+    let Some(map) = obj else {
+        return Some(AdmitWall::close(
+            WALL_PROFILE_PARSED,
+            "GAP v1.3 document must be a mapping",
+        ));
+    };
+    for req in required {
+        if let Some(field) = req.as_str() {
+            if !map.contains_key(field) {
+                return Some(AdmitWall::close(
+                    WALL_PROFILE_PARSED,
+                    format!("GAP v1.3 schema requires top-level field '{field}'"),
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// GAP-285-P15. The agent permission wall from the instruction object.
 pub fn compile_instruction_profile_walls(
     source: &str,
     input: &PolicySystemCompileInput,
 ) -> Vec<AdmitWall> {
     let mut walls = Vec::new();
+    if exceeds_yaml_nesting(source, MAX_GAP_YAML_NESTING) {
+        walls.push(AdmitWall::close(
+            WALL_PROFILE_PARSED,
+            format!("GAP source exceeds maximum YAML nesting depth of {MAX_GAP_YAML_NESTING}"),
+        ));
+        return walls;
+    }
     let mut doc = Value::Null;
     let mut err = String::new();
     gap_schema_profile_v13::parse_gap_source(source, &mut doc, &mut err);
@@ -1090,6 +1172,13 @@ pub fn compile_instruction_profile_walls(
             String::from("GAP source does not parse, so its agent permission wall cannot open: ");
         reason.push_str(&err);
         walls.push(AdmitWall::close(WALL_PROFILE_PARSED, reason));
+        return walls;
+    }
+    if has_malformed_slash_permission(&doc) {
+        walls.push(AdmitWall::close(
+            gap_schema_profile_v13::WALL_AGENT_PERMISSION,
+            "GAP agent_permission entry has empty agent or action around '/'",
+        ));
         return walls;
     }
     let req = gap_schema_profile_v13::LiveAdmitRequest {
@@ -2061,5 +2150,33 @@ mod tests {
             }),
             "lattice-channel-only-transport must close on plain wire"
         );
+    }
+
+    #[test]
+    fn gap_v13_guards_reject_deep_yaml_missing_schema_fields_and_malformed_slash_perm() {
+        let deep = format!("{}{}", "[".repeat(70), "]".repeat(70));
+        let input = PolicySystemCompileInput {
+            agent_id: String::from("a1"),
+            action: String::from("write"),
+            action_path: String::from("root:write"),
+            ..Default::default()
+        };
+        let deep_walls = compile_instruction_profile_walls(&deep, &input);
+        must(
+            deep_walls
+                .iter()
+                .any(|w| w.id == WALL_PROFILE_PARSED && w.closed),
+        );
+
+        let bad_slash = "metadata:\n  agent_permission:\n    - \"/write\"\n";
+        let slash_walls = compile_instruction_profile_walls(bad_slash, &input);
+        must(
+            slash_walls
+                .iter()
+                .any(|w| w.id == gap_schema_profile_v13::WALL_AGENT_PERMISSION && w.closed),
+        );
+
+        let missing_doc = serde_json::json!({ "pattern": "only pattern" });
+        must(compile_schema_v13_required_wall(&missing_doc).is_some_and(|w| w.closed));
     }
 }

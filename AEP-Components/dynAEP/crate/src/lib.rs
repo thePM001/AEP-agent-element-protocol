@@ -172,8 +172,23 @@ pub fn action_is_satisfied(snap: &Snapshot, path: &str, agent_id: &str) -> bool 
     parent_is_satisfied(snap, path, agent_id)
 }
 
+/// One declarative constraint on a LatticeNode (loaded from YAML `constraints`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LatticeConstraint {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub field: Option<String>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 /// One Action Lattice node.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LatticeNode {
     pub action_path: String,
     #[serde(default)]
@@ -182,6 +197,8 @@ pub struct LatticeNode {
     pub agent_permission: Vec<String>,
     #[serde(default)]
     pub category: String,
+    #[serde(default)]
+    pub constraints: Vec<LatticeConstraint>,
 }
 
 /// Alias used by HVVCAS filter output.
@@ -230,7 +247,65 @@ fn all_walls(event: &LatticeEvent, snap: &Snapshot) -> Vec<AdmitWall> {
         wall_agent_permission(event, snap),
         wall_time(event, snap),
         wall_perception(event),
+        wall_constraints(event, snap),
     ]
+}
+
+fn wall_constraints(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
+    let Some(node) = snap.lattice_nodes.get(&event.action_path) else {
+        return wall(
+            "dag.constraints",
+            "dag",
+            true,
+            "membership wall covers miss",
+        );
+    };
+    if node.constraints.is_empty() {
+        return wall("dag.constraints", "dag", true, "no constraints");
+    }
+    let mut violations: Vec<String> = Vec::new();
+    for c in &node.constraints {
+        match c.kind.as_str() {
+            "required_field" => {
+                if let Some(ref field) = c.field {
+                    let present = event.payload.get(field).is_some_and(|v| match v {
+                        serde_json::Value::Null => false,
+                        serde_json::Value::String(s) => !s.trim().is_empty(),
+                        _ => true,
+                    });
+                    if !present {
+                        violations.push(format!("missing required field '{field}'"));
+                    }
+                }
+            }
+            "min_value" | "max_value" | "range" => {
+                if let Some(ref field) = c.field {
+                    let val = event.payload.get(field).and_then(|v| v.as_f64());
+                    match val {
+                        Some(n) if n.is_finite() => {
+                            if let Some(min) = c.min {
+                                if n < min {
+                                    violations.push(format!("field '{field}' {n} below min {min}"));
+                                }
+                            }
+                            if let Some(max) = c.max {
+                                if n > max {
+                                    violations.push(format!("field '{field}' {n} above max {max}"));
+                                }
+                            }
+                        }
+                        _ => violations.push(format!("field '{field}' missing or non-finite")),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if violations.is_empty() {
+        wall("dag.constraints", "dag", true, "constraints satisfied")
+    } else {
+        wall("dag.constraints", "dag", false, &violations.join("; "))
+    }
 }
 
 fn wall_membership(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
@@ -331,10 +406,15 @@ fn wall_agent_permission(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
 }
 
 fn wall_time(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
-    if event.agent_ts_ms == 0 || snap.bridge_ts_ms == 0 {
+    if event.agent_ts_ms <= 0 || snap.bridge_ts_ms <= 0 {
         return wall("time.authority", "time", false, "no timestamps");
     }
-    let drift = (event.agent_ts_ms - snap.bridge_ts_ms).abs();
+    let drift_u = event.agent_ts_ms.abs_diff(snap.bridge_ts_ms);
+    let drift = if drift_u > i64::MAX as u64 {
+        i64::MAX
+    } else {
+        drift_u as i64
+    };
     if drift > snap.max_drift_ms {
         return wall(
             "time.authority",
@@ -343,11 +423,11 @@ fn wall_time(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
             &format!("drift {} exceeds {}", drift, snap.max_drift_ms),
         );
     }
-    let age = snap.bridge_ts_ms - event.agent_ts_ms;
+    let age = snap.bridge_ts_ms.saturating_sub(event.agent_ts_ms);
     if age > snap.max_age_ms {
         return wall("time.authority", "time", false, "stale event");
     }
-    if event.agent_ts_ms > snap.bridge_ts_ms + snap.max_future_ms {
+    if event.agent_ts_ms > snap.bridge_ts_ms.saturating_add(snap.max_future_ms) {
         return wall("time.authority", "time", false, "future stamp");
     }
     wall("time.authority", "time", true, "time ok")
@@ -355,23 +435,47 @@ fn wall_time(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
 
 fn wall_perception(event: &LatticeEvent) -> AdmitWall {
     let p = &event.perception;
-    if p.modality.is_empty()
-        && p.syllable_rate.is_none()
-        && p.turn_gap_ms.is_none()
-        && p.tap_duration_ms.is_none()
-        && p.vibration_frequency_hz.is_none()
-        && p.min_interval_ms.is_none()
-        && p.burst_max_count.is_none()
-        && p.health_monitoring_interval_ms.is_none()
-        && p.tempo_bpm.is_none()
-        && p.pitch_range.is_none()
-    {
+    let has_metrics = p.syllable_rate.is_some()
+        || p.turn_gap_ms.is_some()
+        || p.tap_duration_ms.is_some()
+        || p.vibration_frequency_hz.is_some()
+        || p.min_interval_ms.is_some()
+        || p.burst_max_count.is_some()
+        || p.health_monitoring_interval_ms.is_some()
+        || p.tempo_bpm.is_some()
+        || p.pitch_range.is_some();
+    if p.modality.is_empty() && !has_metrics {
         return wall(
             "perception.bounds",
             "perception",
             true,
             "no perception payload",
         );
+    }
+    if p.modality.is_empty() && has_metrics {
+        return wall(
+            "perception.bounds",
+            "perception",
+            false,
+            "perception metrics supplied with empty modality",
+        );
+    }
+    for (label, val) in [
+        ("syllable_rate", p.syllable_rate),
+        ("vibration_frequency_hz", p.vibration_frequency_hz),
+        ("tempo_bpm", p.tempo_bpm),
+        ("pitch_range", p.pitch_range),
+    ] {
+        if let Some(v) = val {
+            if !v.is_finite() {
+                return wall(
+                    "perception.bounds",
+                    "perception",
+                    false,
+                    &format!("non-finite perception metric {label}"),
+                );
+            }
+        }
     }
     if !p.modality.is_empty()
         && p.modality != "speech"
@@ -507,6 +611,8 @@ struct YamlNode {
     children: Vec<String>,
     #[serde(default)]
     agent_permission: Vec<String>,
+    #[serde(default)]
+    constraints: Vec<LatticeConstraint>,
 }
 
 fn mapping_colon(rest: &str) -> Option<usize> {
@@ -570,6 +676,7 @@ pub fn load_lattice_yaml(text: &str) -> Result<HashMap<String, LatticeNode>, Lat
                 parents: n.parents,
                 agent_permission: n.agent_permission,
                 category: n.category,
+                constraints: n.constraints,
             },
         );
     }
@@ -670,6 +777,7 @@ mod tests {
                 parents: parents.iter().map(|s| s.to_string()).collect(),
                 agent_permission: may.iter().map(|s| s.to_string()).collect(),
                 category: category.into(),
+                constraints: Vec::new(),
             },
         )
     }
@@ -982,6 +1090,52 @@ mod tests {
         assert!(!compact.contains("true,\"notimestamps\""));
         assert!(compact.contains("false,\"notimestamps\""));
     }
+
+    #[test]
+    fn perception_rejects_nan_and_empty_modality_with_metrics_and_enforces_yaml_constraints() {
+        let snap = base_snap();
+        let mut nan_ev = act("action:write");
+        nan_ev.perception.modality = "speech".into();
+        nan_ev.perception.syllable_rate = Some(f64::NAN);
+        let r_nan = admit(&nan_ev, &snap);
+        assert!(!r_nan.allow);
+        assert!(closed_names(&r_nan).contains("perception.bounds"));
+
+        let mut empty_mod = act("action:write");
+        empty_mod.perception.modality.clear();
+        empty_mod.perception.syllable_rate = Some(99.0);
+        let r_empty = admit(&empty_mod, &snap);
+        assert!(!r_empty.allow);
+        assert!(closed_names(&r_empty).contains("perception.bounds"));
+
+        let mut extreme_ts = act("action:write");
+        extreme_ts.agent_ts_ms = i64::MIN;
+        let r_ts = admit(&extreme_ts, &snap);
+        assert!(!r_ts.allow);
+        assert!(closed_names(&r_ts).contains("time.authority"));
+
+        let yaml = concat!(
+            "actions:\n",
+            "  webhook:incoming:\n",
+            "    category: external_event\n",
+            "    parents: []\n",
+            "    agent_permission: [\"agent-a\"]\n",
+            "    constraints:\n",
+            "      - type: required_field\n",
+            "        field: signature\n",
+        );
+        let nodes = load_lattice_yaml(yaml).expect("load");
+        let mut csnap = snapshot_from_nodes(nodes, BTreeSet::new(), 1000);
+        csnap.max_drift_ms = 50;
+        let missing = act("webhook:incoming");
+        let r_miss = admit(&missing, &csnap);
+        assert!(!r_miss.allow);
+        assert!(closed_names(&r_miss).contains("dag.constraints"));
+
+        let mut present = act("webhook:incoming");
+        present.payload = serde_json::json!({"signature": "sig-1"});
+        assert!(admit(&present, &csnap).allow);
+    }
 }
 
 /// Standalone dynAEP engine used by the CLI surface.
@@ -1012,14 +1166,18 @@ impl Default for DynAep {
 }
 
 impl DynAep {
-    /// Empty lattice.
+    /// Empty lattice initialized with the current system clock in milliseconds.
     pub fn new() -> Self {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+            .unwrap_or(1);
         Self {
             snap: Snapshot {
                 lattice_nodes: HashMap::new(),
                 satisfied_actions: BTreeSet::new(),
                 session_id: String::new(),
-                bridge_ts_ms: 0,
+                bridge_ts_ms: now_ms,
                 max_drift_ms: default_drift(),
                 max_age_ms: default_age(),
                 max_future_ms: default_future(),

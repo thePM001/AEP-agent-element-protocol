@@ -178,6 +178,7 @@ describe("gapEngineHealth and validateGapDocument", () => {
     });
     const health = await gapEngineHealth({
       AEP_GAP_ENGINE_URL: "http://10.0.0.8:9",
+      AEP_LATTICE_ALLOW_PRIVATE: "1",
       UCB_GAP_ENGINE_URL: LOOPBACK,
     });
     assert.equal(seen.length, 1);
@@ -190,7 +191,9 @@ describe("gapEngineHealth and validateGapDocument", () => {
 
   it("throws with the status when health answers non ok", async () => {
     useFetch(async () => ({ ok: false, status: 503, json: async () => ({}) }));
-    await expect(gapEngineHealth({ AEP_GAP_ENGINE_URL: "http://10.0.0.8:9" })).rejects.toThrow(
+    await expect(
+      gapEngineHealth({ AEP_GAP_ENGINE_URL: "http://10.0.0.8:9", AEP_LATTICE_ALLOW_PRIVATE: "1" }),
+    ).rejects.toThrow(
       "GAP engine health failed (503)",
     );
   });

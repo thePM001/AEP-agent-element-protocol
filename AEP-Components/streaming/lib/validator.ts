@@ -264,7 +264,7 @@ export class AEPStreamValidator implements StreamValidator {
     if (first === undefined) return null;
     return {
       rule: `scanner:${first.scanner}:${first.category}`,
-      reason: `Content scanner "${first.scanner}" detected: ${first.match}`,
+      reason: `Content scanner "${first.scanner}" blocked category "${first.category}"`,
     };
   }
 }

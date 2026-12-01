@@ -10,7 +10,7 @@ pub const WALL_CHANNEL_RATE: &str = "channel:rate_limit";
 pub const WALL_ORDER_ROOT: &str = "order:root";
 pub const WALL_ORDER_PARTIAL: &str = "order:partial_order";
 
-const NON_FRAME_WIRES: &[&str] = &["ping", "event", "register_lrp"];
+const ALLOWED_FRAME_WIRES: &[&str] = &["frame", "lattice_channel", "lattice_frame"];
 const DOCKING_PORTS: &[&str] = &[
     "inference_engine",
     "validation_engine",
@@ -47,9 +47,9 @@ fn emit(id: &str, closed: bool, reason: &str) -> AdmitWall {
     }
 }
 
-fn wire_is_plain(wire: &str) -> bool {
+fn wire_is_allowed_frame(wire: &str) -> bool {
     let w = wire.trim().to_ascii_lowercase();
-    NON_FRAME_WIRES.iter().any(|n| *n == w)
+    ALLOWED_FRAME_WIRES.iter().any(|n| *n == w)
 }
 
 fn port_known(port: &str) -> bool {
@@ -61,14 +61,14 @@ fn port_known(port: &str) -> bool {
 pub fn compile_channel_walls(input: &ChannelCompileInput) -> Vec<AdmitWall> {
     let mut walls = Vec::new();
     let wire = input.docking_wire.trim();
-    let plain = wire_is_plain(wire);
-    let frame_ok = !input.channel_id.trim().is_empty() && input.has_capsule && !plain;
+    let non_frame = !wire_is_allowed_frame(wire);
+    let frame_ok = !input.channel_id.trim().is_empty() && input.has_capsule && !non_frame;
     walls.push(emit(
         WALL_CHANNEL_LATTICE_ONLY,
         !frame_ok,
         "Lattice channel frame required. Missing channel_id or capsule",
     ));
-    let non_frame_closed = plain;
+    let non_frame_closed = non_frame;
     let mut non_frame_reason = String::from("Plain docking wire '");
     if wire.is_empty() {
         non_frame_reason.push_str("empty");
@@ -217,7 +217,7 @@ pub fn parse_channel_from_text(text: &str) -> ChannelCompileInput {
             "session_id" => input.session_id = v,
             "docking_port" => input.docking_port = v,
             "contract_id" => input.contract_id = v,
-            "capsule" | "has_capsule" => input.has_capsule = parse_bool(&v) || !v.is_empty(),
+            "capsule" | "has_capsule" => input.has_capsule = parse_bool(&v),
             "contract_active" => input.contract_active = parse_bool(&v),
             "docking_wire" | "docking" => input.docking_wire = v,
             "rate_limited" => input.rate_limited = parse_bool(&v),
@@ -507,5 +507,28 @@ mod tests {
     #[test]
     fn run_gate_self_check_passes() {
         assert_eq!(run_gate(), Ok(0));
+    }
+
+    #[test]
+    fn has_capsule_false_parses_false_and_unknown_wire_is_refused() {
+        let parsed = parse_channel_from_text(
+            "channel_id=ch-1\nagent_id=ag-1\nsession_id=s-1\ndocking_port=inference_engine\ncontract_id=c-1\ncontract_active=true\ndocking_wire=frame\nhas_capsule=false\n",
+        );
+        assert!(!parsed.has_capsule);
+        let admit = admit_collect_all(&compile_channel_walls(&parsed));
+        assert!(!admit.allow);
+        assert!(admit
+            .closed
+            .iter()
+            .any(|w| w.id == WALL_CHANNEL_LATTICE_ONLY));
+
+        let mut bad_wire = valid_channel();
+        bad_wire.docking_wire = String::from("raw_http_bypass");
+        let admit_wire = admit_collect_all(&compile_channel_walls(&bad_wire));
+        assert!(!admit_wire.allow);
+        assert!(admit_wire
+            .closed
+            .iter()
+            .any(|w| w.id == WALL_CHANNEL_NON_FRAME));
     }
 }

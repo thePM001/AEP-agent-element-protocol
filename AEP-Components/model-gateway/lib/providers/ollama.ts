@@ -12,6 +12,22 @@ import { latticeGatedFetch } from "../../../lattice-channels/client/lattice/inde
 
 const DEFAULT_BASE_URL = "http://localhost:11434";
 
+function validateOllamaBaseUrl(baseUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error(`OllamaAdapter: invalid baseUrl: ${baseUrl}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`OllamaAdapter: unsupported baseUrl scheme ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("OllamaAdapter: userinfo in baseUrl is refused");
+  }
+  return baseUrl.replace(/\/+$/, "");
+}
+
 interface OllamaMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -46,7 +62,7 @@ export class OllamaAdapter implements ProviderAdapter {
 
   async complete(request: ModelRequest, config: ModelConfig): Promise<ModelResponse> {
     const start = Date.now();
-    const baseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
+    const baseUrl = validateOllamaBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL);
 
     const messages = this.formatMessages(request.messages);
 
@@ -119,7 +135,7 @@ export class OllamaAdapter implements ProviderAdapter {
     request: ModelRequest,
     config: ModelConfig,
   ): AsyncGenerator<{ content: string; done: boolean }, void, unknown> {
-    const baseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
+    const baseUrl = validateOllamaBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL);
 
     const messages = this.formatMessages(request.messages);
 

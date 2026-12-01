@@ -130,23 +130,36 @@ pub(crate) fn resolve_agent_bundle(
     sign_public: &[u8],
 ) -> Result<aep_agentmesh::AgentMeshBundle, DockFrameResponse> {
     let mut bundles = lock_or_deny(&runtime.keys.agent_bundles, "agent_bundles")?;
-    let entry = match bundles.entry(agent_id.to_string()) {
-        std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
-        std::collections::hash_map::Entry::Vacant(slot) => {
-            match crate::agentmesh_bundle_for_frame(agent_id, sign_public) {
-                Ok(bundle) => slot.insert(bundle),
-                Err(e) => {
-                    return Err(deny_closed(
-                        None,
-                        e.to_string(),
-                        "agentmesh.identity",
-                        CLASS_SECURITY,
-                    ))
-                }
-            }
+    let now = crate::now_unix();
+    let needs_issue = match bundles.get(agent_id) {
+        Some(existing) => {
+            now >= existing.mtls.not_after_unix
+                || now < existing.mtls.issued_at_unix
+                || now >= existing.spiffe.expires_at_unix
         }
+        None => true,
     };
-    Ok(entry.clone())
+    if needs_issue {
+        let fresh = aep_agentmesh::create_bundle_in(
+            &runtime.keys.data_dir,
+            agent_id,
+            sign_public,
+            vec!["dock.frame".into(), "lattice.channel".into()],
+            now,
+        )
+        .map_err(|e| deny_closed(None, e.to_string(), "agentmesh.identity", CLASS_SECURITY))?;
+        bundles.insert(agent_id.to_string(), fresh.clone());
+        return Ok(fresh);
+    }
+    match bundles.get(agent_id) {
+        Some(existing) => Ok(existing.clone()),
+        None => Err(deny_closed(
+            None,
+            String::from("agentmesh bundle missing after lookup"),
+            "agentmesh.identity",
+            CLASS_SECURITY,
+        )),
+    }
 }
 
 /// Settles a held digest with a Deny when the apply step ends before it recorded an answer.

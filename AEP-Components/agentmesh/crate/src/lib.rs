@@ -110,25 +110,50 @@ pub fn create_spiffe(
     })
 }
 
-/// Issue an agent identity valid for `validity`. With AEP_DATA it is signed by the mesh
-/// CA and ends no later than the CA. The CA is loaded or reissued against the wall clock.
-fn issue_agent_identity(agent_id: &str, validity: Validity) -> Result<tls::MtlsIdentity, String> {
-    // Prefer mesh CA-signed identity when AEP_DATA is available.
-    if let Ok(data) = std::env::var("AEP_DATA") {
-        let path = std::path::Path::new(&data);
-        if path.is_dir() {
-            match tls::ensure_mesh_ca(path, tls::now_unix()) {
-                Ok((ca_pem, ca_key)) => {
-                    return tls::issue_signed_identity(&ca_pem, &ca_key, agent_id, validity)
-                        .map_err(|e| e.to_string());
-                }
-                Err(e) => {
-                    return Err(format!("mesh CA unavailable (fail closed): {e}"));
-                }
-            }
-        }
+/// Issue an agent identity signed by the mesh CA in `data_dir`.
+fn issue_agent_identity_in(
+    data_dir: &std::path::Path,
+    agent_id: &str,
+    validity: Validity,
+) -> Result<tls::MtlsIdentity, String> {
+    if !data_dir.is_dir() {
+        return Err(format!(
+            "mesh CA data dir '{}' does not exist",
+            data_dir.display()
+        ));
     }
-    tls::issue_workload_identity(agent_id, validity).map_err(|e| e.to_string())
+    let (ca_pem, ca_key) = tls::ensure_mesh_ca(data_dir, validity.not_before_unix)
+        .map_err(|e| format!("mesh CA unavailable: {e}"))?;
+    tls::issue_client_identity(&ca_pem, &ca_key, agent_id, validity).map_err(|e| e.to_string())
+}
+
+/// Issue an agent identity valid for `validity`. Requires AEP_DATA to point to a valid
+/// mesh CA directory; silent self-signed fallback is disabled.
+fn issue_agent_identity(agent_id: &str, validity: Validity) -> Result<tls::MtlsIdentity, String> {
+    if agent_id.trim().is_empty() || agent_id == tls::DOCK_SERVER_NAME {
+        return Err(format!(
+            "refusing agent identity for reserved or empty name '{agent_id}'"
+        ));
+    }
+    if let Ok(data) = std::env::var("AEP_DATA") {
+        let path = std::path::Path::new(data.trim());
+        if !data.trim().is_empty() && path.is_dir() {
+            return issue_agent_identity_in(path, agent_id, validity);
+        }
+        return Err(format!(
+            "AEP_DATA '{}' is not a valid mesh CA directory",
+            data.trim()
+        ));
+    }
+    if std::env::var("AEP_AGENTMESH_ALLOW_SELF_SIGNED")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        return tls::issue_workload_identity(agent_id, validity).map_err(|e| e.to_string());
+    }
+    Err(String::from(
+        "AEP_DATA is unset: mesh CA required (self-signed fallback refused)",
+    ))
 }
 
 /// Honest capability flag: full SPIFFE Workload API attestation is opt-in infra.
@@ -193,6 +218,35 @@ pub fn create_mtls(agent_id: &str, now_unix: u64) -> Result<MtlsCertState, Agent
     Ok(mtls_from_identity(agent_id, identity))
 }
 
+/// Issue one EE identity signed under the mesh CA in `data_dir`.
+pub fn create_bundle_in(
+    data_dir: &std::path::Path,
+    agent_id: &str,
+    public_key: &[u8],
+    capabilities: Vec<String>,
+    now_unix: u64,
+) -> Result<AgentMeshBundle, AgentMeshError> {
+    let identity = issue_agent_identity_in(
+        data_dir,
+        agent_id,
+        Validity::starting(now_unix, MTLS_TTL_SECS),
+    )
+    .map_err(AgentMeshError::Identity)?;
+    let spiffe_id = format!("spiffe://{TRUST_DOMAIN}/agent/{agent_id}");
+    let spiffe = SpiffeIdentity {
+        svid: format!("x509-svid:{spiffe_id}:sha256:{}", identity.cert_fingerprint),
+        spiffe_id,
+        expires_at_unix: identity.validity.not_after_unix,
+    };
+    let mtls = mtls_from_identity(agent_id, identity);
+    Ok(AgentMeshBundle {
+        agent_id: agent_id.into(),
+        spiffe,
+        did: create_did(agent_id, public_key, capabilities),
+        mtls,
+    })
+}
+
 /// Issue one EE identity; bind SPIFFE fingerprint and mTLS state to the same cert/key.
 pub fn create_bundle(
     agent_id: &str,
@@ -221,9 +275,16 @@ pub fn create_bundle(
 mod tests {
     use super::*;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn mtls_cert_is_real_x509_pem() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("AEP_DATA", dir.path());
+        std::env::remove_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED");
         let mtls = create_mtls("AG-TEST", 1_700_000_000).unwrap();
+        std::env::remove_var("AEP_DATA");
         assert!(mtls.cert_pem.starts_with("-----BEGIN CERTIFICATE-----"));
         assert!(mtls.cert_fingerprint.len() == 64);
         assert!(mtls.not_after_unix > mtls.issued_at_unix);
@@ -235,8 +296,16 @@ mod tests {
 
     #[test]
     fn create_bundle_binds_spiffe_fingerprint_to_mtls_cert() {
-        let bundle =
-            create_bundle("AG-00001", b"pk", vec!["validate".into()], 1_700_000_000).unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bundle = create_bundle_in(
+            dir.path(),
+            "AG-00001",
+            b"pk",
+            vec!["validate".into()],
+            1_700_000_000,
+        )
+        .unwrap();
         assert!(
             bundle.spiffe.svid.contains(&bundle.mtls.cert_fingerprint),
             "SPIFFE svid must reference mtls cert fingerprint"
@@ -260,8 +329,13 @@ mod tests {
 
     #[test]
     fn issued_mtls_cert_lives_no_longer_than_its_stated_lifetime() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("AEP_DATA", dir.path());
+        std::env::remove_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED");
         let now = 1_900_000_000u64;
         let mtls = create_mtls("AG-LIFETIME", now).unwrap();
+        std::env::remove_var("AEP_DATA");
         let (not_before, not_after) = x509_validity(&mtls.cert_pem);
         assert!(
             not_before >= mtls.issued_at_unix as i64,
@@ -277,8 +351,28 @@ mod tests {
 
     #[test]
     fn default_issuance_is_local_x509() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API");
         assert_eq!(issuance_kind(), IssuanceKind::LocalX509);
         assert!(!spiffe_cryptographically_enforced());
+    }
+
+    #[test]
+    fn unset_aep_data_refuses_silent_self_signed_fallback_and_blocks_server_name() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("AEP_DATA");
+        std::env::remove_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED");
+        let err = create_mtls("AG-NO-CA", tls::now_unix()).unwrap_err();
+        assert!(err.to_string().contains("AEP_DATA is unset"), "{err}");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let reserved = create_bundle_in(
+            dir.path(),
+            tls::DOCK_SERVER_NAME,
+            b"pk",
+            vec![],
+            tls::now_unix(),
+        )
+        .unwrap_err();
+        assert!(reserved.to_string().contains("reserved"), "{reserved}");
     }
 }

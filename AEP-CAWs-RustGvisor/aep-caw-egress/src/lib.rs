@@ -222,6 +222,16 @@ fn split_authority(authority: &str, default_port: Option<u16>) -> Result<(String
 /// Reads a request head: `CONNECT host:port` or a request with an absolute `http://` URL.
 fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
     let text = std::str::from_utf8(head).map_err(|_| malformed("the request head is not text"))?;
+    // Reject bare LF or bare CR anywhere in the head to prevent HTTP request smuggling.
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && (i == 0 || bytes[i - 1] != b'\r') {
+            return Err(malformed("bare LF in request head"));
+        }
+        if b == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
+            return Err(malformed("bare CR in request head"));
+        }
+    }
     let (line, rest) = text
         .split_once("\r\n")
         .ok_or_else(|| malformed("the request has no first line"))?;
@@ -257,19 +267,43 @@ fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
         None => (after, "/".to_string()),
     };
     let (host, port) = split_authority(authority, Some(80))?;
-    // The head is sent on in origin form. Headers that belong to the hop to the
-    // proxy are dropped and the connection ends with the reply.
+    // The head is sent on in origin form. Connection upgrades and smuggling headers are refused.
     let mut out =
         format!("{method} {path} {version}\r\nHost: {authority}\r\nConnection: close\r\n");
+    let mut seen_cl = false;
+    let mut seen_te = false;
     for header in rest.split("\r\n").filter(|h| !h.is_empty()) {
-        let name = header
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if name.is_empty() || !header.contains(':') {
+        let Some((raw_name, raw_value)) = header.split_once(':') else {
             return Err(malformed("a header line has no name"));
+        };
+        if raw_name.is_empty()
+            || raw_name
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || !(0x21..=0x7e).contains(&b))
+        {
+            return Err(malformed("a header line has an invalid name"));
+        }
+        let name = raw_name.to_ascii_lowercase();
+        let val_lower = raw_value.trim().to_ascii_lowercase();
+        if name == "upgrade" {
+            return Err(malformed("HTTP Upgrade is refused on egress proxy"));
+        }
+        if name == "connection"
+            && (val_lower.contains("upgrade") || val_lower.contains("keep-alive"))
+        {
+            return Err(malformed("Connection keep-alive or upgrade is refused"));
+        }
+        if name == "transfer-encoding" {
+            if seen_te || seen_cl {
+                return Err(malformed("conflicting framing headers refused"));
+            }
+            seen_te = true;
+        }
+        if name == "content-length" {
+            if seen_cl || seen_te {
+                return Err(malformed("conflicting Content-Length headers refused"));
+            }
+            seen_cl = true;
         }
         if matches!(
             name.as_str(),
@@ -437,6 +471,7 @@ pub struct EgressProxy {
     path: PathBuf,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
+    workers: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
     events: Receiver<EgressEvent>,
 }
 
@@ -476,6 +511,9 @@ impl EgressProxy {
         let active = Arc::new(AtomicUsize::new(0));
         let (sender, events) = channel();
         let flag = Arc::clone(&stop);
+        let workers: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let workers_accept = Arc::clone(&workers);
         let accept = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if flag.load(Ordering::SeqCst) {
@@ -493,16 +531,21 @@ impl EgressProxy {
                 };
                 let config = config.clone();
                 let sender = sender.clone();
-                std::thread::spawn(move || {
+                let handle = std::thread::spawn(move || {
                     let _permit = permit;
                     serve(&config, stream, &sender);
                 });
+                if let Ok(mut list) = workers_accept.lock() {
+                    list.retain(|h| !h.is_finished());
+                    list.push(handle);
+                }
             }
         });
         Ok(Self {
             path: path.to_path_buf(),
             stop,
             accept: Some(accept),
+            workers,
             events,
         })
     }
@@ -516,10 +559,14 @@ impl EgressProxy {
             let _ = handle.join();
         }
         let _ = std::fs::remove_file(&self.path);
-        // A request in flight sends its event when its head is judged. A short wait
-        // lets the last ones arrive.
+        // Wait for worker threads to finish judging and emitting their events before draining.
+        if let Ok(mut list) = self.workers.lock() {
+            for handle in list.drain(..) {
+                let _ = handle.join();
+            }
+        }
         let mut events = Vec::new();
-        while let Ok(event) = self.events.recv_timeout(Duration::from_millis(50)) {
+        while let Ok(event) = self.events.try_recv() {
             events.push(event);
         }
         events
@@ -829,6 +876,23 @@ mod tests {
             strict.finish()[0].refusal,
             Some(Refusal::Address(_))
         ));
+    }
+
+    #[test]
+    fn bare_lf_and_upgrade_or_keep_alive_smuggling_are_refused() {
+        assert!(
+            parse_head(b"GET http://docs.example.com/a HTTP/1.1\r\nX-Foo: 1\nHost: evil\r\n")
+                .is_err()
+        );
+        assert!(
+            parse_head(b"GET http://docs.example.com/a HTTP/1.1\r\nUpgrade: websocket\r\n")
+                .is_err()
+        );
+        assert!(parse_head(
+            b"GET http://docs.example.com/a HTTP/1.1\r\nConnection: keep-alive\r\n"
+        )
+        .is_err());
+        assert!(parse_head(b"POST http://docs.example.com/a HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n").is_err());
     }
 
     #[test]

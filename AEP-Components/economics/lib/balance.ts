@@ -14,6 +14,26 @@ export class BalanceEngine {
     const providers = config?.providers;
     const first = providers?.[0];
     if (!providers || !first) return null;
+    const strat = String(config.strategy);
+    if (
+      strat === "latency" ||
+      strat === "lowest-latency" ||
+      strat === "latency-based"
+    ) {
+      let bestProvider: ProviderId | null = null;
+      let bestMean = Infinity;
+      for (const p of providers) {
+        const samples = this.latencyCache.get(p.provider);
+        if (samples && samples.length > 0) {
+          const mean = samples.reduce((a, b) => a + b, 0) / samples.length;
+          if (mean < bestMean) {
+            bestMean = mean;
+            bestProvider = p.provider;
+          }
+        }
+      }
+      if (bestProvider !== null) return bestProvider;
+    }
     const totalWeight = providers.reduce((sum, p) => sum + p.weight, 0);
     if (totalWeight <= 0) return first.provider;
     let r = Math.random() * totalWeight;

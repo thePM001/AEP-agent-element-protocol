@@ -146,7 +146,7 @@ describe("TaskDecompositionManager action validation", () => {
   });
 
   it("does not restrict actions on an unknown task", () => {
-    expect(mgr.validateActionScope("unknown", "anything", {})).toBeNull();
+    expect(mgr.validateActionScope("unknown", "anything", {})).toMatch(/not found/);
   });
 
   it("assigns actions within budget and refuses beyond it", () => {

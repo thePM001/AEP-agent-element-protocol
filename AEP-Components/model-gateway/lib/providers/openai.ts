@@ -11,6 +11,39 @@ import type {
 import { latticeGatedFetch } from "../../../lattice-channels/client/lattice/index.js";
 
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
+const DEFAULT_HOST = "api.openai.com";
+
+function validateProviderBaseUrl(baseUrl: string, usingEnvKey: boolean): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error(`OpenAIAdapter: invalid baseUrl: ${baseUrl}`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(`OpenAIAdapter: unsupported baseUrl scheme ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("OpenAIAdapter: userinfo in baseUrl is refused");
+  }
+  if (usingEnvKey) {
+    const host = parsed.hostname.toLowerCase();
+    const extra = (process.env.AEP_ALLOWED_PROVIDER_HOSTS ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const allowed = new Set([DEFAULT_HOST, ...extra]);
+    if (!allowed.has(host)) {
+      throw new Error(
+        `OpenAIAdapter: refusing to send OPENAI_API_KEY to unallowlisted host ${host}`,
+      );
+    }
+    if (host === DEFAULT_HOST && parsed.protocol !== "https:") {
+      throw new Error("OpenAIAdapter: default host requires https");
+    }
+  }
+  return baseUrl.replace(/\/+$/, "");
+}
 
 interface OpenAIMessage {
   role: "system" | "user" | "assistant";
@@ -59,7 +92,8 @@ export class OpenAIAdapter implements ProviderAdapter {
 
   async complete(request: ModelRequest, config: ModelConfig): Promise<ModelResponse> {
     const start = Date.now();
-    const baseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
+    const usingEnvKey = !config.apiKey;
+    const baseUrl = validateProviderBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, usingEnvKey);
     const apiKey = config.apiKey ?? process.env.OPENAI_API_KEY ?? "";
     // L-11/L-12: refuse empty API key
     if (!apiKey || !String(apiKey).trim()) {
@@ -132,7 +166,8 @@ export class OpenAIAdapter implements ProviderAdapter {
     request: ModelRequest,
     config: ModelConfig,
   ): AsyncGenerator<{ content: string; done: boolean }, void, unknown> {
-    const baseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
+    const usingEnvKey = !config.apiKey;
+    const baseUrl = validateProviderBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, usingEnvKey);
     const apiKey = config.apiKey ?? process.env.OPENAI_API_KEY ?? "";
     if (!apiKey || !String(apiKey).trim()) {
       throw new Error("API key is required and must be non-empty");

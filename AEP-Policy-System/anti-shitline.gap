@@ -14,6 +14,6 @@ rules:
   - id: aep28-anti-shitline-impl-spray
     description: Repeating the same internal name, dumping source file paths or reciting a spec in operator-facing prose is Deny. A ticket locator and one short product-hole sentence stay allowed.
   - id: aep28-anti-shitline-not-telegram
-    description: Stacked tiny verdict sentences stay under public-plain-english. This rule catches the opposite failure: one overloaded dump.
+    description: "Stacked tiny verdict sentences stay under public-plain-english. This rule catches the opposite failure: one overloaded dump."
   - id: aep28-anti-shitline-gate
     description: Enforcement is the policy scan deliver plus gate aep-anti-shitline. Write DENY on miss.

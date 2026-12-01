@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { resolve, sep } from "node:path";
 import { explainIntent, verifyChain } from "./ledger.mjs";
 import { buildPolicyLatticeView } from "../../hyperlattice/lib/policy-lattice.mjs";
 import {
@@ -25,8 +26,17 @@ export function explainIntentRich(dataDir, intentId, opts = {}) {
     .map((e) => e.evidence_ledger_ref)
     .filter(Boolean);
   const ledgerDir = resolveEvidenceLedgerDir(dataDir, opts.ledgerDir);
+  const allowedRoots = [resolve(dataDir), resolve(ledgerDir)];
+  const safeRefLedgerDir = (candidate) => {
+    if (typeof candidate !== "string" || !candidate.trim()) return ledgerDir;
+    const resolved = resolve(candidate);
+    const within = allowedRoots.some(
+      (root) => resolved === root || resolved.startsWith(root + sep),
+    );
+    return within ? resolved : ledgerDir;
+  };
   const evidence_sessions = evidenceRefs.map((ref) =>
-    summarizeEvidenceSession(ref.ledger_dir ?? ledgerDir, ref.session_id),
+    summarizeEvidenceSession(safeRefLedgerDir(ref.ledger_dir), ref.session_id),
   );
 
   const intent_knots = {

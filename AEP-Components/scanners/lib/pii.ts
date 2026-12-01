@@ -51,6 +51,10 @@ export class PIIScanner implements Scanner {
       pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
+        if (match[0].length === 0) {
+          pattern.lastIndex += 1;
+          continue;
+        }
         if (pName === "credit_card" && !luhnCheck(match[0])) {
           continue;
         }

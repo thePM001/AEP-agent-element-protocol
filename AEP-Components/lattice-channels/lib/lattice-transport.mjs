@@ -576,7 +576,16 @@ const DOCK_ANSWER_READER = `
   }
 `;
 
+function assertSafeTimeoutMs(timeoutMs) {
+  const n = Number(timeoutMs);
+  if (!Number.isInteger(n) || n <= 0 || n > 600000) {
+    throw new Error("lattice transport: timeoutMs must be a positive integer <= 600000");
+  }
+  return n;
+}
+
 function sendLatticeTls(endpoint, line, timeoutMs, collect) {
+  const safeTimeout = assertSafeTimeoutMs(timeoutMs);
   const url = new URL(endpoint);
   const cert = process.env.AEP_LATTICE_TLS_CERT;
   const key = process.env.AEP_LATTICE_TLS_KEY;
@@ -593,6 +602,7 @@ function sendLatticeTls(endpoint, line, timeoutMs, collect) {
     const tls = require("node:tls");
     ${DOCK_ANSWER_READER}
     const payload = ${JSON.stringify(payload)};
+    const timeout = Number(process.env.LATTICE_SOCKET_TIMEOUT || "8000");
     const socket = tls.connect({
       host: ${JSON.stringify(url.hostname)},
       port: Number(${JSON.stringify(url.port)}),
@@ -602,7 +612,7 @@ function sendLatticeTls(endpoint, line, timeoutMs, collect) {
       ca: process.env.AEP_LATTICE_TLS_CA,
       rejectUnauthorized: true,
     });
-    const timer = setTimeout(() => socket.destroy(new Error("lattice tls timeout")), ${timeoutMs});
+    const timer = setTimeout(() => socket.destroy(new Error("lattice tls timeout")), timeout);
     socket.on("secureConnect", () => socket.write(payload));
     readDockAnswers(socket, timer);
     socket.on("error", (err) => { clearTimeout(timer); console.error(err.message); process.exit(1); });
@@ -615,6 +625,7 @@ function sendLatticeTls(endpoint, line, timeoutMs, collect) {
       AEP_LATTICE_TLS_CERT: cert,
       AEP_LATTICE_TLS_KEY: key,
       AEP_LATTICE_TLS_CA: ca,
+      LATTICE_SOCKET_TIMEOUT: String(safeTimeout),
       LATTICE_COLLECT: collect ? "1" : "0",
     },
   }).trim();

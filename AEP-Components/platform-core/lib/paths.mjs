@@ -20,14 +20,13 @@ export function resolveSocketBase(dataDir) {
 }
 
 export function resolveBinary(name = "aep-base-node") {
-  const key = `AEP_${name.toUpperCase().replace(/-/g, "_")}_BIN`;
-  if (process.env[key]) return process.env[key];
-  if (name === "aep-base-node" && process.env.AEP_BASE_NODE_BIN) {
-    return process.env.AEP_BASE_NODE_BIN;
-  }
-  if (name === "aep-lattice-log" && process.env.AEP_LATTICE_LOG_BIN) {
-    return process.env.AEP_LATTICE_LOG_BIN;
-  }
+  // Generic key (AEP_<NAME>_BIN) keeps precedence when explicitly set;
+  // deduplicated AEP_<SHORT>_BIN avoids requiring the AEP_AEP_ double prefix.
+  const genericKey = `AEP_${name.toUpperCase().replace(/-/g, "_")}_BIN`;
+  if (process.env[genericKey]) return process.env[genericKey];
+  const normalized = name.replace(/^aep-/i, "").toUpperCase().replace(/-/g, "_");
+  const cleanKey = `AEP_${normalized}_BIN`;
+  if (process.env[cleanKey]) return process.env[cleanKey];
   if (name === "aep-lattice-log" && process.env.AEP_LATTICE_LOG_CLI) {
     return process.env.AEP_LATTICE_LOG_CLI;
   }

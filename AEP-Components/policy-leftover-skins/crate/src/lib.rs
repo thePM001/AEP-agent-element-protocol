@@ -209,6 +209,64 @@ pub fn scan_p6_pointer() -> Result<String, String> {
     ))
 }
 
+/// Inspect live Admit crate source files to verify none load leftover `.policy.yaml`
+/// or `.rego` files from AEP-Policy-System as live Admit walls.
+pub fn scan_admit_crates_no_leftover_skins(workspace_root: &Path) -> Result<String, String> {
+    let crate_dirs = [
+        "AEP-Components/policy-system-admit/crate/src",
+        "AEP-Components/admit-live-dock/crate/src",
+        "AEP-Components/envelope-walls/crate/src",
+    ];
+    let mut checked = 0usize;
+    for rel in crate_dirs {
+        let dir = workspace_root.join(rel);
+        if !dir.is_dir() {
+            continue;
+        }
+        let entries = fs::read_dir(&dir)
+            .map_err(|e| format!("failed to inspect Admit crate {}: {e}", dir.display()))?;
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            checked += 1;
+            let src = fs::read_to_string(&p)
+                .map_err(|e| format!("failed to read {}: {e}", p.display()))?;
+            let prod_src = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            for leftover in LEFTOVER_FILES {
+                if prod_src.contains(leftover) {
+                    return Err(format!(
+                        "Admit crate {} references leftover skin {}",
+                        p.display(),
+                        leftover
+                    ));
+                }
+            }
+            for line in prod_src.lines() {
+                let t = line.trim();
+                if t.starts_with("//") {
+                    continue;
+                }
+                if t.contains(".policy.yaml")
+                    && (t.contains("read_to_string")
+                        || t.contains("join(")
+                        || t.contains("include_str!"))
+                {
+                    return Err(format!(
+                        "Admit crate {} loads a .policy.yaml leftover skin",
+                        p.display()
+                    ));
+                }
+            }
+        }
+    }
+    if checked == 0 {
+        return Err(String::from("no live Admit crate sources found to verify"));
+    }
+    Ok(format!("ok inspected {checked} live Admit source files"))
+}
+
 pub fn run_gate() -> Result<(), String> {
     let dir = match discover_policy_system_dir() {
         Some(d) => d,
@@ -217,6 +275,9 @@ pub fn run_gate() -> Result<(), String> {
     scan_leftover_naming(&dir)?;
     scan_collect_all_gap_only(&dir)?;
     scan_p6_pointer()?;
+    if let Some(root) = dir.parent() {
+        scan_admit_crates_no_leftover_skins(root)?;
+    }
     Ok(())
 }
 
@@ -265,6 +326,8 @@ mod tests {
         assert!(!gaps
             .iter()
             .any(|p| p.file_name().and_then(|s| s.to_str()) == Some("aep-builder.policy.yaml")));
+        let root = dir.parent().expect("workspace root");
+        scan_admit_crates_no_leftover_skins(root).expect("admit crates clean");
     }
 
     #[test]

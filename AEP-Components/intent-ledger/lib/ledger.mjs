@@ -17,8 +17,14 @@ function ledgerPath(dataDir) {
 }
 
 function assertSafeId(id, label = "id") {
-  if (typeof id !== "string" || !/^[A-Za-z0-9._-]+$/.test(id)) {
-    throw new Error(`invalid ${label}: must match [A-Za-z0-9._-]+`);
+  if (
+    typeof id !== "string" ||
+    !/^[A-Za-z0-9._-]+$/.test(id) ||
+    id === "." ||
+    id === ".." ||
+    id.includes("..")
+  ) {
+    throw new Error(`invalid ${label}: must match [A-Za-z0-9._-]+ without path traversal`);
   }
   return id;
 }

@@ -17,6 +17,48 @@ import { TemporalScanner } from "./temporal.js";
 import { promptInjectionScanner } from "./prompt-injection.js";
 import { supplyChainScanner } from "./supply-chain.js";
 
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
+
+/**
+ * Normalize and de-obfuscate input for secondary scanner passes:
+ * NFKC canonicalization, zero-width stripping, URL percent-decoding,
+ * HTML numeric/named entity decoding and JSON \uXXXX escape decoding.
+ */
+export function normalizeForScanning(content: string): string {
+  let out = content.normalize("NFKC").replace(ZERO_WIDTH_RE, "");
+  if (out.includes("\\u")) {
+    out = out.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
+  }
+  if (out.includes("%")) {
+    try {
+      out = decodeURIComponent(out);
+    } catch {
+      out = out.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      );
+    }
+  }
+  if (out.includes("&")) {
+    out = out
+      .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex: string) => {
+        const cp = parseInt(hex, 16);
+        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/&#(\d+);/g, (_, dec: string) => {
+        const cp = parseInt(dec, 10);
+        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&amp;/gi, "&");
+  }
+  return out.normalize("NFKC").replace(ZERO_WIDTH_RE, "");
+}
+
 export class ScannerPipeline {
   private scanners: Scanner[];
 
@@ -29,35 +71,46 @@ export class ScannerPipeline {
   }
 
   /**
-   * Run all scanners against content.
+   * Run all scanners against content and its de-obfuscated normalized form.
    * Returns combined results with pass/fail and all findings.
    * Scanner exceptions fail the pipeline (not fail-open empty findings).
    */
   scan(content: string): ScanResult {
     const findings: Finding[] = [];
+    const seen = new Set<string>();
+    const normalized = normalizeForScanning(content);
+    const variants = normalized !== content ? [content, normalized] : [content];
 
     for (const scanner of this.scanners) {
-      try {
-        const part = scanner.scan(content);
-        if (!Array.isArray(part)) {
+      for (const variant of variants) {
+        try {
+          const part = scanner.scan(variant);
+          if (!Array.isArray(part)) {
+            findings.push({
+              scanner: scanner.name ?? "pipeline",
+              category: "scanner:exception",
+              severity: "hard",
+              match: "scanner returned non-array findings (fail-closed)",
+              position: 0,
+            });
+          } else {
+            for (const f of part) {
+              const key = `${f.scanner}|${f.category}|${f.position}|${f.match}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                findings.push(f);
+              }
+            }
+          }
+        } catch (err) {
           findings.push({
             scanner: scanner.name ?? "pipeline",
             category: "scanner:exception",
             severity: "hard",
-            match: "scanner returned non-array findings (fail-closed)",
+            match: err instanceof Error ? err.message : String(err),
             position: 0,
           });
-        } else {
-          findings.push(...part);
         }
-      } catch (err) {
-        findings.push({
-          scanner: scanner.name ?? "pipeline",
-          category: "scanner:exception",
-          severity: "hard",
-          match: err instanceof Error ? err.message : String(err),
-          position: 0,
-        });
       }
     }
 

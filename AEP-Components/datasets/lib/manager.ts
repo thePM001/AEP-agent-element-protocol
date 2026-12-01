@@ -3,15 +3,33 @@
 // Storage: .aep/datasets/<name>.json
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Dataset, DatasetEntry, DatasetSummary } from "./types.js";
 import type { LedgerEntry } from "../../evidence-ledger/lib/ledger/types.js";
 
 // Dataset names become file names under .aep/datasets: a name must not carry
-// a path separator (or NUL), or it could read and write outside that folder.
+// path separators, NUL bytes or parent traversal segments.
 function isSafeDatasetName(name: string): boolean {
-  return name.length > 0 && !/[/\\\0]/.test(name);
+  return (
+    name.length > 0 &&
+    !/[/\\\0]/.test(name) &&
+    name !== "." &&
+    name !== ".." &&
+    !name.includes("..")
+  );
+}
+
+function csvNeutralize(raw: string): string {
+  return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+}
+
+function csvCell(raw: string, alwaysQuote: boolean): string {
+  const safe = csvNeutralize(raw);
+  if (alwaysQuote || /[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
 }
 
 export class DatasetManager {
@@ -35,7 +53,12 @@ export class DatasetManager {
     if (!isSafeDatasetName(name)) {
       throw new Error(`Invalid dataset name "${name}": path separators are not allowed.`);
     }
-    return join(this.datasetsDir, `${name}.json`);
+    const root = resolve(this.datasetsDir);
+    const full = resolve(root, `${name}.json`);
+    if (!full.startsWith(root + sep)) {
+      throw new Error(`Invalid dataset name "${name}": path escapes datasets directory.`);
+    }
+    return full;
   }
 
   create(name: string, description?: string): Dataset {
@@ -153,9 +176,12 @@ export class DatasetManager {
     if (format === "csv") {
       const header = "id,input,expectedOutcome,category,tags";
       const rows = dataset.entries.map(e => {
-        const escapedInput = `"${e.input.replace(/"/g, '""')}"`;
-        const tags = (e.tags ?? []).join(";");
-        return `${e.id},${escapedInput},${e.expectedOutcome},${e.category ?? ""},${tags}`;
+        const id = csvCell(e.id, false);
+        const escapedInput = csvCell(e.input, true);
+        const outcome = csvCell(e.expectedOutcome, false);
+        const category = csvCell(e.category ?? "", false);
+        const tags = csvCell((e.tags ?? []).join(";"), false);
+        return `${id},${escapedInput},${outcome},${category},${tags}`;
       });
       return [header, ...rows].join("\n");
     }
@@ -163,7 +189,7 @@ export class DatasetManager {
     return JSON.stringify(dataset, null, 2);
   }
 
-  importFile(path: string): Dataset {
+  importFile(path: string, options?: { overwrite?: boolean }): Dataset {
     if (!existsSync(path)) {
       throw new Error(`File not found: ${path}`);
     }
@@ -192,11 +218,21 @@ export class DatasetManager {
 
     this.ensureDir();
     const filePath = this.datasetPath(data.name);
+    if (existsSync(filePath) && !options?.overwrite) {
+      throw new Error(
+        `Dataset "${data.name}" already exists. Pass { overwrite: true } to replace it.`,
+      );
+    }
+
+    const version = data.version ?? "1.0.0";
+    if (!/^\d+\.\d+\.\d+$/.test(version)) {
+      throw new Error(`Invalid dataset semver version "${version}".`);
+    }
 
     const now = new Date().toISOString();
     const dataset: Dataset = {
       name: data.name,
-      version: data.version ?? "1.0.0",
+      version,
       description: data.description ?? "",
       entries: data.entries,
       created: data.created ?? now,
@@ -237,10 +273,15 @@ export class DatasetManager {
   }
 
   private bumpAndSave(dataset: Dataset): void {
-    // Bump patch version
-    const parts = dataset.version.split(".").map(Number);
-    parts[2] = (parts[2] ?? 0) + 1;
-    dataset.version = parts.join(".");
+    // Bump patch version; reject corrupted non-semver versions instead of emitting NaN
+    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(dataset.version);
+    if (!match) {
+      throw new Error(`Invalid dataset semver version "${dataset.version}".`);
+    }
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    const patch = Number(match[3]) + 1;
+    dataset.version = `${major}.${minor}.${patch}`;
     dataset.updated = new Date().toISOString();
 
     this.ensureDir();

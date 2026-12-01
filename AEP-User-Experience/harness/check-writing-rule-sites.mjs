@@ -90,6 +90,7 @@ const TEST_OPS = ['.includes(', '.contains(', '.indexOf(', '.test(', '.match(', 
  * @param {string} text
  */
 export function carriesMatcher(text) {
+  if (!MATCHER_PATTERNS.some((p) => text.includes(p))) return false;
   for (const line of text.split('\n')) {
     if (/^\s*(\*|#|\/\/)/.test(line)) continue;
     const carriesPattern = MATCHER_PATTERNS.some((p) => line.includes(p));
@@ -142,8 +143,10 @@ function stripCommentsAndStrings(line) {
 
 /** @param {string} text */
 export function readsTheSet(text) {
+  if (!READS_RE.test(text)) return false;
   for (const line of text.split('\n')) {
     if (/^\s*(\*|#|\/\/)/.test(line)) continue;
+    if (!READS_RE.test(line)) continue;
     if (READS_RE.test(stripCommentsAndStrings(line))) return true;
   }
   return false;

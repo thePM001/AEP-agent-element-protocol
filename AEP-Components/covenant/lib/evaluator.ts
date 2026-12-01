@@ -74,11 +74,11 @@ export function evaluateCovenant(covenant: CovenantSpec, ctx: CovenantContext): 
   for (const rule of covenant.rules) {
     if (rule.type !== "require") continue;
     for (const cond of rule.conditions) {
-      const ctxValue = String(ctx[cond.field] ?? ctx.input[cond.field] ?? "");
-      if (!evaluateCondition(cond, ctxValue)) {
+      const rawVal = readField(ctx, cond.field, true);
+      if (!evaluateCondition(cond, rawVal, false)) {
         return {
           allowed: false,
-          reason: `Requirement not met: ${cond.field} ${cond.operator} "${Array.isArray(cond.value) ? cond.value.join(", ") : cond.value}" (actual: "${ctxValue}")`,
+          reason: `Requirement not met: ${cond.field} ${cond.operator} "${Array.isArray(cond.value) ? cond.value.join(", ") : cond.value}" (actual: "${rawVal ?? ""}")`,
           matchedRule: rule,
         };
       }
@@ -107,8 +107,8 @@ export function evaluateCovenant(covenant: CovenantSpec, ctx: CovenantContext): 
     }
 
     const allConditionsMet = rule.conditions.every(cond => {
-      const val = String(ctx.input[cond.field] ?? ctx[cond.field] ?? "");
-      return evaluateCondition(cond, val);
+      const val = readField(ctx, cond.field, false);
+      return evaluateCondition(cond, val, true);
     });
 
     if (allConditionsMet) {
@@ -141,8 +141,8 @@ export function evaluateCovenant(covenant: CovenantSpec, ctx: CovenantContext): 
     }
 
     const allConditionsMet = rule.conditions.every(cond => {
-      const val = String(ctx.input[cond.field] ?? ctx[cond.field] ?? "");
-      return evaluateCondition(cond, val);
+      const val = readField(ctx, cond.field, false);
+      return evaluateCondition(cond, val, false);
     });
 
     if (allConditionsMet) {
@@ -170,46 +170,73 @@ function actionMatches(pattern: string, action: string): boolean {
   return false;
 }
 
-function evaluateCondition(cond: Condition, actualValue: string): boolean {
+function readField(ctx: CovenantContext, field: string, ctxFirst: boolean): string | undefined {
+  const inputObj = ctx.input && typeof ctx.input === "object" ? ctx.input : undefined;
+  const first = ctxFirst
+    ? (Object.hasOwn(ctx, field) ? ctx[field] : undefined)
+    : (inputObj && Object.hasOwn(inputObj, field) ? inputObj[field] : undefined);
+  const second = ctxFirst
+    ? (inputObj && Object.hasOwn(inputObj, field) ? inputObj[field] : undefined)
+    : (Object.hasOwn(ctx, field) ? ctx[field] : undefined);
+  const resolved = first !== undefined && first !== null ? first : second;
+  if (resolved === undefined || resolved === null) return undefined;
+  return String(resolved);
+}
+
+function parseStrictNumber(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+function evaluateCondition(
+  cond: Condition,
+  actualValue: string | undefined,
+  isForbid: boolean,
+): boolean {
   const expected = cond.value;
+  const actualStr = actualValue ?? "";
 
   switch (cond.operator) {
     case "==":
       // H-7: array expected means membership, not String(array) coercion
       if (Array.isArray(expected)) {
-        return expected.map(String).includes(actualValue);
+        return expected.map(String).includes(actualStr);
       }
-      return actualValue === String(expected);
+      return actualStr === String(expected);
     case "!=":
       if (Array.isArray(expected)) {
-        return !expected.map(String).includes(actualValue);
+        return !expected.map(String).includes(actualStr);
       }
-      return actualValue !== String(expected);
+      return actualStr !== String(expected);
     case ">": {
-      const a = Number(actualValue);
-      const b = Number(expected as string | number);
-      if (!Number.isFinite(a) || !Number.isFinite(b)) return false; // H-8
+      const a = parseStrictNumber(actualValue);
+      const b = parseStrictNumber(String(expected));
+      if (a === null || b === null) return false;
       return a > b;
     }
     case "<": {
-      const a = Number(actualValue);
-      const b = Number(expected as string | number);
-      if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+      const a = parseStrictNumber(actualValue);
+      const b = parseStrictNumber(String(expected));
+      if (a === null || b === null) return false;
       return a < b;
     }
     case ">=":
-      return compareNumber(actualValue, expected as string, ">=");
+      return compareNumber(actualValue, String(expected), ">=");
     case "<=":
-      return compareNumber(actualValue, expected as string, "<=");
+      return compareNumber(actualValue, String(expected), "<=");
     case "in":
-      return Array.isArray(expected) && expected.map(String).includes(actualValue);
+      return Array.isArray(expected) && expected.map(String).includes(actualStr);
     case "matches": {
       try {
         const re = new RegExp(String(expected));
-        return re.test(actualValue);
+        return re.test(actualStr);
       } catch {
-        // MEDIUM: invalid regex must fail closed (never substring fall-open)
-        return false;
+        // Invalid regex denies on miss: inside a forbid rule it triggers the forbid,
+        // inside a permit/require rule it refuses the match.
+        return isForbid;
       }
     }
     default:
@@ -217,10 +244,10 @@ function evaluateCondition(cond: Condition, actualValue: string): boolean {
   }
 }
 
-function compareNumber(actual: string, expected: string, op: ">=" | "<="): boolean {
-  const a = Number(actual);
-  const b = Number(expected);
-  // H-8: NaN comparisons must not pass
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+function compareNumber(actual: string | undefined, expected: string, op: ">=" | "<="): boolean {
+  const a = parseStrictNumber(actual);
+  const b = parseStrictNumber(expected);
+  // H-8: missing, blank or NaN comparisons must not pass
+  if (a === null || b === null) return false;
   return op === ">=" ? a >= b : a <= b;
 }

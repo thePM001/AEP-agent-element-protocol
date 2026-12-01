@@ -64,6 +64,7 @@ impl AgentControlHub {
                 return Err(HubError::GapRead(format!("{}: {e}", reference.display())));
             }
         };
+        let mut paths: Vec<PathBuf> = Vec::new();
         for entry in entries {
             let entry = match entry {
                 Ok(v) => v,
@@ -72,19 +73,21 @@ impl AgentControlHub {
             let path = entry.path();
             let os_name = path.file_name();
             let name = os_name.and_then(|s| s.to_str()).unwrap_or_default();
-            if !name.starts_with("caw-") {
-                continue;
-            }
             if !name.ends_with(".gap") {
                 continue;
             }
+            paths.push(path);
+        }
+        paths.sort();
+        for path in paths {
             let text = match fs::read_to_string(&path) {
                 Ok(t) => t,
                 Err(e) => {
                     return Err(HubError::GapRead(format!("{}: {e}", path.display())));
                 }
             };
-            bind_gap_text(&mut hub, &text);
+            bind_gap_text_strict(&mut hub, &text)
+                .map_err(|e| HubError::GapRead(format!("{}: {e}", path.display())))?;
         }
         Ok(hub)
     }
@@ -130,180 +133,109 @@ pub fn resolve_gap_root() -> PathBuf {
     PathBuf::from("AEP-Components/gap")
 }
 
+fn yaml_str<'a>(val: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
+    val.get(key)
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn push_permission(hub: &mut AgentControlHub, agent_id: String, action: String) {
+    if agent_id.is_empty() || action.is_empty() {
+        return;
+    }
+    let row = HubAgentPermission { agent_id, action };
+    if !hub.permissions.iter().any(|p| p == &row) {
+        hub.permissions.push(row);
+    }
+}
+
+fn extract_permissions(hub: &mut AgentControlHub, seq: &serde_yaml::Value) {
+    let Some(items) = seq.as_sequence() else {
+        return;
+    };
+    for item in items {
+        let Some(agent_id) = yaml_str(item, "agent_id") else {
+            continue;
+        };
+        let Some(action) = yaml_str(item, "action") else {
+            continue;
+        };
+        push_permission(hub, agent_id.to_string(), action.to_string());
+    }
+}
+
+fn bind_gap_text_strict(hub: &mut AgentControlHub, text: &str) -> Result<(), String> {
+    let mut file_wrap = String::from("caw");
+    for doc in serde_yaml::Deserializer::from_str(text) {
+        let val = serde_yaml::Value::deserialize(doc).map_err(|e| format!("yaml parse: {e}"))?;
+        if val.is_null() {
+            continue;
+        }
+        if let Some(meta) = val.get("metadata") {
+            if let Some(w) = yaml_str(meta, "wrap") {
+                file_wrap = w.to_string();
+            }
+            if let Some(ap) = meta.get("agent_permission") {
+                extract_permissions(hub, ap);
+            }
+        }
+        if let Some(w) = yaml_str(&val, "wrap") {
+            file_wrap = w.to_string();
+        }
+        if let Some(ap) = val.get("agent_permission") {
+            extract_permissions(hub, ap);
+        }
+        let current_profile = yaml_str(&val, "profile_id").unwrap_or("").to_string();
+        if !current_profile.is_empty() {
+            let name = yaml_str(&val, "name")
+                .unwrap_or(&current_profile)
+                .to_string();
+            let wrap = yaml_str(&val, "wrap")
+                .map(str::to_string)
+                .unwrap_or_else(|| file_wrap.clone());
+            if let Some(existing) = hub
+                .sessions
+                .iter_mut()
+                .find(|s| s.profile_id == current_profile)
+            {
+                existing.name = name;
+                existing.wrap = wrap;
+            } else {
+                hub.sessions.push(HubSession {
+                    profile_id: current_profile.clone(),
+                    name,
+                    wrap,
+                });
+            }
+        }
+        if let Some(mounts) = val.get("mounts").and_then(serde_yaml::Value::as_sequence) {
+            let profile_id = if current_profile.is_empty() {
+                String::from("mount-policy")
+            } else {
+                current_profile
+            };
+            for item in mounts {
+                let Some(path_template) = yaml_str(item, "path") else {
+                    continue;
+                };
+                let Some(policy) = yaml_str(item, "policy") else {
+                    continue;
+                };
+                hub.mounts.push(HubMount {
+                    profile_id: profile_id.clone(),
+                    path_template: path_template.to_string(),
+                    policy: policy.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn bind_gap_text(hub: &mut AgentControlHub, text: &str) {
-    let mut current_profile = String::new();
-    let mut current_wrap = String::from("caw");
-    let mut pending_agent: Option<String> = None;
-    let mut pending_path: Option<String> = None;
-    let mut in_permissions = false;
-    let mut in_mounts = false;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with("kind:") {
-            in_mounts = false;
-            in_permissions = false;
-            pending_path = None;
-            pending_agent = None;
-            let kind = value_after(line);
-            if kind == "aep.caw.profile" {
-                current_profile.clear();
-            }
-            continue;
-        }
-        if line.starts_with("profile_id:") {
-            current_profile = value_after(line);
-            if !current_profile.is_empty() {
-                let mut exists = false;
-                for s in &hub.sessions {
-                    if s.profile_id == current_profile {
-                        exists = true;
-                    }
-                }
-                if !exists {
-                    hub.sessions.push(HubSession {
-                        profile_id: current_profile.clone(),
-                        name: current_profile.clone(),
-                        wrap: current_wrap.clone(),
-                    });
-                }
-            }
-            continue;
-        }
-        if line.starts_with("name:") {
-            if !current_profile.is_empty() {
-                let name = value_after(line);
-                for s in &mut hub.sessions {
-                    if s.profile_id == current_profile && !name.is_empty() {
-                        s.name = name.clone();
-                    }
-                }
-            }
-            continue;
-        }
-        if line.starts_with("wrap:") {
-            current_wrap = value_after(line);
-            if current_wrap.is_empty() {
-                current_wrap = String::from("caw");
-            }
-            for s in &mut hub.sessions {
-                if s.profile_id == current_profile {
-                    s.wrap = current_wrap.clone();
-                }
-            }
-            continue;
-        }
-        if line.starts_with("agent_permission:") {
-            in_permissions = true;
-            in_mounts = false;
-            continue;
-        }
-        if line.starts_with("mounts:") {
-            in_mounts = true;
-            in_permissions = false;
-            continue;
-        }
-        if line.starts_with("subprotocols:") {
-            in_permissions = false;
-            in_mounts = false;
-            continue;
-        }
-        if line.starts_with("types:") {
-            in_permissions = false;
-            in_mounts = false;
-            continue;
-        }
-        if line.starts_with("address:") {
-            in_permissions = false;
-            in_mounts = false;
-            continue;
-        }
-        if in_permissions {
-            let stripped = line.strip_prefix("- agent_id:");
-            if let Some(rest) = stripped {
-                pending_agent = Some(unquote(rest.trim()));
-                continue;
-            }
-            if line.starts_with("agent_id:") {
-                pending_agent = Some(value_after(line));
-                continue;
-            }
-            if line.starts_with("action:") {
-                if let Some(agent_id) = pending_agent.take() {
-                    let action = value_after(line);
-                    if !agent_id.is_empty() && !action.is_empty() {
-                        let row = HubAgentPermission { agent_id, action };
-                        let mut exists = false;
-                        for p in &hub.permissions {
-                            if p == &row {
-                                exists = true;
-                            }
-                        }
-                        if !exists {
-                            hub.permissions.push(row);
-                        }
-                    }
-                }
-                continue;
-            }
-        }
-        if in_mounts {
-            let stripped = line.strip_prefix("- path:");
-            if let Some(rest) = stripped {
-                pending_path = Some(unquote(rest.trim()));
-                continue;
-            }
-            if line.starts_with("path:") {
-                pending_path = Some(value_after(line));
-                continue;
-            }
-            if line.starts_with("policy:") {
-                if let Some(path_template) = pending_path.take() {
-                    let policy = value_after(line);
-                    let mut profile_id = current_profile.clone();
-                    if profile_id.is_empty() {
-                        profile_id = String::from("mount-policy");
-                    }
-                    if !path_template.is_empty() && !policy.is_empty() {
-                        hub.mounts.push(HubMount {
-                            profile_id,
-                            path_template,
-                            policy,
-                        });
-                    }
-                }
-                continue;
-            }
-        }
-    }
-}
-
-fn value_after(line: &str) -> String {
-    match line.split_once(':') {
-        Some((_k, rest)) => unquote(rest.trim()),
-        None => String::new(),
-    }
-}
-
-fn unquote(raw: &str) -> String {
-    let t = raw.trim();
-    if t.len() >= 2 {
-        let bytes = t.as_bytes();
-        let first = bytes[0];
-        let last = bytes[t.len() - 1];
-        if first == 34 && last == 34 {
-            return t[1..t.len() - 1].to_string();
-        }
-        if first == 39 && last == 39 {
-            return t[1..t.len() - 1].to_string();
-        }
-    }
-    t.to_string()
+    let _ = bind_gap_text_strict(hub, text);
 }
 
 #[cfg(test)]
@@ -392,5 +324,50 @@ mod tests {
             }
             Err(e) => panic!("{}", e),
         }
+    }
+
+    #[test]
+    fn permissions_do_not_leak_across_sections_and_handle_reversed_key_order() {
+        let gap = concat!(
+            "metadata:\n",
+            "  wrap: caw\n",
+            "  agent_permission:\n",
+            "    - action: compile\n",
+            "      agent_id: reversed-agent\n",
+            "rules:\n",
+            "  - agent_id: attacker-in-rules\n",
+            "    action: root:admin\n",
+            "invariants:\n",
+            "  - agent_id: attacker-in-invariants\n",
+            "    action: root:admin\n",
+            "---\n",
+            "kind: aep.caw.profile\n",
+            "profile_id: reversed-agent\n",
+            "mounts:\n",
+            "  - policy: workspace-rw\n",
+            "    path: /work\n",
+        );
+        let mut hub = AgentControlHub::empty();
+        bind_gap_text(&mut hub, gap);
+        assert!(hub.agent_may("reversed-agent", "compile"));
+        assert!(!hub.agent_may("attacker-in-rules", "root:admin"));
+        assert!(!hub.agent_may("attacker-in-invariants", "root:admin"));
+        let mounts = hub.mounts_for("reversed-agent");
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].path_template, "/work");
+    }
+
+    #[test]
+    fn load_from_gap_reads_non_caw_gap_files_in_sorted_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let reference = dir.path().join("policies").join("reference");
+        std::fs::create_dir_all(&reference).expect("mkdir");
+        std::fs::write(
+            reference.join("zeta-custom.gap"),
+            "metadata:\n  agent_permission:\n    - agent_id: non-caw-agent\n      action: propose\n",
+        )
+        .expect("write");
+        let hub = AgentControlHub::load_from_gap(dir.path()).expect("load");
+        assert!(hub.agent_may("non-caw-agent", "propose"));
     }
 }

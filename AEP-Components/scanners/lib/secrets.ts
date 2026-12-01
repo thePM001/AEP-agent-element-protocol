@@ -18,6 +18,11 @@ const SECRET_PATTERNS: SecretPattern[] = scanRulesForClass("secrets").map((rule)
   category: rule.category,
 }));
 
+function redactSecretMatch(raw: string): string {
+  if (raw.length <= 8) return "[REDACTED_SECRET]";
+  return `${raw.slice(0, 4)}...[REDACTED]`;
+}
+
 export class SecretsScanner implements Scanner {
   name = "secrets";
   private severity: ScannerConfig["severity"];
@@ -30,13 +35,18 @@ export class SecretsScanner implements Scanner {
     const findings: Finding[] = [];
 
     for (const { pattern, category } of SECRET_PATTERNS) {
+      if (!pattern.source || pattern.source === "(?:)") continue;
       pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
+        if (match[0].length === 0) {
+          pattern.lastIndex += 1;
+          continue;
+        }
         findings.push({
           scanner: this.name,
           severity: this.severity,
-          match: match[0],
+          match: redactSecretMatch(match[0]),
           position: match.index,
           category,
         });

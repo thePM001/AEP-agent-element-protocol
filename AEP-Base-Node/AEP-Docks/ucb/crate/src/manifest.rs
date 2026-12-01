@@ -240,20 +240,17 @@ pub fn agent_id_mismatch() -> DenyReport {
     )
 }
 
-/// The task manifest of an ingest: the provided one, or else the stored one.
-///
-/// A provided manifest is digested after UCB has filled agent_id, session_id and
-/// synthesized_by, so a signer signs the complete manifest. In strict mode its
-/// signature must verify against the signer key registered for the agent. In
-/// either mode a manifest without a verified signature never replaces a stored one.
-pub fn load_or_provided(
+/// Validate and resolve the task manifest for an ingest without persisting it yet.
+/// Returns `(manifest, is_new_provided)` so callers persist only after session binding
+/// and Base Node Admit succeed.
+pub fn resolve_or_provided(
     store: &ManifestStore,
     signers: &ManifestSigners,
     strict: StrictMode,
     agent_id: &str,
     session_id: &str,
     provided: Option<serde_json::Value>,
-) -> Result<TaskManifestV1, DenyReport> {
+) -> Result<(TaskManifestV1, bool), DenyReport> {
     if let Some(raw) = provided {
         let mut m = if let Some(text) = raw.as_str() {
             crate::gap_manifest::compile_provided(text)?
@@ -281,8 +278,11 @@ pub fn load_or_provided(
         if verified.is_err() && store.load(agent_id).is_some() {
             return Err(replace_unsigned());
         }
-        store.save(&m).map_err(|_| manifest_missing())?;
-        return Ok(m);
+        if m.provisional {
+            return Err(manifest_provisional());
+        }
+        bind_session(&m, session_id)?;
+        return Ok((m, true));
     }
     match store.load(agent_id) {
         Some(m) if m.provisional => Err(manifest_provisional()),
@@ -293,10 +293,32 @@ pub fn load_or_provided(
             if matches!(strict, StrictMode::On) {
                 verify_task_signature(&m, signers).map_err(|e| signature_report(&e))?;
             }
-            Ok(m)
+            Ok((m, false))
         }
         None => Err(manifest_missing()),
     }
+}
+
+/// The task manifest of an ingest: the provided one, or else the stored one.
+///
+/// A provided manifest is digested after UCB has filled agent_id, session_id and
+/// synthesized_by, so a signer signs the complete manifest. In strict mode its
+/// signature must verify against the signer key registered for the agent. In
+/// either mode a manifest without a verified signature never replaces a stored one.
+pub fn load_or_provided(
+    store: &ManifestStore,
+    signers: &ManifestSigners,
+    strict: StrictMode,
+    agent_id: &str,
+    session_id: &str,
+    provided: Option<serde_json::Value>,
+) -> Result<TaskManifestV1, DenyReport> {
+    let (m, is_provided) =
+        resolve_or_provided(store, signers, strict, agent_id, session_id, provided)?;
+    if is_provided {
+        store.save(&m).map_err(|_| manifest_missing())?;
+    }
+    Ok(m)
 }
 
 pub fn bind_session(manifest: &TaskManifestV1, frame_session: &str) -> Result<(), DenyReport> {
@@ -597,5 +619,26 @@ mod tests {
         assert_eq!(m.synthesized_by, "provided");
         assert_eq!(m.agent_id, "agent-a");
         assert!(!m.manifest_digest.is_empty());
+    }
+
+    #[test]
+    fn provided_provisional_manifest_is_refused_and_not_saved() {
+        let dir = tempdir().unwrap();
+        let store = ManifestStore::new(dir.path().to_path_buf()).unwrap();
+        let (signers, key) = signers_for("agent-a");
+        let mut raw = sample_provided("agent-a");
+        raw["provisional"] = serde_json::Value::Bool(true);
+        sign_provided(&mut raw, &key);
+        let err = resolve_or_provided(
+            &store,
+            &signers,
+            StrictMode::On,
+            "agent-a",
+            "sess-1",
+            Some(raw),
+        )
+        .unwrap_err();
+        assert_eq!(err.error, "ManifestProvisional");
+        assert!(store.load("agent-a").is_none());
     }
 }

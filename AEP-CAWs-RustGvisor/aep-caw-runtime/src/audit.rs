@@ -117,6 +117,8 @@ impl AuditLog {
             .mode(0o600)
             .open(path)
             .map_err(io)?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+            .map_err(|e| io(std::io::Error::from(e)))?;
         let (count, last_hash) = verify(path)?;
         Ok(Self {
             path: path.to_path_buf(),

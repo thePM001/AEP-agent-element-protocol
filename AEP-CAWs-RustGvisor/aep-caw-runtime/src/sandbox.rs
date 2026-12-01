@@ -28,6 +28,9 @@ use crate::trace_listener::TraceListener;
 /// Exit code of a command that the time limit ended.
 pub const EXIT_TIME_LIMIT: i32 = 124;
 
+/// Maximum trace events buffered on the host per command so a noisy sandbox cannot OOM the supervisor.
+pub const MAX_TRACE_EVENTS: usize = 65_536;
+
 /// Trace points the CAW asks gVisor for.
 const TRACE_POINTS: [&str; 7] = [
     "syscall/open/exit",
@@ -122,6 +125,11 @@ pub enum RunError {
     },
 }
 
+/// Single host-process constructor for `runsc` (`one_gate` invariant).
+fn runsc_command(runsc: &Path) -> Command {
+    Command::new(runsc)
+}
+
 fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> RunError {
     let path = path.to_path_buf();
     move |source| RunError::Io { what, path, source }
@@ -142,31 +150,74 @@ fn is_real_dir(path: &str) -> bool {
         && fs::canonicalize(path).is_ok_and(|real| real == Path::new(path))
 }
 
-/// Checks every mount source of a plan right before a run.
+/// True when `path` is a regular file and no link stands in for it or any ancestor folder.
+fn is_real_file(path: &str) -> bool {
+    let p = Path::new(path);
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+        && p.parent()
+            .and_then(|parent| parent.to_str())
+            .is_some_and(is_real_dir)
+}
+
+/// Classified existing mask targets on the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExistingMasks {
+    /// Real directories to hide with a read-only tmpfs.
+    pub dirs: BTreeSet<String>,
+    /// Real regular files to hide with a read-only `/dev/null` bind mount.
+    pub files: BTreeSet<String>,
+}
+
+/// Checks every mount source of a plan right before a run and classifies mask targets.
 ///
-/// A plan names folders by path. Between two commands a program in the sandbox may
-/// have put a link where a folder of the plan is expected, and a bind mount follows
-/// a link to whatever host folder it names. So a read only or read write mount whose
-/// source is not a real folder at its own path refuses the run. A mask is mounted
-/// only over a real folder: over anything else it has nothing of the host to hide.
-///
-/// Returns the mask paths that get a mount.
-pub fn check_mount_sources(plan: &SandboxPlan) -> Result<BTreeSet<String>, RunError> {
-    let mut existing_masks = BTreeSet::new();
+/// Read-only and read-write mounts must be real directories at their own path.
+/// Mask mounts hide real directories (tmpfs) and real regular files (`/dev/null` bind),
+/// and refuse symlinks standing at a mask path (`O_NOFOLLOW` protection).
+pub fn check_mount_sources_classified(plan: &SandboxPlan) -> Result<ExistingMasks, RunError> {
+    let mut existing = ExistingMasks::default();
     for mount in &plan.mounts {
-        let real = is_real_dir(&mount.path);
         match mount.mode {
-            MountMode::Mask if real => {
-                existing_masks.insert(mount.path.clone());
+            MountMode::Mask => match fs::symlink_metadata(&mount.path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(RunError::MountSource(mount.path.clone()));
+                }
+                Ok(meta) if meta.is_dir() => {
+                    if is_real_dir(&mount.path) {
+                        existing.dirs.insert(mount.path.clone());
+                    } else {
+                        return Err(RunError::MountSource(mount.path.clone()));
+                    }
+                }
+                Ok(meta) if meta.is_file() => {
+                    if is_real_file(&mount.path) {
+                        existing.files.insert(mount.path.clone());
+                    } else {
+                        return Err(RunError::MountSource(mount.path.clone()));
+                    }
+                }
+                Ok(_) => {
+                    return Err(RunError::MountSource(mount.path.clone()));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(RunError::MountSource(mount.path.clone())),
+            },
+            MountMode::ReadOnly | MountMode::ReadWrite => {
+                if !is_real_dir(&mount.path) {
+                    return Err(RunError::MountSource(mount.path.clone()));
+                }
             }
-            MountMode::Mask => {}
-            MountMode::ReadOnly | MountMode::ReadWrite if !real => {
-                return Err(RunError::MountSource(mount.path.clone()));
-            }
-            MountMode::ReadOnly | MountMode::ReadWrite => {}
         }
     }
-    Ok(existing_masks)
+    Ok(existing)
+}
+
+/// Checks every mount source of a plan right before a run.
+/// Returns all existing mask paths (both directories and regular files).
+pub fn check_mount_sources(plan: &SandboxPlan) -> Result<BTreeSet<String>, RunError> {
+    let classified = check_mount_sources_classified(plan)?;
+    let mut all = classified.dirs;
+    all.extend(classified.files);
+    Ok(all)
 }
 
 /// Creates a new folder with a short path that only the CAW user can enter.
@@ -189,17 +240,53 @@ pub(crate) fn short_private_dir() -> Result<PathBuf, RunError> {
     Ok(dir)
 }
 
-/// Turns one trace point into what the classifier reads.
-pub fn observation(event: TraceEvent) -> Option<Observation> {
+fn normalize_lexical(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        String::from("/")
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+fn resolve_trace_path(pathname: &str, fd_path: &str, cwd: &str) -> String {
+    if pathname.starts_with('/') {
+        return normalize_lexical(pathname);
+    }
+    let base = if !fd_path.is_empty() && fd_path.starts_with('/') {
+        fd_path
+    } else if !cwd.is_empty() && cwd.starts_with('/') {
+        cwd
+    } else {
+        "/"
+    };
+    if pathname.is_empty() {
+        return normalize_lexical(base);
+    }
+    normalize_lexical(&format!("{}/{}", base.trim_end_matches('/'), pathname))
+}
+
+/// Turns one trace point into what the classifier reads, resolving relative paths
+/// against `fd_path` or `cwd`.
+pub fn observation_in_cwd(event: TraceEvent, cwd: &str) -> Option<Observation> {
     match event.kind {
         TraceKind::Open if event.failed() => Some(Observation::OpenFailed {
-            path: event.pathname,
+            path: resolve_trace_path(&event.pathname, &event.fd_path, cwd),
             errno: event.exit.map_or(0, |e| e.errno),
             process: event.process_name,
             thread_group: event.thread_group_id,
         }),
         TraceKind::Execve => Some(Observation::ExecAsked {
-            path: event.pathname,
+            path: resolve_trace_path(&event.pathname, &event.fd_path, cwd),
             process: event.process_name,
             thread_group: event.thread_group_id,
         }),
@@ -214,6 +301,11 @@ pub fn observation(event: TraceEvent) -> Option<Observation> {
         }),
         TraceKind::Open | TraceKind::Connect | TraceKind::Other(_) => None,
     }
+}
+
+/// Turns one trace point into what the classifier reads.
+pub fn observation(event: TraceEvent) -> Option<Observation> {
+    observation_in_cwd(event, "/")
 }
 
 /// What the trace thread hands back.
@@ -231,7 +323,7 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
     if rustix::process::geteuid().is_root() {
         return Err(RunError::Root);
     }
-    let existing_masks = check_mount_sources(plan)?;
+    let existing_masks = check_mount_sources_classified(plan)?;
 
     let bundle = input.work.join("bundle");
     let state = input.work.join("state");
@@ -255,7 +347,8 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
             args: input.args,
             cwd: input.cwd,
             root: &root,
-            existing_masks: &existing_masks,
+            existing_masks: &existing_masks.dirs,
+            existing_file_masks: &existing_masks.files,
             egress_dir: egress.as_deref(),
             extra_env: input.extra_env,
             trees: &trees,
@@ -303,8 +396,12 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
         loop {
             match connection.next_event() {
                 Ok(Some(event)) => {
-                    result.dropped = event.dropped_count;
-                    result.events.push(event);
+                    result.dropped = result.dropped.max(event.dropped_count);
+                    if result.events.len() < MAX_TRACE_EVENTS {
+                        result.events.push(event);
+                    } else {
+                        result.dropped = result.dropped.saturating_add(1);
+                    }
                 }
                 Ok(None) => {
                     result.complete = true;
@@ -316,7 +413,7 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
     });
 
     let id = format!("caw-{}", std::process::id());
-    let mut command = Command::new(input.runsc);
+    let mut command = runsc_command(input.runsc);
     command
         .arg("--rootless")
         .arg("--platform=systrap")
@@ -383,8 +480,31 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
             .is_some_and(|limit| started.elapsed() >= limit)
         {
             timed_out = true;
+            let _ = runsc_command(input.runsc)
+                .arg("--rootless")
+                .arg("--ignore-cgroups")
+                .arg(format!("--root={}", state.display()))
+                .arg("kill")
+                .arg(&id)
+                .arg("SIGKILL")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
             let _ = child.kill();
-            break child.wait().ok();
+            let waited = child.wait().ok();
+            let _ = runsc_command(input.runsc)
+                .arg("--rootless")
+                .arg("--ignore-cgroups")
+                .arg(format!("--root={}", state.display()))
+                .arg("delete")
+                .arg("--force")
+                .arg(&id)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            break waited;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
@@ -422,7 +542,7 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
     let mut classifier = Classifier::new(plan);
     let mut deny_events = Vec::new();
     for event in result.events {
-        if let Some(seen) = observation(event) {
+        if let Some(seen) = observation_in_cwd(event, input.cwd) {
             deny_events.extend(classifier.observe(seen));
         }
     }
@@ -517,10 +637,19 @@ mod tests {
         assert!(matches!(check_mount_sources(&plan), Err(RunError::MountSource(p)) if p == docs));
         fs::create_dir(&docs).expect("folder");
 
-        // A link in the place of a mask gets no mount and does not refuse the run.
+        // A link in the place of a mask refuses the run (O_NOFOLLOW protection).
         fs::remove_dir(&secrets).expect("remove");
         std::os::unix::fs::symlink(dir.join("outside"), &secrets).expect("link");
-        assert!(check_mount_sources(&plan).expect("passes").is_empty());
+        assert!(matches!(
+            check_mount_sources(&plan),
+            Err(RunError::MountSource(p)) if p == secrets
+        ));
+        // A regular file in the place of a mask is classified for /dev/null bind masking.
+        fs::remove_file(&secrets).expect("remove link");
+        fs::write(&secrets, "secret-token").expect("write file");
+        let classified = check_mount_sources_classified(&plan).expect("file mask passes");
+        assert!(classified.files.contains(&secrets));
+        assert!(!classified.dirs.contains(&secrets));
 
         // A link on the way to a source refuses the run.
         std::os::unix::fs::symlink(&project, dir.join("alias")).expect("link");
@@ -584,5 +713,33 @@ mod tests {
         );
         assert_eq!(observation(event(TraceKind::Connect, Some(0))), None);
         assert_eq!(observation(event(TraceKind::Other(9), Some(1))), None);
+    }
+
+    #[test]
+    fn relative_trace_paths_resolve_against_fd_path_or_cwd() {
+        let mut rel = event(TraceKind::Open, Some(13));
+        rel.pathname = String::from(".ssh/id_rsa");
+        rel.fd_path = String::from("/home/agent");
+        assert_eq!(
+            observation_in_cwd(rel, "/work"),
+            Some(Observation::OpenFailed {
+                path: "/home/agent/.ssh/id_rsa".to_string(),
+                errno: 13,
+                process: "sh".to_string(),
+                thread_group: 5,
+            })
+        );
+        let mut rel_cwd = event(TraceKind::Open, Some(13));
+        rel_cwd.pathname = String::from("../.secrets/key");
+        rel_cwd.fd_path = String::new();
+        assert_eq!(
+            observation_in_cwd(rel_cwd, "/home/agent/project"),
+            Some(Observation::OpenFailed {
+                path: "/home/agent/.secrets/key".to_string(),
+                errno: 13,
+                process: "sh".to_string(),
+                thread_group: 5,
+            })
+        );
     }
 }

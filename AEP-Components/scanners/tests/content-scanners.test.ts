@@ -91,9 +91,14 @@ describe("SecretsScanner", () => {
     const scanner = new SecretsScanner();
     const content = `key1=${OPENAI_STYLE_KEY} key2=${AWS_STYLE_KEY} key3=${GITHUB_STYLE_PAT}`;
     const matches = only(scanner.scan(content), "secrets:api_key").map((f) => f.match);
-    expect(matches).toContain(OPENAI_STYLE_KEY);
-    expect(matches).toContain(AWS_STYLE_KEY);
-    expect(matches).toContain(GITHUB_STYLE_PAT);
+    expect(matches).toHaveLength(3);
+    expect(matches.every((m) => m.endsWith("[REDACTED]"))).toBe(true);
+    expect(matches.some((m) => m.startsWith(OPENAI_STYLE_KEY.slice(0, 4)))).toBe(true);
+    expect(matches.some((m) => m.startsWith(AWS_STYLE_KEY.slice(0, 4)))).toBe(true);
+    expect(matches.some((m) => m.startsWith(GITHUB_STYLE_PAT.slice(0, 4)))).toBe(true);
+    expect(matches).not.toContain(OPENAI_STYLE_KEY);
+    expect(matches).not.toContain(AWS_STYLE_KEY);
+    expect(matches).not.toContain(GITHUB_STYLE_PAT);
   });
 
   it("detects a private key header", () => {

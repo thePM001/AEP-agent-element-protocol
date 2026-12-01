@@ -17,6 +17,8 @@ pub const ACTION_ROLLBACK: &str = "ucb:rollback";
 /// Lattice action path of a UCB delegate gate frame. The operator lattice grants it
 /// to each agent that may delegate.
 pub const ACTION_DELEGATE: &str = "ucb:delegate";
+/// Lattice action path of a UCB egress gate frame.
+pub const ACTION_EGRESS: &str = "ucb:egress";
 /// Lattice action path of the UCB health ping. The operator lattice grants it to
 /// the agent ucb-bridge.
 pub const ACTION_HEALTH: &str = "ucb:health";

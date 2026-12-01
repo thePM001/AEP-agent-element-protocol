@@ -58,7 +58,7 @@ describe("explainIntentRich", () => {
     appendSolidifyRecord(dataDir, { intent_id: "intent-1" });
     appendSolidifyRecord(dataDir, { intent_id: "intent-2", git_refs: { head: "zzz" } });
 
-    const out = explainIntentRich(dataDir, "intent-1");
+    const out = explainIntentRich(dataDir, "intent-1", { ledgerDir });
     expect(out.declaration).toEqual({ statement: "split module" });
     expect(out.solidify_chain).toHaveLength(2);
     expect(out.git).toEqual({ at_propose: { head: "aaa" }, at_solidify: [{ head: "bbb" }] });

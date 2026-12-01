@@ -86,7 +86,7 @@ export class RecoveryEngine {
         };
       }
 
-      // Still failing - record attempt and try again
+      // Still failing - record attempt; abort immediately on hard revalidation
       attempts.push({
         attemptNumber: i,
         violation: currentViolation,
@@ -94,6 +94,12 @@ export class RecoveryEngine {
         newOutput,
         result: "failed",
       });
+      if (revalidation.severity === "hard") {
+        return {
+          recovered: false,
+          attempts,
+        };
+      }
       currentViolation = revalidation;
     }
 

@@ -72,7 +72,8 @@ impl DiffJournal {
             fs::create_dir_all(parent)?;
         }
         self.rotate_if_at_cap()?;
-        let entries = read_entries(&self.path);
+        let entries = read_entries_checked(&self.path)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let operation = record
             .get("operation")
             .and_then(|v| v.as_str())
@@ -132,14 +133,14 @@ impl DiffJournal {
     }
 
     pub fn verify_chain(&self) -> Result<(), String> {
-        let chained: Vec<ChainedDiffRecord> =
-            read_entries(&self.path).iter().map(to_chained).collect();
+        let entries = read_entries_checked(&self.path)?;
+        let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
         verify_chained(&chained).map_err(|e| e.to_string())
     }
 
     pub fn check_rollback_named(&self, ids: &[String]) -> Result<(), String> {
-        let chained: Vec<ChainedDiffRecord> =
-            read_entries(&self.path).iter().map(to_chained).collect();
+        let entries = read_entries_checked(&self.path)?;
+        let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
         verify_chained(&chained).map_err(|e| e.to_string())?;
         rollback_named(&chained, ids)
             .map(|_| ())
@@ -156,7 +157,7 @@ impl DiffJournal {
         let Some(agent) = acting_agent else {
             return Ok(());
         };
-        let entries = read_entries(&self.path);
+        let entries = read_entries_checked(&self.path)?;
         let Some(entry) = entries.iter().find(|e| e.diff_id == diff_id) else {
             return Err("unknown diff id".into());
         };
@@ -173,7 +174,7 @@ impl DiffJournal {
     }
 
     pub fn rollback_tail(&self, diff_id: &str) -> Result<DiffRecord, String> {
-        let entries = read_entries(&self.path);
+        let entries = read_entries_checked(&self.path)?;
         let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
         verify_chained(&chained).map_err(|e| e.to_string())?;
         rollback_named(&chained, &[diff_id.to_string()]).map_err(rollback_err)?;
@@ -182,14 +183,36 @@ impl DiffJournal {
         };
         let remaining = entries[..entries.len() - 1].to_vec();
         if remaining.is_empty() {
-            let _ = fs::remove_file(&self.path);
+            if let Err(e) = fs::remove_file(&self.path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(format!("rollback remove failed: {e}"));
+                }
+            }
         } else {
-            let text = remaining
-                .iter()
-                .map(|e| serde_json::to_string(e).unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\n");
-            fs::write(&self.path, format!("{text}\n")).ok();
+            let mut lines = Vec::with_capacity(remaining.len());
+            for e in &remaining {
+                lines.push(
+                    serde_json::to_string(e)
+                        .map_err(|err| format!("rollback encode failed: {err}"))?,
+                );
+            }
+            let text = lines.join("\n");
+            let tmp = self.path.with_file_name(format!(
+                ".{}.rollback-{}-{}.tmp",
+                JOURNAL_FILE,
+                std::process::id(),
+                rand_suffix()
+            ));
+            let mut f = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)
+                .map_err(|err| format!("rollback temp open failed: {err}"))?;
+            f.write_all(format!("{text}\n").as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|err| format!("rollback temp write failed: {err}"))?;
+            drop(f);
+            fs::rename(&tmp, &self.path).map_err(|err| format!("rollback rename failed: {err}"))?;
         }
         Ok(last)
     }
@@ -285,20 +308,27 @@ fn parse_fingerprint(value: Option<Value>) -> Option<String> {
     v.as_i64().map(|n| n.to_string())
 }
 
-fn read_entries(path: &Path) -> Vec<DiffRecord> {
+fn read_entries_checked(path: &Path) -> Result<Vec<DiffRecord>, String> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
-        Err(_) => return vec![],
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("diff journal read failed: {e}")),
     };
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() {
-                return None;
-            }
-            serde_json::from_str(line).ok()
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let rec: DiffRecord = serde_json::from_str(line)
+            .map_err(|e| format!("corrupt diff journal line {}: {e}", idx.saturating_add(1)))?;
+        out.push(rec);
+    }
+    Ok(out)
+}
+
+fn read_entries(path: &Path) -> Vec<DiffRecord> {
+    read_entries_checked(path).unwrap_or_default()
 }
 
 fn now_ms() -> u64 {
@@ -409,5 +439,19 @@ mod tests {
             .any(|n| n.starts_with(JOURNAL_FILE) && n.as_str() != JOURNAL_FILE);
         assert!(rotated, "{names:?}");
         assert!(dir.path().join(JOURNAL_FILE).is_file());
+    }
+
+    #[test]
+    fn corrupt_journal_line_fails_verify_and_append_loudly() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = DiffJournal::new(dir.path());
+        let _a = j.append(sample(1)).unwrap();
+        let mut raw = std::fs::read_to_string(j.path()).unwrap();
+        raw.push_str("{not valid json\n");
+        std::fs::write(j.path(), raw).unwrap();
+        let err = j.verify_chain().unwrap_err();
+        assert!(err.contains("corrupt diff journal line"), "{err}");
+        let append_err = j.append(sample(2)).unwrap_err();
+        assert!(append_err.to_string().contains("corrupt diff journal line"));
     }
 }

@@ -181,7 +181,10 @@ pub fn presented_certificate(der: &[u8]) -> Result<PresentedCertificate, TlsIden
     })
 }
 
-fn identity_params(common_name: &str) -> Result<CertificateParams, TlsIdentityError> {
+fn identity_params_for(
+    common_name: &str,
+    is_server: bool,
+) -> Result<CertificateParams, TlsIdentityError> {
     let mut params = CertificateParams::new(vec![common_name.to_string()])?;
     params.distinguished_name = DistinguishedName::new();
     params
@@ -190,6 +193,16 @@ fn identity_params(common_name: &str) -> Result<CertificateParams, TlsIdentityEr
     params
         .distinguished_name
         .push(DnType::OrganizationName, "AEP AgentMesh");
+    if is_server {
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    } else {
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    }
     // SPIFFE URI SAN (X.509-SVID shape) plus DNS fallback for tooling.
     let spiffe_uri = format!("spiffe://aep.protocol.local/agent/{common_name}");
     let mut sans =
@@ -201,6 +214,10 @@ fn identity_params(common_name: &str) -> Result<CertificateParams, TlsIdentityEr
     }
     params.subject_alt_names = sans;
     Ok(params)
+}
+
+fn identity_params(common_name: &str) -> Result<CertificateParams, TlsIdentityError> {
+    identity_params_for(common_name, common_name == DOCK_SERVER_NAME)
 }
 
 fn identity_of(
@@ -279,6 +296,10 @@ fn mint_mesh_ca(
     let key_pair = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
     params.distinguished_name = DistinguishedName::new();
     params
         .distinguished_name
@@ -530,6 +551,34 @@ pub fn build_client_config(
         .with_root_certificates(roots)
         .with_client_auth_cert(client_certs, client_key)?;
     Ok(Arc::new(config))
+}
+
+/// Issue a client-only identity signed by the mesh CA. Refuses the reserved dock server name.
+pub fn issue_client_identity(
+    ca_cert_pem: &str,
+    ca_key_pem: &str,
+    agent_id: &str,
+    validity: Validity,
+) -> Result<MtlsIdentity, TlsIdentityError> {
+    if agent_id.trim().is_empty() || agent_id == DOCK_SERVER_NAME {
+        return Err(TlsIdentityError::Other(format!(
+            "refusing client identity for reserved or empty name '{agent_id}'"
+        )));
+    }
+    let ca_key = KeyPair::from_pem(ca_key_pem)?;
+    let ca_params = CertificateParams::from_ca_cert_pem(ca_cert_pem)?;
+    let validity = validity.capped_by(validity_of_params(&ca_params));
+    if validity.not_after_unix <= validity.not_before_unix {
+        return Err(TlsIdentityError::Other(format!(
+            "mesh CA ends before {agent_id} would start; reissue the mesh CA"
+        )));
+    }
+    let ca_cert = ca_params.self_signed(&ca_key)?;
+    let ee_key = KeyPair::generate()?;
+    let mut params = identity_params_for(agent_id, false)?;
+    apply_validity(&mut params, validity);
+    let cert = params.signed_by(&ee_key, &ca_cert, &ca_key)?;
+    identity_of(cert.pem(), ee_key.serialize_pem(), validity)
 }
 
 /// Identity signed by the mesh CA, valid for `validity` but never past the end of the CA.

@@ -85,16 +85,17 @@ export function admit(action, snap) {
   const satisfied = new Set(s.satisfied_actions || []);
   const walls = [];
 
+  const hasNode = typeof action.action_path === "string" && Object.hasOwn(nodes, action.action_path);
+  const node = hasNode ? nodes[action.action_path] : undefined;
+
   if (!Object.keys(nodes).length) {
     walls.push(W("dag.membership", "dag", false, "empty lattice closes membership"));
     walls.push(W("gap.agent_permission", "gap", false, "empty lattice closes agent_permission"));
-  } else if (nodes[action.action_path]) {
+  } else if (node) {
     walls.push(W("dag.membership", "dag", true, "node exists"));
   } else {
     walls.push(W("dag.membership", "dag", false, "unknown action_path " + action.action_path));
   }
-
-  const node = nodes[action.action_path];
   if (!node) {
     walls.push(W("dag.parents", "dag", true, "membership wall covers miss"));
   } else {
@@ -194,9 +195,9 @@ export function admit(action, snap) {
 
   if (!Object.keys(nodes).length) {
     walls.push(W("rego.restricted", "rego", true, "no lattice"));
-  } else if (!nodes[action.action_path]) {
+  } else if (!node) {
     walls.push(W("rego.restricted", "rego", false, "path not in lattice"));
-  } else if (CRITICAL.has(action.action_path) && !((nodes[action.action_path].agent_permission || []).some((item) => (item === "*" && action.agent_id) || item === action.agent_id))) {
+  } else if (CRITICAL.has(action.action_path) && !((node.agent_permission || []).some((item) => (item === "*" && action.agent_id) || item === action.agent_id))) {
     walls.push(W("rego.restricted", "rego", false, "this agent does not have permission for this action"));
   } else if ((s.event_rate || 0) >= (s.event_rate_max ?? 200)) {
     walls.push(W("rego.restricted", "rego", false, "event rate closed"));

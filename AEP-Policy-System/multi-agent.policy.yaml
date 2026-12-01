@@ -42,7 +42,7 @@ gates:
     timeout_ms: 60000
 
 forbidden:
-  - pattern: "\.env"
+  - pattern: "\\.env"
     reason: "Environment files may contain secrets"
   - pattern: "password|api_key|secret_key"
     reason: "Potential credential exposure"

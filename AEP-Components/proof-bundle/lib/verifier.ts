@@ -1,9 +1,37 @@
 import { createHash, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ProofBundle, BundleVerification } from "./types.js";
+import { DEFAULT_RELIABILITY_WEIGHTS } from "./types.js";
 import { AgentIdentityManager } from "../../identity/lib/manager.js";
 import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
 import { ProofBundleBuilder } from "./builder.js";
+import { verifyCovenantSignature } from "../../covenant/lib/evaluator.js";
+import type { LedgerEntry } from "../../evidence-ledger/lib/ledger/types.js";
+
+const LEDGER_ZERO_HASH =
+  "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+function deepCanonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(deepCanonicalize);
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const ordered: Record<string, unknown> = {};
+    for (const key of Object.keys(obj).sort()) {
+      ordered[key] = deepCanonicalize(obj[key]);
+    }
+    return ordered;
+  }
+  return value;
+}
+
+function computeLedgerEntryHash(
+  prevHash: string,
+  type: string,
+  data: Record<string, unknown>,
+): string {
+  const payload = prevHash + type + JSON.stringify(deepCanonicalize(data));
+  return `sha256:${createHash("sha256").update(payload).digest("hex")}`;
+}
 
 export class ProofBundleVerifier {
   verify(bundle: ProofBundle): BundleVerification {
@@ -21,7 +49,7 @@ export class ProofBundleVerifier {
       errors.push("Agent identity signature verification failed.");
     }
 
-    // 3. Verify covenant integrity (if present, check it has required fields)
+    // 3. Verify covenant integrity and signature (if present)
     let covenantValid = true;
     if (bundle.covenant !== null) {
       if (
@@ -30,6 +58,14 @@ export class ProofBundleVerifier {
       ) {
         covenantValid = false;
         errors.push("Covenant structure is invalid: missing name or rules.");
+      } else if (
+        bundle.covenant.requireSignature ||
+        (bundle.covenant.signature && bundle.covenant.signingPublicKey)
+      ) {
+        if (!verifyCovenantSignature(bundle.covenant)) {
+          covenantValid = false;
+          errors.push("Covenant signature verification failed.");
+        }
       }
     }
 
@@ -83,16 +119,21 @@ export class ProofBundleVerifier {
       );
     }
 
-    // 6. Compute Merkle root from ledger entries, compare to bundle.merkleRoot
+    // 6. Compute Merkle root and verify hash chain, entryCount and reliabilityIndex
+    let chainValid = true;
+    let entryCountValid = true;
+    let reliabilityValid = true;
     try {
       ledgerContent = ledgerContent.trim();
+      const parsedEntries: LedgerEntry[] = [];
       if (ledgerContent) {
         const lines = ledgerContent
           .split("\n")
           .filter((l) => l.trim());
         const entryStrings = lines.map((line) => {
           // Parse and re-stringify to normalize
-          const entry = JSON.parse(line);
+          const entry = JSON.parse(line) as LedgerEntry;
+          parsedEntries.push(entry);
           return JSON.stringify(entry);
         });
         const computedRoot = MerkleTree.computeRoot(entryStrings);
@@ -102,6 +143,31 @@ export class ProofBundleVerifier {
             `Merkle root mismatch: computed ${computedRoot}, bundle has ${bundle.merkleRoot}.`
           );
         }
+
+        // Verify internal EvidenceLedger hash chain
+        let expectedPrev = LEDGER_ZERO_HASH;
+        for (const entry of parsedEntries) {
+          if (entry.prev !== expectedPrev) {
+            chainValid = false;
+            baseResult.errors.push(
+              `Ledger hash chain broken at seq ${entry.seq}: prev mismatch.`
+            );
+            break;
+          }
+          const expectedHash = computeLedgerEntryHash(
+            entry.prev,
+            entry.type,
+            (entry.data ?? {}) as Record<string, unknown>,
+          );
+          if (entry.hash !== expectedHash) {
+            chainValid = false;
+            baseResult.errors.push(
+              `Ledger hash chain broken at seq ${entry.seq}: entry hash mismatch.`
+            );
+            break;
+          }
+          expectedPrev = entry.hash;
+        }
       } else {
         // Empty ledger
         const emptyRoot = MerkleTree.hash("");
@@ -110,7 +176,39 @@ export class ProofBundleVerifier {
           baseResult.errors.push("Merkle root mismatch for empty ledger.");
         }
       }
+
+      if (parsedEntries.length !== bundle.entryCount) {
+        entryCountValid = false;
+        baseResult.errors.push(
+          `Entry count mismatch: ledger has ${parsedEntries.length}, bundle claims ${bundle.entryCount}.`
+        );
+      }
+
+      if (bundle.reliabilityIndex) {
+        const expectedRel = ProofBundleBuilder.computeReliability(
+          parsedEntries,
+          bundle.driftScore,
+          DEFAULT_RELIABILITY_WEIGHTS,
+          bundle.reliabilityIndex.mlScore,
+        );
+        const rel = bundle.reliabilityIndex;
+        const fieldsOk =
+          Number.isFinite(rel.theta) &&
+          rel.theta >= 0 &&
+          rel.theta <= 1 &&
+          Math.abs(rel.hardComplianceRate - expectedRel.hardComplianceRate) <= 1e-3 &&
+          Math.abs(rel.softRecoveryRate - expectedRel.softRecoveryRate) <= 1e-3 &&
+          Math.abs(rel.driftScore - expectedRel.driftScore) <= 1e-3 &&
+          Math.abs(rel.scannerPassRate - expectedRel.scannerPassRate) <= 1e-3;
+        if (!fieldsOk) {
+          reliabilityValid = false;
+          baseResult.errors.push(
+            `Reliability index mismatch: ledger rates do not match bundle reliabilityIndex (theta=${rel.theta}).`
+          );
+        }
+      }
     } catch (err) {
+      chainValid = false;
       if (!baseResult.errors.some((e) => e.includes("Failed to read"))) {
         baseResult.errors.push(
           `Failed to compute Merkle root: ${err instanceof Error ? err.message : String(err)}`
@@ -124,7 +222,10 @@ export class ProofBundleVerifier {
       baseResult.covenantValid &&
       !baseResult.identityExpired &&
       ledgerHashMatch &&
-      merkleRootMatch;
+      merkleRootMatch &&
+      chainValid &&
+      entryCountValid &&
+      reliabilityValid;
 
     return {
       ...baseResult,

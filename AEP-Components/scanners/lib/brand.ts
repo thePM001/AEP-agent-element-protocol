@@ -28,6 +28,7 @@ export class BrandScanner implements Scanner {
 
     // Rule 1: Missing required phrases
     for (const phrase of this.requiredPhrases) {
+      if (!phrase) continue;
       if (!lower.includes(phrase.toLowerCase())) {
         findings.push({
           scanner: this.name,
@@ -41,6 +42,7 @@ export class BrandScanner implements Scanner {
 
     // Rule 2: Forbidden phrases (hard severity)
     for (const phrase of this.forbiddenPhrases) {
+      if (!phrase) continue;
       const phraseLower = phrase.toLowerCase();
       let idx = lower.indexOf(phraseLower);
       while (idx !== -1) {
@@ -51,14 +53,14 @@ export class BrandScanner implements Scanner {
           position: idx,
           category: "brand:forbidden_phrase",
         });
-        idx = lower.indexOf(phraseLower, idx + 1);
+        idx = lower.indexOf(phraseLower, idx + phraseLower.length);
       }
     }
 
     // Rule 3: Off-tone content
     if (this.toneKeywords.length > 0) {
       const hasAnyToneKeyword = this.toneKeywords.some(
-        (kw) => lower.includes(kw.toLowerCase())
+        (kw) => kw.length > 0 && lower.includes(kw.toLowerCase())
       );
       if (!hasAnyToneKeyword) {
         findings.push({
@@ -73,6 +75,7 @@ export class BrandScanner implements Scanner {
 
     // Rule 4: Competitor mentions
     for (const competitor of this.competitors) {
+      if (!competitor) continue;
       const competitorLower = competitor.toLowerCase();
       let idx = lower.indexOf(competitorLower);
       while (idx !== -1) {
@@ -83,12 +86,13 @@ export class BrandScanner implements Scanner {
           position: idx,
           category: "brand:competitor_mention",
         });
-        idx = lower.indexOf(competitorLower, idx + 1);
+        idx = lower.indexOf(competitorLower, idx + competitorLower.length);
       }
     }
 
     // Rule 5: Trademark enforcement
     for (const tm of this.trademarks) {
+      if (!tm.term) continue;
       const termPattern = new RegExp(
         tm.term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
         "gi"
@@ -96,6 +100,10 @@ export class BrandScanner implements Scanner {
       termPattern.lastIndex = 0;
       let tmMatch: RegExpExecArray | null;
       while ((tmMatch = termPattern.exec(content)) !== null) {
+        if (tmMatch[0].length === 0) {
+          termPattern.lastIndex += 1;
+          continue;
+        }
         // M-51: allow whitespace between term and trademark suffix
         const afterMatch = content.substring(
           tmMatch.index + tmMatch[0].length,

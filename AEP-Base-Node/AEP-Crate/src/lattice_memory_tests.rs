@@ -200,6 +200,7 @@ fn dock_record(
     crate::dock_parts::DockRecord {
         db: Arc::new(Mutex::new(Connection::open_in_memory().unwrap())),
         pulse: Arc::new(Mutex::new(crate::docking::PulseState::default())),
+        beat_lock: Arc::new(Mutex::new(())),
         sqlite_closed: AtomicBool::new(false),
         memory,
         memory_status: status,

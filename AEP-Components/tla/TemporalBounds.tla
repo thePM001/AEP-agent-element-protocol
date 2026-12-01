@@ -46,13 +46,15 @@ Refuse(w) ==
   /\ verdict' = "deny"
   /\ wall' = w
   /\ UNCHANGED <<stamp, offset, causalMissing>>
-\* Enqueue: the window around the kernel clock. Only a valid stamp is checked
-\* here, every other frame goes on to Admit.
+\* Enqueue: the window around the kernel clock. Negative stamps and out-of-window
+\* stamps are refused at enqueue; absent stamps go on to Admit.
 Enqueue ==
   /\ phase = "arrived"
   /\ IF stamp = "valid" /\ offset > MaxDrift
        THEN Refuse("temporal:future_skew")
      ELSE IF stamp = "valid" /\ -offset > MaxAge
+       THEN Refuse("temporal:stale_event")
+     ELSE IF stamp = "negative"
        THEN Refuse("temporal:stale_event")
      ELSE /\ phase' = "queued"
           /\ UNCHANGED <<stamp, offset, causalMissing, verdict, wall>>

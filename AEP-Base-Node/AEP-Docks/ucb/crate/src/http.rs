@@ -430,6 +430,76 @@ async fn egress_handler(
         )
             .into_response();
     }
+    let egress_event = crate::translator::LatticeEvent {
+        agent_id: body.agent_id.clone(),
+        channel_id: String::from("ch-ucb-egress"),
+        contract_id: String::from("lattice-channel-default"),
+        event_type: String::from("UCB_EGRESS"),
+        session_id: manifest
+            .session_id
+            .clone()
+            .unwrap_or_else(|| String::from("ucb-egress")),
+        docking_port: String::from("validation_engine"),
+        action_path: String::from(crate::lattice::ACTION_EGRESS),
+        payload: obj(vec![
+            ("route", Value::String(route.path_prefix.clone())),
+            ("method", Value::String(body.method.clone())),
+            ("path", Value::String(body.path.clone())),
+            ("host", Value::String(audit_host(&route.upstream))),
+            ("manifest_digest", Value::String(signed.digest.clone())),
+        ]),
+    };
+    let egress_socket = match state.runtime.lattice.dock_path("validation_engine") {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(obj(vec![
+                    ("ok", Value::Bool(false)),
+                    ("error", Value::String(e)),
+                ])),
+            )
+                .into_response();
+        }
+    };
+    let built = match state.runtime.lattice.build_frame(&egress_event).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(obj(vec![
+                    ("ok", Value::Bool(false)),
+                    (
+                        "error",
+                        Value::String(format!("egress admit frame build failed: {e}")),
+                    ),
+                ])),
+            )
+                .into_response();
+        }
+    };
+    if let Err(deny) = state
+        .runtime
+        .lattice
+        .send_frame(
+            &egress_socket,
+            built.frame,
+            built.signer_public_hex.as_deref(),
+        )
+        .await
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(obj(vec![
+                ("ok", Value::Bool(false)),
+                (
+                    "error",
+                    Value::String(format!("egress denied by Base Node Admit: {}", deny.error)),
+                ),
+            ])),
+        )
+            .into_response();
+    }
     let bytes = body.body.as_ref().map(|s| s.as_bytes().to_vec());
     let result = proxy_request_isolated(
         route,
