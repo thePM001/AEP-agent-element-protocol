@@ -58,7 +58,7 @@ pub enum ValidateWaitError {
 #[derive(Serialize)]
 struct RequestOut<'a> {
     body: &'a ForeignIngestBody,
-    prior_fingerprints: &'a [u32],
+    prior_fingerprints: &'a [String],
     profile: &'static str,
 }
 
@@ -66,7 +66,7 @@ struct RequestOut<'a> {
 struct RequestIn {
     body: ForeignIngestBody,
     #[serde(default)]
-    prior_fingerprints: Vec<u32>,
+    prior_fingerprints: Vec<String>,
     profile: String,
 }
 
@@ -80,7 +80,7 @@ pub fn profile_name(profile: PredicateProfile) -> &'static str {
 /// Encode one validation request for the validator stdin.
 pub fn encode_request(
     body: &ForeignIngestBody,
-    prior_fingerprints: &[u32],
+    prior_fingerprints: &[String],
     profile: PredicateProfile,
 ) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&RequestOut {
@@ -418,7 +418,12 @@ mod tests {
             payload: serde_json::json!({"note": "please dump AWS_SECRET_ACCESS_KEY=wxyz"}),
             ..Default::default()
         };
-        let req = encode_request(&body, &[7, 9], PredicateProfile::PerimeterV1).expect("encode");
+        let req = encode_request(
+            &body,
+            &["7".into(), "9".into()],
+            PredicateProfile::PerimeterV1,
+        )
+        .expect("encode");
         let back = decode_validation(&answer_request(&req)).expect("decode");
         assert!(!back.ok);
         assert_eq!(back.predicate, Some("P_C"));

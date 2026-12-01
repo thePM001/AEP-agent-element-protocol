@@ -247,7 +247,7 @@ fn doctor(layout: &Layout) -> bool {
             let command = vec![String::from("doctor")];
             let request = GateRequest {
                 session_id: "doctor",
-                plan_digest: "",
+                plan_digest: "doctor-probe",
                 args: &command,
             };
             match gate_of(&config).admit(&request) {

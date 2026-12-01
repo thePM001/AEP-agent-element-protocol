@@ -115,6 +115,9 @@ impl Operator {
     pub fn git_config_dir(&self) -> PathBuf {
         self.record_root.join("git-config")
     }
+    pub fn verify_dir(&self) -> PathBuf {
+        self.record_root.join("verify")
+    }
 }
 
 /// The operator folder.
@@ -241,10 +244,40 @@ pub fn parse(dir: &Path, body: &str) -> Result<Operator, String> {
 /// The operator of this process. A missing or broken folder comes back with `broken` set
 /// and closes every verb.
 pub fn load() -> Operator {
+    use std::os::unix::fs::PermissionsExt;
     let d = dir();
+    let conf = d.join("operator.conf");
     let body = {
         let _r = crate::privilege::raise();
-        fs::read_to_string(d.join("operator.conf"))
+        match fs::symlink_metadata(&conf) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "operator.conf must be a plain file, never a symbolic link",
+                    ))
+                } else {
+                    let mode = meta.permissions().mode() & 0o7777;
+                    let bad_bits = if cfg!(feature = "test-env") {
+                        0o002
+                    } else {
+                        0o022
+                    };
+                    if mode & bad_bits != 0 {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!(
+                                "operator.conf mode {:o} is writable outside its owner",
+                                mode
+                            ),
+                        ))
+                    } else {
+                        fs::read_to_string(&conf)
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        }
     };
     match body {
         Ok(b) => match parse(&d, &b) {

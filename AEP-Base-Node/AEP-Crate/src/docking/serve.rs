@@ -407,8 +407,11 @@ async fn serve_tls_port(
         let rt = runtime.clone();
         let handle = tokio::spawn(async move {
             let _permit = permit;
-            match acceptor.accept(tcp).await {
-                Ok(tls) => match presented_by(&tls) {
+            // AEP-SEC-010 WP2: bound TLS handshake so silent TCP peers cannot hold shared
+            // port permits indefinitely and lock out TLS or local Unix dock clients.
+            let tls_timeout = std::time::Duration::from_secs(5);
+            match tokio::time::timeout(tls_timeout, acceptor.accept(tcp)).await {
+                Ok(Ok(tls)) => match presented_by(&tls) {
                     Ok(presented) => {
                         let (reader, writer) = tokio::io::split(tls);
                         if let Err(e) =
@@ -420,7 +423,11 @@ async fn serve_tls_port(
                     }
                     Err(e) => note_tls_handshake_err(&rt, e),
                 },
-                Err(e) => note_tls_handshake_err(&rt, e),
+                Ok(Err(e)) => note_tls_handshake_err(&rt, e),
+                Err(_) => note_tls_handshake_err(
+                    &rt,
+                    std::io::Error::new(std::io::ErrorKind::TimedOut, "TLS handshake timed out"),
+                ),
             }
         });
         runtime.track_task(handle);
@@ -579,6 +586,11 @@ pub async fn drain_docking_servers(runtime: &DockingRuntime, handles: Vec<JoinHa
         "docking drain: stop accept, join tasks, remove sockets, close sqlite"
     );
     unlink_sockets(&runtime.io.socket_base);
+    // Stop and flush Lattice Memory before closing SQLite so HeadLedger anchors every
+    // pending verdict into lattice_memory_heads on clean shutdown (AEP-SEC-010 WP1).
+    if let Some(memory) = runtime.record.memory.as_deref() {
+        memory.stop();
+    }
     runtime.close_sqlite();
     dock_event!(
         info,
@@ -586,8 +598,4 @@ pub async fn drain_docking_servers(runtime: &DockingRuntime, handles: Vec<JoinHa
         closed = runtime.sqlite_is_closed(),
         "lattice sqlite closed"
     );
-    // The memory writes what its queue still holds and its snapshots.
-    if let Some(memory) = runtime.record.memory.as_deref() {
-        memory.stop();
-    }
 }

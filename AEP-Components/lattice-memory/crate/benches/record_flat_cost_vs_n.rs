@@ -399,9 +399,8 @@ fn near_newest(rng: &mut Lcg, newest: &[SimHash]) -> SimHash {
 /// The measured kinds in the order they are printed.
 const KINDS: [&str; 5] = ["deny", "form", "reinforce", "real new", "real repeat"];
 
-/// Kinds that do not meet the factor of two yet. Their factors are printed and the
-/// run does not fail on them. A kind leaves this list when it meets the demand.
-const ABOVE_THE_DEMAND: [&str; 2] = ["form", "real new"];
+/// All measured kinds are gated without silent timing exemptions (AEP-SEC-010 WP1).
+const ABOVE_THE_DEMAND: [&str; 0] = [];
 
 struct Measured {
     kinds: [Cost; 5],

@@ -6,7 +6,7 @@
 pub use crate::dock_keys_provision::{first_mint_data_dock, provision_agent_sign_key};
 pub use crate::dock_keys_store::{
     agent_sign_keys_path, dock_kem_path, load_or_create_dock_kem, try_load_or_create_dock_kem,
-    AgentSignKeyStore,
+    validate_agent_id_path_component, write_secret_file_atomic, AgentSignKeyStore,
 };
 
 /// Serializes env mutations across the key tests (cargo test runs in parallel).

@@ -211,6 +211,8 @@ fn git_forge_lands_the_scanned_tree_as_one_commit() {
     );
     let s = aep_ede::scan(&d);
     assert!(s.ok, "{}", s.render());
+    let v = aep_ede::verify(&d);
+    assert!(v.ok, "{}", v.render());
     // An edit after the scan remains in the tree and does not land.
     fs::write(tr.join("src.rs"), "pub fn f() { sneak() }\n").unwrap();
     assert_eq!(aep_ede::promote(&d, "").code, "promote_message");
@@ -257,13 +259,14 @@ fn git_forge_lands_the_scanned_tree_as_one_commit() {
     assert!(
         ledger.contains("kind: seed")
             && ledger.contains("kind: scan")
+            && ledger.contains("kind: verify")
             && ledger.contains("kind: promote"),
         "{}",
         ledger
     );
     assert_eq!(
         aep_ede::store::verify_ledger(&aep_ede::operator::load()).unwrap(),
-        3
+        4
     );
 }
 
@@ -274,6 +277,7 @@ fn a_moved_branch_means_a_new_scan_and_a_conflict_is_refused() {
     let d = seeded();
     fs::write(tree(&d).join("new.rs"), "pub fn n() {}\n").unwrap();
     assert!(aep_ede::scan(&d).ok);
+    assert!(aep_ede::verify(&d).ok);
     let first = scan_id(&d);
     land_outside(&t, "notes.txt", "alpha\nbeta\ngamma\n");
     let p = aep_ede::promote(&d, "Add new.rs");
@@ -305,6 +309,7 @@ fn a_moved_branch_means_a_new_scan_and_a_conflict_is_refused() {
     let d2 = seeded();
     fs::write(tree(&d2).join("notes.txt"), "alpha\nbeta\ngamma\nmine\n").unwrap();
     assert!(aep_ede::scan(&d2).ok);
+    assert!(aep_ede::verify(&d2).ok);
     land_outside(&t, "notes.txt", "alpha\nbeta\ntheirs\n");
     let c = aep_ede::promote(&d2, "conflict");
     assert_eq!(c.code, "tip_conflict", "{}", c.render());
@@ -429,6 +434,7 @@ fn github_forge_pushes_one_commit_and_opens_a_pull_request_in_process() {
     let d = seeded();
     fs::write(tree(&d).join("pr.rs"), "pub fn pr() {}\n").unwrap();
     assert!(aep_ede::scan(&d).ok);
+    assert!(aep_ede::verify(&d).ok);
     // A token in the environment of the agent is never read.
     std::env::set_var("GITHUB_TOKEN", "agent-token");
     let refused = aep_ede::promote(&d, "Open a pull request");
@@ -732,6 +738,8 @@ fn planted_config_blob_swaps_bad_prose_and_local_commits_change_nothing() {
     sh(&tr, &format!("{g} --work-tree={w} add -A && {g} --work-tree={w} -c user.name=a -c user.email=a@a commit -q -m local", g = git, w = tr.display()));
     let s = aep_ede::scan(&d);
     assert!(s.ok, "{}", s.render());
+    let v = aep_ede::verify(&d);
+    assert!(v.ok, "{}", v.render());
     let tip = sh(
         &t.base,
         &format!("git --git-dir={} rev-parse main", t.bare().display()),
@@ -795,6 +803,7 @@ fn age_bounds_the_wall_and_the_sweep() {
     );
     fs::write(tree(&d).join("x.rs"), "pub fn x() {}\n").unwrap();
     assert!(aep_ede::scan(&d).ok);
+    assert!(aep_ede::verify(&d).ok);
     std::env::set_var("AEP_EDE_TEST_NOW", (t0 + 101).to_string());
     let late = aep_ede::promote(&d, "m");
     assert_eq!(late.code, "lifecycle_wall", "{}", late.render());
@@ -970,6 +979,7 @@ fn the_variables_of_the_old_aep_ede_change_no_verdict() {
         out.push(s.code.clone());
         fs::write(tree(&s.draft).join("x.md"), "plain\n").unwrap();
         out.push(aep_ede::scan(&s.draft).code);
+        assert!(aep_ede::verify(&s.draft).ok);
         let p = aep_ede::promote(&s.draft, "m");
         out.push(p.code.clone());
         out.push(
@@ -1069,4 +1079,65 @@ fn identifier_vectors_hold() {
         count += 1;
     }
     assert!(count >= 60, "{}", count);
+}
+
+#[test]
+fn aep_sec_010_promote_without_verify_receipt_is_refused_and_token_never_enters_git_env() {
+    use aep_ede::forge::{Forge, GitHubForge};
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = setup("sec010");
+    let d = seeded();
+    let tr = tree(&d);
+    fs::write(tr.join("v.rs"), "pub fn v() {}\n").unwrap();
+    assert!(aep_ede::scan(&d).ok);
+    // Without a real verification receipt, promote MUST be refused by dynAEP dag.parents (ede.verify).
+    let no_verify = aep_ede::promote(&d, "Should fail without verify");
+    assert_eq!(no_verify.code, "lifecycle_wall", "{}", no_verify.render());
+    assert!(
+        no_verify.note.contains("ede.verify"),
+        "expected missing ede.verify parent, got: {}",
+        no_verify.note
+    );
+    // GitHubForge::git_env() MUST NEVER expose the GitHub token or Authorization header.
+    let secret_tok = "test-forge-token-value-123456";
+    let gh = GitHubForge::new(
+        "https://github.com",
+        "https://api.github.com",
+        secret_tok.to_string(),
+        None,
+    );
+    let env = gh.git_env();
+    for (k, v) in &env {
+        assert!(
+            !v.contains(secret_tok),
+            "token leaked in git_env {}={}",
+            k,
+            v
+        );
+        assert!(
+            !k.starts_with("GIT_CONFIG_"),
+            "GIT_CONFIG env header leaked: {}",
+            k
+        );
+    }
+    // git::restore MUST refuse a symlinked git/config file.
+    let op = aep_ede::operator::load();
+    let rec = aep_ede::store::load(&op, &d).unwrap();
+    let victim = t.base.join("victim.txt");
+    fs::write(&victim, "untouched\n").unwrap();
+    let cfg = rec.git_dir().join("config");
+    fs::remove_file(&cfg).unwrap();
+    std::os::unix::fs::symlink(&victim, &cfg).unwrap();
+    assert!(aep_ede::git::restore(&rec, b"overwritten").is_err());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched\n");
+    // operator::load MUST refuse world-writable operator.conf.
+    use std::os::unix::fs::PermissionsExt;
+    let conf_path = t.op.join("operator.conf");
+    fs::set_permissions(&conf_path, fs::Permissions::from_mode(0o666)).unwrap();
+    let broken_op = aep_ede::operator::load();
+    assert!(
+        broken_op.broken.is_some(),
+        "world-writable operator.conf must be refused"
+    );
+    fs::set_permissions(&conf_path, fs::Permissions::from_mode(0o600)).unwrap();
 }

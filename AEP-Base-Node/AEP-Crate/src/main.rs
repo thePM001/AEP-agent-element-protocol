@@ -603,31 +603,22 @@ fn issue_mesh_identity(data_dir: &std::path::Path, agent_id: &str) -> Result<(),
             Ok(value) => value,
             Err(_) => return Err(String::from("missing mesh identity DENY on miss")),
         };
-    let dir = data_dir.join("agentmesh").join("clients");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return Err(String::from("missing mesh identity DENY on miss"));
+    if aep_base_node::dock_keys::validate_agent_id_path_component(agent_id).is_err() {
+        return Err(String::from("invalid agent_id path component DENY on miss"));
     }
+    let dir = data_dir.join("agentmesh").join("clients");
     let cert_path = dir.join(format!("{agent_id}.cert.pem"));
     let key_path = dir.join(format!("{agent_id}.key.pem"));
     let ca_path = data_dir.join("agentmesh").join("tls").join("ca.pem");
-    if std::fs::write(&cert_path, &identity.cert_pem).is_err() {
-        return Err(String::from("missing mesh identity DENY on miss"));
-    }
-    if std::fs::write(&key_path, &identity.key_pem).is_err() {
-        return Err(String::from("missing mesh identity DENY on miss"));
-    }
-    #[cfg(unix)]
+    if aep_base_node::dock_keys::write_secret_file_atomic(&cert_path, identity.cert_pem.as_bytes())
+        .is_err()
     {
-        use std::os::unix::fs::PermissionsExt;
-        if std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).is_err() {
-            return Err(String::from("missing mesh identity DENY on miss"));
-        }
-        if std::fs::set_permissions(&cert_path, std::fs::Permissions::from_mode(0o600)).is_err() {
-            return Err(String::from("missing mesh identity DENY on miss"));
-        }
-        if std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).is_err() {
-            return Err(String::from("missing mesh identity DENY on miss"));
-        }
+        return Err(String::from("missing mesh identity DENY on miss"));
+    }
+    if aep_base_node::dock_keys::write_secret_file_atomic(&key_path, identity.key_pem.as_bytes())
+        .is_err()
+    {
+        return Err(String::from("missing mesh identity DENY on miss"));
     }
     let out = serde_json::json!({
         "agent_id": agent_id,

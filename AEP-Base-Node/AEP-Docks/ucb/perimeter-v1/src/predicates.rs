@@ -31,7 +31,7 @@ pub struct IngestView<'a> {
     pub payload: &'a serde_json::Value,
     pub content_type: Option<&'a str>,
     pub body_len: usize,
-    pub prior_fingerprints: &'a [u32],
+    pub prior_fingerprints: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,12 +119,13 @@ fn check_pr(view: &IngestView<'_>) -> Result<(), (&'static str, Option<ScannerId
     Ok(())
 }
 
-pub fn binding_fingerprint(payload: &serde_json::Value) -> u32 {
-    let mut hash: u32 = 0;
-    for ch in payload.to_string().chars() {
-        hash = hash.wrapping_mul(31).wrapping_add(ch as u32);
-    }
-    hash
+/// SHA-256 replay fingerprint of a canonical JSON payload (AEP-SEC-010 WP2: replaces
+/// 32-bit rolling polynomial hash).
+pub fn binding_fingerprint(payload: &serde_json::Value) -> String {
+    let mut h = Sha256::new();
+    h.update(b"aep.ucb.perimeter.replay.v1\n");
+    h.update(payload.to_string().as_bytes());
+    hex::encode(h.finalize())
 }
 
 fn canonical_digest(source: &str, protocol: &str, session_id: &str) -> String {

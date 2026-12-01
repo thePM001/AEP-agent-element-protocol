@@ -152,14 +152,16 @@ impl Ctx {
     /// Ask the EDE lifecycle wall of dynAEP about one verb.
     pub fn wall(&self, verb: &str, r: Option<&Record>) -> Result<(), String> {
         let mut satisfied = BTreeSet::new();
+        let mut sealed: u64 = 0;
         if let Some(r) = r {
             satisfied.insert("ede.seed".to_string());
             if matches!(r.state, State::Scanned | State::Promoting | State::Promoted) {
                 satisfied.insert("ede.scan".to_string());
             }
-            // aep-ede runs no CI of its own: the required checks of the forge decide the
-            // merge, so verify counts as done.
-            satisfied.insert("ede.verify".to_string());
+            if let Some(v_unix) = store::verify_receipt_unix(&self.op, r, self.now) {
+                satisfied.insert("ede.verify".to_string());
+                sealed = v_unix;
+            }
         }
         let req = aep_dynaep::ede::EdeRequest {
             verb: verb.to_string(),
@@ -170,7 +172,7 @@ impl Ctx {
             now: self.now,
             seeded: r.map(|r| r.seeded_unix).unwrap_or(0),
             scanned: r.map(|r| r.scan_unix).unwrap_or(0),
-            sealed: 0,
+            sealed,
             draft_max: self.op.draft_max_age_secs,
             scan_max: self.op.scan_max_age_secs,
             seal_max: self.op.seal_max_age_secs,
@@ -359,10 +361,22 @@ pub fn seed(repo: &str, reference: &str) -> Report {
         let _ = fs::remove_dir_all(&folder);
         Report::deny(code, "", note)
     };
-    let (base, config) = match git::clone(&r, &forge.git_env(), &forge.url(&repo), branch) {
+    let session = match forge.git_session(&repo) {
+        Ok(s) => s,
+        Err(e) => return undo("seed_clone", &e),
+    };
+    let (base, mut config) = match git::clone(&r, &session.env, &session.url, branch) {
         Ok(x) => x,
         Err(e) => return undo("seed_clone", &e),
     };
+    let canonical_url = forge.url(&repo);
+    if session.url != canonical_url {
+        let _ = git::git(&r, &["config", "remote.origin.url", &canonical_url]);
+        if let Ok(updated) = fs::read(r.git_dir().join("config")) {
+            config = updated;
+        }
+    }
+    drop(session);
     r.base = base.clone();
     if let Err(e) = store::save_git_config(&ctx.op, &draft, &config) {
         return undo("seed_record", &e);
@@ -526,6 +540,55 @@ pub fn scan(draft: &str) -> Report {
     )
 }
 
+/// Seal a verification receipt for a scanned draft, satisfying `ede.verify` in dynAEP.
+pub fn verify(draft: &str) -> Report {
+    let ctx = Ctx::load();
+    if let Err(r) = ctx.preamble() {
+        return r;
+    }
+    let (r, _lock, _) = match ctx.open(draft, "verify", "scan", true) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if !matches!(r.state, State::Scanned | State::Promoting) {
+        return Report::deny("verify_not_scanned", draft, "run aep-ede scan first");
+    }
+    if r.scan_id.is_empty() || r.scan_id != store::Statement::of_record(&r).id() {
+        return Report::deny(
+            "verify_scan_forged",
+            draft,
+            "the scan id does not match the scanned statement",
+        );
+    }
+    if let Err(e) = restore(&ctx, &r) {
+        return Report::deny("verify_tree", draft, &e);
+    }
+    match git::listing(&r, &r.scan_tree) {
+        Ok(d) if d == r.scan_list => {}
+        Ok(_) => {
+            return Report::deny(
+                "verify_scan_forged",
+                draft,
+                "the scanned tree no longer lists what the scan recorded",
+            );
+        }
+        Err(e) => return Report::deny("verify_scan_forged", draft, &e),
+    }
+    if let Err(e) = store::save_verify_receipt(&ctx.op, &r, ctx.now, "verified scanned tree") {
+        return Report::deny("verify_record", draft, &e);
+    }
+    ctx.event(
+        "verify",
+        &r,
+        &format!("scan {} tree {}", r.scan_id, r.scan_tree),
+    );
+    Report::allow(
+        "verified",
+        draft,
+        &format!("scan {} verified at {}", r.scan_id, ctx.now),
+    )
+}
+
 /// The trailers every landed commit carries.
 pub fn trailers(msg: &str, r: &Record) -> String {
     format!(
@@ -601,9 +664,11 @@ pub fn promote(draft: &str, message: &str) -> Report {
         owner: r.repo_owner.clone(),
         name: r.repo_name.clone(),
     };
-    let url = forge.url(&repo);
-    let env = forge.git_env();
-    let tip = match git::fetch_tip(&r, &env, &url) {
+    let session = match forge.git_session(&repo) {
+        Ok(s) => s,
+        Err(e) => return Report::deny("tip_fetch", draft, &e),
+    };
+    let tip = match git::fetch_tip(&r, &session.env, &session.url) {
         Ok(t) => t,
         Err(e) => return Report::deny("tip_fetch", draft, &e),
     };
@@ -667,9 +732,10 @@ pub fn promote(draft: &str, message: &str) -> Report {
     }
     let target = forge.target(&r.branch, draft);
     let own = target == format!("aep-ede/{}", draft);
-    if let Err(e) = git::push(&r, &env, &url, &commit, &target, own) {
+    if let Err(e) = git::push(&r, &session.env, &session.url, &commit, &target, own) {
         return back_to_scanned(&ctx, r, Report::deny("promote_land", draft, &e));
     }
+    drop(session);
     let landed = match forge.after_push(&repo, &r.branch, &target, &message) {
         Ok(w) => w,
         Err(e) => return back_to_scanned(&ctx, r, Report::deny("promote_land", draft, &e)),
@@ -722,10 +788,15 @@ pub fn refresh(draft: &str) -> Report {
         owner: r.repo_owner.clone(),
         name: r.repo_name.clone(),
     };
-    let tip = match git::fetch_tip(&r, &forge.git_env(), &forge.url(&repo)) {
+    let session = match forge.git_session(&repo) {
+        Ok(s) => s,
+        Err(e) => return Report::deny("tip_fetch", draft, &e),
+    };
+    let tip = match git::fetch_tip(&r, &session.env, &session.url) {
         Ok(t) => t,
         Err(e) => return Report::deny("tip_fetch", draft, &e),
     };
+    drop(session);
     if tip == r.base {
         return Report::allow("at_tip", draft, &format!("base {}", tip));
     }

@@ -14,7 +14,7 @@ use serde_json::Value;
 fn view<'a>(
     p: &'a PerimeterProvenance,
     payload: &'a serde_json::Value,
-    prior: &'a [u32],
+    prior: &'a [String],
 ) -> IngestView<'a> {
     IngestView {
         provenance: Some(p),
@@ -70,9 +70,7 @@ fn duplicate_replay_is_pr() {
     let p = PerimeterProvenance::bound("lg", "1.0", "s1");
     let payload = serde_json::json!({"subject": "a", "predicate": "b", "object": "c"});
     let fp = aep_ucb_perimeter_v1::predicates::binding_fingerprint(&payload);
-    let prior = vec![
-        fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp, fp,
-    ];
+    let prior = vec![fp; 20];
     let v = validate_ingest(
         PredicateProfile::PerimeterV1,
         &view(&p, &payload, &prior),

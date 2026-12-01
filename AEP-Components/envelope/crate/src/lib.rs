@@ -495,7 +495,13 @@ fn wall_time(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if action.agent_ts_ms == 0 || snap.bridge_ts_ms == 0 {
         return wall("time.authority", "time", false, "no timestamps");
     }
-    let drift = (action.agent_ts_ms - snap.bridge_ts_ms).abs();
+    if action.agent_ts_ms < 0 || snap.bridge_ts_ms < 0 {
+        return wall("time.authority", "time", false, "negative timestamps");
+    }
+    let drift = action
+        .agent_ts_ms
+        .saturating_sub(snap.bridge_ts_ms)
+        .saturating_abs();
     if drift > snap.max_drift_ms {
         return wall(
             "time.authority",
@@ -504,11 +510,11 @@ fn wall_time(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             &format!("drift {} exceeds {}", drift, snap.max_drift_ms),
         );
     }
-    let age = snap.bridge_ts_ms - action.agent_ts_ms;
+    let age = snap.bridge_ts_ms.saturating_sub(action.agent_ts_ms);
     if age > snap.max_age_ms {
         return wall("time.authority", "time", false, "stale event");
     }
-    if action.agent_ts_ms > snap.bridge_ts_ms + snap.max_future_ms {
+    if action.agent_ts_ms > snap.bridge_ts_ms.saturating_add(snap.max_future_ms) {
         return wall("time.authority", "time", false, "future stamp");
     }
     wall("time.authority", "time", true, "time ok")
@@ -646,15 +652,14 @@ fn wall_output_ceiling(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
 }
 
 fn wall_covenant(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
-    if action.tool.is_empty() && snap.forbid_tools.is_empty() {
+    if action.tool.is_empty() && snap.forbid_tools.is_empty() && snap.permit_tools.is_empty() {
         return wall("covenant.tools", "covenant", true, "no tool bound");
     }
     if !action.tool.is_empty() && snap.forbid_tools.contains(&action.tool) {
         return wall("covenant.tools", "covenant", false, "tool forbidden");
     }
     if !snap.permit_tools.is_empty()
-        && !action.tool.is_empty()
-        && !snap.permit_tools.contains(&action.tool)
+        && (action.tool.is_empty() || !snap.permit_tools.contains(&action.tool))
     {
         return wall("covenant.tools", "covenant", false, "tool not permitted");
     }
@@ -1173,5 +1178,30 @@ mod tests {
         let r = admit(&b, &snap);
         assert!(!r.allow);
         assert!(closed_names(&r).contains("gap.agent_permission"));
+    }
+
+    #[test]
+    fn aep_sec_010_negative_i64_min_timestamp_denies_without_panic_and_empty_tool_denies_when_permit_tools_set(
+    ) {
+        let mut snap = base_snap();
+        let mut a = act("action:write");
+        a.agent_ts_ms = i64::MIN;
+        let r = admit(&a, &snap);
+        assert!(!r.allow);
+        assert!(closed_names(&r).contains("time.authority"));
+
+        let mut a2 = act("action:write");
+        a2.agent_ts_ms = snap.bridge_ts_ms.wrapping_add(i64::MIN);
+        let r2 = admit(&a2, &snap);
+        assert!(!r2.allow);
+        assert!(closed_names(&r2).contains("time.authority"));
+
+        // Non-empty permit_tools must refuse empty action.tool.
+        snap.permit_tools.insert("read_file".into());
+        let mut a3 = act("action:write");
+        a3.tool.clear();
+        let r3 = admit(&a3, &snap);
+        assert!(!r3.allow);
+        assert!(closed_names(&r3).contains("covenant.tools"));
     }
 }

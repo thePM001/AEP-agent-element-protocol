@@ -64,15 +64,85 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(dir) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o700);
-            let _ = fs::set_permissions(dir, perms);
-        }
+        let meta = fs::metadata(dir)?;
+        let mut perms = meta.permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(dir, perms)?;
     }
     Ok(())
 }
 
+/// Validate an agent identifier before interpolating into a filesystem path (AEP-SEC-010 WP2).
+pub fn validate_agent_id_path_component(agent_id: &str) -> std::io::Result<()> {
+    let trimmed = agent_id.trim();
+    if trimmed.is_empty()
+        || trimmed != agent_id
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid agent_id path component",
+        ));
+    }
+    Ok(())
+}
+
+/// Atomically create a secret file with mode 0600 from birth (no TOCTOU window) and
+/// replace `path` via rename (AEP-SEC-010 WP2).
+pub fn write_secret_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "secret path has no parent",
+        )
+    })?;
+    ensure_private_dir(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("secret");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{name}.tmp.{}.{nonce}", std::process::id()));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn restrict_secret_file_permissions(path: &Path) {
     #[cfg(unix)]
     {
@@ -113,12 +183,8 @@ fn secret_file_permissions_ok(_path: &Path) -> bool {
 }
 
 fn write_secret_json(path: &Path, json: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        ensure_private_dir(parent)?;
-    }
-    fs::write(path, format!("{json}\n"))?;
-    restrict_secret_file_permissions(path);
-    Ok(())
+    let payload = format!("{json}\n");
+    write_secret_file_atomic(path, payload.as_bytes())
 }
 
 /// Resolve AES-256 seal key: AEP_DOCK_SEAL_KEY (64 hex chars) or local dock-seal.key.
@@ -160,8 +226,7 @@ fn resolve_seal_key(data_dir: &Path) -> Result<[u8; 32], BaseNodeError> {
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
     }
-    fs::write(&path, key)?;
-    restrict_secret_file_permissions(&path);
+    write_secret_file_atomic(&path, &key)?;
     Ok(key)
 }
 

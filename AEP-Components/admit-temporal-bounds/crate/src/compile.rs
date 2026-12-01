@@ -48,11 +48,7 @@ fn emit(id: &str, closed: bool, reason: &str) -> AdmitWall {
 }
 
 fn iabs(v: i64) -> i64 {
-    if v < 0 {
-        -v
-    } else {
-        v
-    }
+    v.saturating_abs()
 }
 
 fn effective_drift(input: &TemporalCompileInput) -> i64 {
@@ -60,7 +56,10 @@ fn effective_drift(input: &TemporalCompileInput) -> i64 {
         return iabs(input.drift_ms);
     }
     if input.has_agent_time {
-        return iabs(input.agent_time_ms - input.bridge_time_ms);
+        return input
+            .agent_time_ms
+            .saturating_sub(input.bridge_time_ms)
+            .saturating_abs();
     }
     0
 }
@@ -89,6 +88,15 @@ pub fn compile_temporal_walls(input: &TemporalCompileInput) -> Vec<AdmitWall> {
     let drift = effective_drift(input);
     if !input.has_agent_time {
         walls.push(emit(WALL_TEMPORAL_DRIFT, true, "no timestamps"));
+    } else if input.agent_time_ms < 0
+        || input.bridge_time_ms < 0
+        || (input.drift_ms == 0 && (input.agent_time_ms == 0 || input.bridge_time_ms == 0))
+    {
+        walls.push(emit(
+            WALL_TEMPORAL_DRIFT,
+            true,
+            "non-positive timestamp refused",
+        ));
     } else {
         let skew_closed = drift > max_drift;
         let mut skew_reason = String::from("Temporal drift exceeded: agent drift ");

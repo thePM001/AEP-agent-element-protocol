@@ -157,7 +157,7 @@ mod tests {
         let payload = json!({"subject": "a", "predicate": "b", "object": "c"});
         let fp = predicates::binding_fingerprint(&payload);
         let other = predicates::binding_fingerprint(&json!({"subject": "x"}));
-        let mut window = vec![other; 199];
+        let mut window = vec![other.clone(); 199];
         window.push(fp);
         let view = IngestView {
             provenance: Some(&p),
@@ -169,8 +169,9 @@ mod tests {
         let v = validate_ingest(PredicateProfile::PerimeterV1, &view, &DefaultScannerPack);
         assert!(!v.ok, "a payload seen once in the window is a replay");
         assert_eq!(v.predicate, Some("P_R"));
+        let fresh_window = [other.clone(), other];
         let fresh = IngestView {
-            prior_fingerprints: &[other, other],
+            prior_fingerprints: &fresh_window,
             ..view
         };
         assert!(validate_ingest(PredicateProfile::PerimeterV1, &fresh, &DefaultScannerPack).ok);

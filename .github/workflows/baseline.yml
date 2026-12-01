@@ -19,8 +19,27 @@ jobs:
         with:
           node-version: 22
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: install tla2tools.jar for TLC model check
+        run: |
+          sudo mkdir -p /opt/tla
+          sudo curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /opt/tla/tla2tools.jar
       - name: cargo test --workspace
         run: cargo test --workspace
+
+  tla-model-check:
+    name: TLA+ TLC model check (5 models and 8 mutants)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: install tla2tools.jar
+        run: |
+          sudo mkdir -p /opt/tla
+          sudo curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /opt/tla/tla2tools.jar
+      - name: run TLC on all shipped models and mutants
+        run: cargo test -p aep-tla-verify --test model_check
 
   live-set:
     name: aep-check and conformance

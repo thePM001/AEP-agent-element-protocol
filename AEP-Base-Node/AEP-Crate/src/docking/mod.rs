@@ -486,14 +486,13 @@ fn handle_frame(
         }
     };
 
-    // The rate slots are spent only now, after the signature of the registered key
-    // verified. A frame that names an agent and fails the signature spends neither the
-    // dock wide slot nor a slot of the agent it names.
+    // KERNEL-06 / AEP-SEC-010 WP2: check per-signer rate limit BEFORE dock-wide fleet_rate
+    // so one flooding agent cannot burn dock-wide slots and starve other agents.
     let rate_key = signer_rate_key(&signer_public);
-    if let Err(e) = dock_lock!(&runtime.defence.global_rate_limiter, "fleet_rate").check("global") {
+    if let Err(e) = dock_lock!(&runtime.defence.rate_limiter, "rate_limiter").check(&rate_key) {
         return rate_limit_response(runtime, expected_port, &frame.agent_id, e.to_string());
     }
-    if let Err(e) = dock_lock!(&runtime.defence.rate_limiter, "rate_limiter").check(&rate_key) {
+    if let Err(e) = dock_lock!(&runtime.defence.global_rate_limiter, "fleet_rate").check("global") {
         return rate_limit_response(runtime, expected_port, &frame.agent_id, e.to_string());
     }
 

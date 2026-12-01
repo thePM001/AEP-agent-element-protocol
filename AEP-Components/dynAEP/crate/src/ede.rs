@@ -227,7 +227,10 @@ fn wall_stage_age(req: &EdeRequest) -> AdmitWall {
 
 fn wall_draft_age(req: &EdeRequest) -> AdmitWall {
     let bound = matches!(req.verb.as_str(), "refresh" | "scan" | "verify" | "promote");
-    if bound && req.seeded > 0 && req.now.saturating_sub(req.seeded) > req.draft_max {
+    if bound && req.seeded == 0 {
+        return closed("ede.draft_age", "ede", "the draft has no seed time");
+    }
+    if bound && req.now.saturating_sub(req.seeded) > req.draft_max {
         return closed(
             "ede.draft_age",
             "ede",
@@ -548,5 +551,27 @@ mod tests {
             "{}",
             rendered
         );
+    }
+
+    #[test]
+    fn zero_seed_time_closes_draft_age_for_bound_verbs() {
+        let nodes = lattice();
+        let all = ["ede.seed", "ede.scan", "ede.verify"];
+        for (verb, state) in [
+            ("refresh", "seeded"),
+            ("scan", "seeded"),
+            ("verify", "scanned"),
+            ("promote", "scanned"),
+        ] {
+            let mut r = req(verb, state, &all);
+            r.seeded = 0;
+            let res = ede_wall(&nodes, &r);
+            assert!(
+                !res.allow && closed_ids(&res).contains(&"ede.draft_age".to_string()),
+                "verb {} with seeded=0 must close ede.draft_age, got {:?}",
+                verb,
+                closed_ids(&res)
+            );
+        }
     }
 }

@@ -82,7 +82,11 @@ pub fn classify(success: bool, text: &str) -> Outcome {
     if text.contains("Deadlock reached") {
         return Outcome::Fail("tlc-deadlock");
     }
-    if text.contains("Temporal properties were violated") {
+    if text.contains("Temporal properties were violated")
+        || text
+            .lines()
+            .any(|line| line.contains("Temporal propert") && line.contains("violated"))
+    {
         return Outcome::Fail("tlc-liveness");
     }
     if text.contains(" is violated") {
@@ -174,6 +178,13 @@ mod tests {
         );
         assert_eq!(
             classify(false, "Error: Temporal properties were violated."),
+            Outcome::Fail("tlc-liveness")
+        );
+        assert_eq!(
+            classify(
+                false,
+                "Error: Temporal properties PulseEnds and DockReturns were violated."
+            ),
             Outcome::Fail("tlc-liveness")
         );
         assert_eq!(classify(false, "Parse error"), Outcome::Fail("tlc-failed"));

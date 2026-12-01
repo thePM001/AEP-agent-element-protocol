@@ -41,24 +41,14 @@ pub fn run_gate(rego: &Path) -> Result<i32, String> {
     Ok(0)
 }
 
-fn empty_policy_sets() -> PolicySets {
-    PolicySets {
-        critical_actions: Vec::new(),
-        output_actions: Vec::new(),
-        forbidden_pairs: Vec::new(),
-    }
-}
-
-fn load_live_policy_sets() -> PolicySets {
+fn try_load_live_policy_sets() -> Result<PolicySets, String> {
     if let Ok(p) = std::env::var("AEP_LATTICE_REGO") {
         if !p.is_empty() {
-            if let Ok(sets) = load_policy_sets(Path::new(&p)) {
-                return sets;
-            }
+            return load_policy_sets(Path::new(&p));
         }
     }
     if let Ok(sets) = load_policy_sets(&default_rego_path()) {
-        return sets;
+        return Ok(sets);
     }
     let mut dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| String::from(".")));
@@ -67,7 +57,7 @@ fn load_live_policy_sets() -> PolicySets {
         let p = dir.join("AEP-Components/dynAEP/policies/lattice-policy.rego");
         if p.is_file() {
             if let Ok(sets) = load_policy_sets(&p) {
-                return sets;
+                return Ok(sets);
             }
         }
         match dir.parent() {
@@ -76,12 +66,16 @@ fn load_live_policy_sets() -> PolicySets {
         }
         i = i.saturating_add(1);
     }
-    empty_policy_sets()
+    Err(String::from("lattice-policy.rego missing (DENY on miss)"))
 }
 
 /// Compile lattice-policy walls for one live collect-all pass.
+/// AEP-SEC-010 WP3: missing or unreadable lattice-policy.rego returns a closed wall (DENY on miss).
 pub fn compile_live_lattice_walls(input: &LatticeCompileInput) -> Vec<AdmitWall> {
-    aep_admit::compile_lattice_walls(input, &load_live_policy_sets())
+    match try_load_live_policy_sets() {
+        Ok(sets) => aep_admit::compile_lattice_walls(input, &sets),
+        Err(reason) => vec![AdmitWall::close("lattice:policy_rego_missing", reason)],
+    }
 }
 
 #[cfg(test)]

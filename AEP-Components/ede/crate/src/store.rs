@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 pub const RECORD_SCHEMA: &str = "aep.ede.draft-record.v2";
 pub const LEDGER_SCHEMA: &str = "aep.ede.ledger.v1";
+pub const VERIFY_SCHEMA: &str = "aep.ede.verify-receipt.v1";
 pub const STATEMENT_KIND: &str = "aep-ede-scan-v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,16 +241,109 @@ fn ensure_dir(p: &Path, mode: u32) -> Result<(), String> {
 /// The folders of the record root.
 pub fn ensure_layout(op: &Operator) -> Result<(), String> {
     let _r = privilege::raise();
-    ensure_dir(&op.record_root, 0o700)?;
+    ensure_dir(&op.record_root, 0o711)?;
     for d in [
         op.drafts_dir(),
         op.ledger_dir(),
         op.locks_dir(),
         op.git_config_dir(),
+        op.verify_dir(),
     ] {
         ensure_dir(&d, 0o700)?;
     }
     Ok(())
+}
+
+fn verify_path(op: &Operator, draft_id: &str) -> PathBuf {
+    op.verify_dir().join(format!("{}.rec", draft_id))
+}
+
+/// Write an HMAC-sealed verification receipt bound to the draft's exact scanned tree and listing.
+pub fn save_verify_receipt(
+    op: &Operator,
+    r: &Record,
+    verified_unix: u64,
+    note: &str,
+) -> Result<(), String> {
+    if !ident::draft_id_ok(&r.draft_id) {
+        return Err("draft id outside its grammar".into());
+    }
+    if r.scan_id.is_empty() || r.scan_tree.is_empty() || r.scan_list.is_empty() {
+        return Err("cannot seal a verification receipt before a scan".into());
+    }
+    if verified_unix == 0 {
+        return Err("verification receipt needs a non-zero clock".into());
+    }
+    let clean_note: String = note
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let body = format!(
+        "schema_id: {}\nformat: aep-record\njson: prohibited\ndraft_id: {}\nscan_id: {}\nscan_tree: {}\nscan_list: {}\nverified_unix: {}\nnote: {}\n",
+        VERIFY_SCHEMA,
+        r.draft_id,
+        r.scan_id,
+        r.scan_tree,
+        r.scan_list,
+        verified_unix,
+        clean_note.trim()
+    );
+    let sealed = format!("{}seal: {}\n", body, seal::seal(op, body.as_bytes())?);
+    let _r = privilege::raise();
+    ensure_dir(&op.verify_dir(), 0o700)?;
+    atomic_write(&verify_path(op, &r.draft_id), sealed.as_bytes(), 0o600)
+}
+
+/// Verify and return the unix timestamp of a draft's sealed verification receipt if and only if
+/// it verifies under the EDE key and matches the draft's exact `scan_id`, `scan_tree` and `scan_list`.
+pub fn verify_receipt_unix(op: &Operator, r: &Record, now: u64) -> Option<u64> {
+    if !ident::draft_id_ok(&r.draft_id)
+        || r.scan_id.is_empty()
+        || r.scan_tree.is_empty()
+        || r.scan_list.is_empty()
+    {
+        return None;
+    }
+    let text = {
+        let _r = privilege::raise();
+        fs::read_to_string(verify_path(op, &r.draft_id)).ok()?
+    };
+    let idx = text.rfind("\nseal: ")?;
+    let body = &text[..idx + 1];
+    let sig = text[idx + 7..].trim();
+    if !seal::verify(op, body.as_bytes(), sig) {
+        return None;
+    }
+    let mut schema_ok = false;
+    let mut draft_id = "";
+    let mut scan_id = "";
+    let mut scan_tree = "";
+    let mut scan_list = "";
+    let mut verified_unix: u64 = 0;
+    for line in body.lines() {
+        let (k, v) = line.split_once(": ")?;
+        match k {
+            "schema_id" => schema_ok = v == VERIFY_SCHEMA,
+            "format" | "json" | "note" => {}
+            "draft_id" => draft_id = v,
+            "scan_id" => scan_id = v,
+            "scan_tree" => scan_tree = v,
+            "scan_list" => scan_list = v,
+            "verified_unix" => verified_unix = v.parse::<u64>().ok()?,
+            _ => return None,
+        }
+    }
+    if !schema_ok
+        || draft_id != r.draft_id
+        || scan_id != r.scan_id
+        || scan_tree != r.scan_tree
+        || scan_list != r.scan_list
+        || verified_unix == 0
+        || (now > 0 && verified_unix > now)
+    {
+        return None;
+    }
+    Some(verified_unix)
 }
 
 fn record_path(op: &Operator, draft_id: &str) -> PathBuf {

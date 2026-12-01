@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -38,6 +38,8 @@ use aep_egress_address::{check_resolved, EgressPolicy};
 
 /// Largest request head the proxy reads.
 pub const MAX_HEAD_BYTES: usize = 16 * 1024;
+/// Default cap on concurrent connection worker threads.
+pub const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 64;
 
 /// Resolves a host name to its addresses.
 pub trait Resolver: Send + Sync {
@@ -71,6 +73,8 @@ pub struct ProxyConfig {
     pub connect_timeout: Duration,
     /// Longest silence on a connection before it is closed.
     pub idle_timeout: Duration,
+    /// Maximum concurrent connection worker threads.
+    pub max_concurrent_connections: usize,
 }
 
 impl ProxyConfig {
@@ -82,6 +86,7 @@ impl ProxyConfig {
             resolver: Arc::new(SystemResolver),
             connect_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(300),
+            max_concurrent_connections: DEFAULT_MAX_CONCURRENT_CONNECTIONS,
         }
     }
 }
@@ -435,6 +440,30 @@ pub struct EgressProxy {
     events: Receiver<EgressEvent>,
 }
 
+struct ConnPermit {
+    active: Arc<AtomicUsize>,
+}
+
+impl ConnPermit {
+    fn try_acquire(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let cap = limit.max(1);
+        active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                (cur < cap).then_some(cur + 1)
+            })
+            .ok()
+            .map(|_| Self {
+                active: Arc::clone(active),
+            })
+    }
+}
+
+impl Drop for ConnPermit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl EgressProxy {
     /// Binds the socket at `path` and serves it until [`EgressProxy::finish`].
     /// The path must not exist yet.
@@ -444,6 +473,7 @@ impl EgressProxy {
             source,
         })?;
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicUsize::new(0));
         let (sender, events) = channel();
         let flag = Arc::clone(&stop);
         let accept = std::thread::spawn(move || {
@@ -451,10 +481,22 @@ impl EgressProxy {
                 if flag.load(Ordering::SeqCst) {
                     return;
                 }
-                let Ok(stream) = stream else { continue };
+                let Ok(mut stream) = stream else { continue };
+                let Some(permit) =
+                    ConnPermit::try_acquire(&active, config.max_concurrent_connections)
+                else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                };
                 let config = config.clone();
                 let sender = sender.clone();
-                std::thread::spawn(move || serve(&config, stream, &sender));
+                std::thread::spawn(move || {
+                    let _permit = permit;
+                    serve(&config, stream, &sender);
+                });
             }
         });
         Ok(Self {
@@ -925,5 +967,31 @@ mod tests {
         ] {
             assert!(split_authority(bad, None).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn aep_sec_010_egress_proxy_returns_503_when_concurrent_connection_cap_is_saturated() {
+        let dir = std::env::temp_dir().join(format!("caw-egress-{}-cap", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let socket = dir.join("egress.sock");
+        let mut config = ProxyConfig::new(Vec::new());
+        config.max_concurrent_connections = 1;
+        config.idle_timeout = Duration::from_secs(2);
+        let proxy = EgressProxy::start(&socket, config).expect("start");
+        // Hold the sole slot open with a silent connection that has not sent its head yet.
+        let holder = UnixStream::connect(&socket).expect("connect holder");
+        std::thread::sleep(Duration::from_millis(80));
+        // Second connection must be immediately rejected with 503 Service Unavailable.
+        let mut excess = UnixStream::connect(&socket).expect("connect excess");
+        let mut reply = String::new();
+        let _ = excess.read_to_string(&mut reply);
+        assert!(
+            reply.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "expected 503 when saturated, got: {reply:?}"
+        );
+        drop(holder);
+        let _ = proxy.finish();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

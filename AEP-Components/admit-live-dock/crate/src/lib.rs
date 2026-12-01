@@ -10,7 +10,7 @@ use aep_admit_channel_order_walls::{
     PartialOrderCompileInput,
 };
 use aep_admit_temporal_bounds::{compile_temporal_walls, TemporalCompileInput};
-use aep_admit_writing_walls::fold_writing_into_admit;
+use aep_admit_writing_walls::compile_writing_walls;
 use aep_envelope_walls::compile_live_lattice_walls;
 use aep_live_entry::LiveEntry;
 use aep_policy_system_admit::{compile_policy_system_walls, PolicySystemCompileInput};
@@ -116,7 +116,8 @@ impl LiveDockContext {
             contract_active: true,
             docking_wire: String::from("frame"),
             rate_limited: false,
-            hub_permission: None,
+            // AEP-SEC-010 WP2: DENY on miss for live frames until caller binds Hub check.
+            hub_permission: Some(false),
             gateway_route: None,
             gateway_slot: None,
         }
@@ -265,23 +266,11 @@ pub struct LiveWalls {
     pub pure: PureWallTrace,
 }
 
-/// The writing rows of a text: one wall per writing rule in table order, then every
-/// closed row of the writing fold that is not among them yet. Nothing but the text
-/// and the compiled writing rules is read, so equal texts give equal rows.
+/// The writing rows of a text: one wall per writing rule in table order computed in a
+/// single pass (AEP-SEC-010 WP1: removes redundant double execution).
 pub fn compile_writing_block(text: &str) -> Vec<AdmitWall> {
-    let writing_walls = aep_admit::compile_writing_walls(text);
-    let folded = fold_writing_into_admit(text, &[]);
     let _ = aep_admit_writing_walls::writing_wall_id(aep_admit::RULE_NO_EM_DASHES);
-
-    let mut walls: Vec<AdmitWall> = writing_walls;
-    if !folded.allow {
-        for w in folded.closed {
-            if !walls.iter().any(|x| x.id == w.id && x.reason == w.reason) {
-                walls.push(w);
-            }
-        }
-    }
-    walls
+    compile_writing_walls(text)
 }
 
 /// True when rows have the form of a writing block: one row per writing rule in table
@@ -363,6 +352,8 @@ pub fn compile_live_walls_in_view(
     temporal.max_drift_ms = live.snapshot.max_drift_ms;
     temporal.max_future_ms = live.snapshot.max_future_ms;
     temporal.max_staleness_ms = live.snapshot.max_age_ms;
+    temporal.causal_parents = parents.clone();
+    temporal.causal_satisfied = satisfied.clone();
     temporal.agent_id = agent_id.clone();
     walls.extend(compile_temporal_walls(&temporal));
 

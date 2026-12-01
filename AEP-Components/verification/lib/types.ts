@@ -7,10 +7,12 @@ export interface ProofBundle {
   merkleRoot: string;
   actionCount: number;
   timestamp: string;
-  /** Leaf hashed into the merkle tree (required when actionCount > 0). */
+  /** Leaf hashed into the merkle tree (required for all bundles). */
   merkleLeaf?: string;
-  /** Inclusion proof steps "L:<hash>" / "R:<hash>" (required when actionCount > 0). */
+  /** Inclusion proof steps "L:<hash>" / "R:<hash>" (required for all bundles). */
   merkleProof?: string[];
+  /** Cryptographic signature over all bundle fields under identity.publicKey. */
+  bundleSignature?: string;
 }
 
 export interface HandshakeResult {

@@ -172,6 +172,7 @@ dependencies = [
  "aep-lattice-channel",
  "hex",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -486,6 +487,8 @@ dependencies = [
 name = "aep-potomitan"
 version = "2.9.0"
 dependencies = [
+ "aep-lattice-crypto",
+ "hex",
  "serde",
  "serde_json",
  "tempfile",

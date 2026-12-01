@@ -431,35 +431,35 @@ fn admit_and_apply(
         live.clear_temporal_freeze();
         r
     };
-    // The record step refused: nothing was applied and the ledger cannot take a row.
+    // The record step refused: nothing was applied and the ledger took no row, so memory
+    // must not increment ahead of the ledger (AEP-SEC-010 WP1).
     if let Some(resp) = record_deny {
-        if let Some(note) = note {
-            note.verdict(false, &[String::from("ledger.unavailable")], trace);
-        }
         return Err(resp);
     }
     if let Err(report) = admit_res {
         let detail = report.error.clone();
-        if let Ok(db) = lock_or_deny(&runtime.record.db, "db") {
-            let _ = record_side_channel_anomaly(
+        let ledger_recorded = if let Ok(db) = lock_or_deny(&runtime.record.db, "db") {
+            record_side_channel_anomaly(
                 &db,
                 SideChannelAnomalyKind::EnvelopeAdmitRejected,
                 &held.frame.agent_id,
                 &held.expected_port,
                 detail.clone(),
-            );
-        }
-        // The deny is written. The memory hears of it now.
-        if let Some(note) = note {
-            let closed: Vec<String> = report.closed.iter().map(|w| w.id.clone()).collect();
-            note.verdict(false, &closed, trace);
+            )
+            .is_ok()
+        } else {
+            false
+        };
+        // Only note the deny in memory when the ledger row actually succeeded.
+        if ledger_recorded {
+            if let Some(note) = note {
+                let closed: Vec<String> = report.closed.iter().map(|w| w.id.clone()).collect();
+                note.verdict(false, &closed, trace);
+            }
         }
         return Err(deny_resp_report(Some(cap.digest.clone()), detail, report));
     }
     let Some(event_id) = recorded else {
-        if let Some(note) = note {
-            note.verdict(false, &[String::from("ledger.unavailable")], trace);
-        }
         return Err(deny_closed(
             Some(cap.digest.clone()),
             String::from("apply ended without a ledger row"),

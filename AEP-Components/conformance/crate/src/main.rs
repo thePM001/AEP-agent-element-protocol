@@ -346,10 +346,12 @@ fn cc_base_node_health_failover() -> Result<(), String> {
             before.mesh_mode, before.mesh_reachable
         ));
     }
+    let peer_kp = generate_sign_keypair();
+    let peer_pub_hex: String = peer_kp.public.iter().map(|b| format!("{b:02x}")).collect();
     sup.upsert_peer(MeshPeer {
         node_id: "node-b".into(),
         endpoint: "mem://node-b".into(),
-        public_key_hex: None,
+        public_key_hex: Some(peer_pub_hex),
         active: true,
     })
     .map_err(|e| e.to_string())?;
@@ -387,6 +389,7 @@ fn cc_base_node_health_failover() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     restarted.open_memory_plane("node-a".into(), fabric.clone());
     peer.open_memory_plane("node-b".into(), fabric.clone());
+    peer.set_plane_signer(peer_kp);
 
     // A stranger is dropped and proves nothing.
     let mut stranger =

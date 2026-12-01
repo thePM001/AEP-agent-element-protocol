@@ -92,10 +92,15 @@ pub fn same(a: &[u8], b: &[u8]) -> bool {
 
 /// The EDE key of the operator folder, made on first use with 32 bytes of the kernel.
 pub fn key(op: &Operator) -> Result<Vec<u8>, String> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::time::{SystemTime, UNIX_EPOCH};
     let _r = crate::privilege::raise();
     let p = op.key_path();
-    if let Ok(k) = fs::read(&p) {
+    if let Ok(meta) = fs::symlink_metadata(&p) {
+        if !meta.file_type().is_file() {
+            return Err(format!("{} is not a plain file", p.display()));
+        }
+        let k = fs::read(&p).map_err(|e| format!("EDE key: {}", e))?;
         if k.len() >= 32 {
             return Ok(k);
         }
@@ -105,19 +110,43 @@ pub fn key(op: &Operator) -> Result<Vec<u8>, String> {
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut k))
         .map_err(|e| format!("EDE key: {}", e))?;
-    match fs::OpenOptions::new()
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp = p.with_file_name(format!(".ede.key.{}-{}.tmp", std::process::id(), nanos));
+    let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&p)
+        .open(&tmp)
+        .map_err(|e| format!("EDE key: {}", e))?;
+    if let Err(e) = f
+        .write_all(&k)
+        .and_then(|_| f.sync_all())
+        .and_then(|_| fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)))
     {
-        Ok(mut f) => {
-            f.write_all(&k)
-                .and_then(|_| f.sync_all())
-                .map_err(|e| format!("EDE key: {}", e))?;
-            Ok(k)
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("EDE key: {}", e));
+    }
+    drop(f);
+    let linked = fs::hard_link(&tmp, &p);
+    let _ = fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(k),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = fs::symlink_metadata(&p).map_err(|err| format!("EDE key: {}", err))?;
+            if !meta.file_type().is_file() {
+                return Err(format!("{} is not a plain file", p.display()));
+            }
+            let existing = fs::read(&p).map_err(|err| format!("EDE key: {}", err))?;
+            if existing.len() >= 32 {
+                Ok(existing)
+            } else {
+                Err(format!("{} is shorter than 32 bytes", p.display()))
+            }
         }
-        Err(_) => fs::read(&p).map_err(|e| format!("EDE key: {}", e)),
+        Err(e) => Err(format!("EDE key: {}", e)),
     }
 }
 

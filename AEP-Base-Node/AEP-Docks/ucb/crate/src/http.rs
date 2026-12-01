@@ -475,7 +475,7 @@ async fn egress_handler(
                         "content_type",
                         resp.content_type.map(Value::String).unwrap_or(Value::Null),
                     ),
-                    ("body_b64", Value::String(hex::encode(&resp.body))),
+                    ("body_b64", Value::String(encode_base64(&resp.body))),
                 ])),
             )
                 .into_response()
@@ -657,6 +657,31 @@ fn require_auth(
                 .into_response(),
         )
     })
+}
+
+/// Standard RFC 4648 Base64 encoder for `body_b64` responses (AEP-SEC-010 WP2: replaces hex).
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 #[cfg(test)]

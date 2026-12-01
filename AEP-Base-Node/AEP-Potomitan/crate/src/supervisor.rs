@@ -76,11 +76,9 @@ impl MeshSupervisor {
 
     pub fn open_memory_plane(&mut self, local_node_id: String, fabric: MemoryFabric) {
         let transport = MemoryTransport::bind(fabric, &local_node_id);
-        self.plane = Some(BoundPacketPlane::Memory(MeshPacketPlane::new(
-            local_node_id,
-            transport,
-            self.routing.clone(),
-        )));
+        let mut plane = MeshPacketPlane::new(local_node_id, transport, self.routing.clone());
+        plane.register_peers(&self.registry.list());
+        self.plane = Some(BoundPacketPlane::Memory(plane));
     }
 
     pub fn open_udp_plane(
@@ -90,12 +88,19 @@ impl MeshSupervisor {
     ) -> Result<String, PlaneError> {
         let transport = UdpTransport::bind(bind)?;
         let endpoint = transport.local_udp_endpoint().to_string();
-        self.plane = Some(BoundPacketPlane::Udp(MeshPacketPlane::new(
-            local_node_id,
-            transport,
-            self.routing.clone(),
-        )));
+        let mut plane = MeshPacketPlane::new(local_node_id, transport, self.routing.clone());
+        plane.register_peers(&self.registry.list());
+        self.plane = Some(BoundPacketPlane::Udp(plane));
         Ok(endpoint)
+    }
+
+    /// Attach a local ML-DSA-65 signing keypair to the bound packet plane.
+    pub fn set_plane_signer(&mut self, signer: aep_lattice_crypto::SignKeypair) {
+        match self.plane.as_mut() {
+            Some(BoundPacketPlane::Memory(p)) => p.set_signer(signer),
+            Some(BoundPacketPlane::Udp(p)) => p.set_signer(signer),
+            None => {}
+        }
     }
 
     /// Send over the bound plane. The plane sends whatever the mode: the mode is a
@@ -215,6 +220,7 @@ mod tests {
         let fabric = MemoryFabric::new();
         let mut a = MeshSupervisor::load(&dir.path().join("a"), false);
         let mut b = MeshSupervisor::load(&dir.path().join("b"), false);
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
         a.upsert_peer(MeshPeer {
             node_id: "b".into(),
             endpoint: "mem://b".into(),
@@ -225,11 +231,12 @@ mod tests {
         b.upsert_peer(MeshPeer {
             node_id: "a".into(),
             endpoint: "mem://a".into(),
-            public_key_hex: None,
+            public_key_hex: Some(hex::encode(&kp_a.public)),
             active: true,
         })
         .expect("upsert b");
         a.open_memory_plane("a".into(), fabric.clone());
+        a.set_plane_signer(kp_a);
         b.open_memory_plane("b".into(), fabric);
         assert!(!b.mesh_status().reachable, "bound but nothing proved yet");
         assert!(b.mesh_status().packet_plane);

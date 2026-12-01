@@ -22,15 +22,17 @@
 pub mod core;
 
 use self::core::{
-    all_records, apply, clear_copies, holds, host_lock, id_in, judge, parse_manifest, plain,
-    read_record, rel_ok, revert, run_timed, write_record, Limits, Manifest, StageRecord, UserTools,
+    all_records, apply_with_persist, clear_copies, holds, host_lock, id_in, judge, parse_manifest,
+    plain, read_record, rel_ok, revert, run_timed, write_record, Limits, Manifest, StageRecord,
+    UserTools,
 };
 use crate::operator::Operator;
 use crate::store::{self, Record, State};
-use crate::{git, identity, privilege, profile, seal, Ctx, Report};
+use crate::{git, ident, identity, privilege, profile, seal, Ctx, Report};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const MANIFEST_SCHEMA: &str = "aep.ede.deploy-manifest.v1";
@@ -73,14 +75,35 @@ enum Who {
     Operator,
 }
 
+const AGENT_ENV_VARS: &[&str] = &[
+    "AEP_AGENT_KEY",
+    "AEP_AGENT_SESSION",
+    "AEP_AGENT_ROLE",
+    "AEP_CELL",
+    "AEP_SANDBOX",
+];
+
+fn has_agent_env() -> bool {
+    AGENT_ENV_VARS
+        .iter()
+        .any(|k| std::env::var(k).map(|v| !v.is_empty()).unwrap_or(false))
+}
+
 /// An agent proves itself with its signed frame, owns the draft and holds the grant
-/// ede.stage. A caller without an agent identity is the operator when its user id is
-/// listed in stage_confirm_uids.
+/// ede.stage. A caller without any agent identity or agent environment is the operator
+/// when its user id is listed in stage_confirm_uids.
 fn who(ctx: &Ctx, r: &Record, verb: &str) -> Result<Who, Report> {
     let named = std::env::var("AEP_AGENT_ID")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
     if !named {
+        if has_agent_env() {
+            return Err(Report::deny(
+                "identity",
+                &r.draft_id,
+                "agent environment variables are set without AEP_AGENT_ID: refusing operator elevation",
+            ));
+        }
         if ctx.op.stage_confirm_uids.contains(&privilege::caller_uid()) {
             return Ok(Who::Operator);
         }
@@ -171,7 +194,53 @@ fn open(ctx: &Ctx, draft: &str, verb: &str) -> Result<(Record, store::DraftLock,
     Ok((r, lock, w))
 }
 
-fn shell(command: &str, dir: &Path) -> Result<Command, String> {
+/// Unprivileged (uid, gid) to run manifest build/check commands under when euid == 0.
+/// Manifest build and check commands never execute as root (uid 0).
+fn unprivileged_stage_ids(ctx: &Ctx) -> Result<Option<(u32, u32)>, String> {
+    if privilege::effective_uid() != 0 {
+        return Ok(None);
+    }
+    if let Some(u) = privilege::uid_of(&ctx.op.ede_user) {
+        if u != 0 {
+            return Ok(Some((u, u)));
+        }
+    }
+    // Fall back to nobody (65534:65534) so untrusted manifest commands never execute as uid 0.
+    Ok(Some((65534, 65534)))
+}
+
+fn chown_tree(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symbolic link in export {}",
+            path.display()
+        ));
+    }
+    std::os::unix::fs::chown(path, Some(uid), Some(gid))
+        .map_err(|e| format!("chown {}: {}", path.display(), e))?;
+    if meta.file_type().is_dir() {
+        for entry in fs::read_dir(path).map_err(|e| format!("{}: {}", path.display(), e))? {
+            let entry = entry.map_err(|e| format!("{}: {}", path.display(), e))?;
+            chown_tree(&entry.path(), uid, gid)?;
+        }
+    }
+    Ok(())
+}
+
+struct WorkGuard {
+    path: PathBuf,
+}
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        let _r = privilege::raise();
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn shell(ctx: &Ctx, command: &str, dir: &Path) -> Result<Command, String> {
+    use std::os::unix::process::CommandExt;
     privilege::assert_lowered("a stage command")?;
     let mut c = Command::new("/bin/sh");
     c.arg("-c")
@@ -179,13 +248,25 @@ fn shell(command: &str, dir: &Path) -> Result<Command, String> {
         .current_dir(dir)
         .env_clear()
         .env("PATH", crate::child_path());
+    if let Some((uid, gid)) = unprivileged_stage_ids(ctx)? {
+        if uid == 0 {
+            return Err("refusing to execute manifest build/check as root (uid 0)".into());
+        }
+        c.uid(uid).gid(gid);
+    }
     Ok(c)
 }
 
-/// The scanned tree of a draft written into a new folder through an index of its own.
+/// The scanned tree of a draft written into a new private folder through an index of its own.
 fn export(r: &Record, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o711));
+    }
     let _ = fs::remove_dir_all(dest);
-    fs::create_dir_all(dest).map_err(|e| format!("{}: {}", dest.display(), e))?;
+    fs::create_dir(dest).map_err(|e| format!("{}: {}", dest.display(), e))?;
+    fs::set_permissions(dest, fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("{}: {}", dest.display(), e))?;
     let index = r.git_dir().join("aep-ede-stage.index");
     let _ = fs::remove_file(&index);
     let env = vec![("GIT_INDEX_FILE".to_string(), index.display().to_string())];
@@ -272,7 +353,7 @@ fn fail(ctx: &Ctx, r: &Record, rec: StageRecord, code: &str, why: &str) -> Repor
 }
 
 fn check(ctx: &Ctx, r: &Record, mut rec: StageRecord, m: &Manifest) -> Report {
-    let c = match shell(&m.check, Path::new("/")) {
+    let c = match shell(ctx, &m.check, Path::new("/")) {
         Ok(c) => c,
         Err(e) => return fail(ctx, r, rec, "stage_check", &e),
     };
@@ -314,14 +395,15 @@ pub fn stage(draft: &str, manifest_rel: &str) -> Report {
     if let Err(r) = ctx.preamble() {
         return r;
     }
-    let (r, _lock, _who) = match open(&ctx, draft, "stage") {
-        Ok(x) => x,
-        Err(rep) => return rep,
-    };
     let rr = ctx.op.record_root.clone();
+    // Lock order matches sweep_deadlines: host_lock BEFORE per-draft store::lock.
     let _host = match host_lock(&rr) {
         Ok(h) => h,
         Err(e) => return Report::deny("stage_lock", draft, &e),
+    };
+    let (r, _lock, _who) = match open(&ctx, draft, "stage") {
+        Ok(x) => x,
+        Err(rep) => return rep,
     };
     let prior = match read_record(&ctx.op, &rr, draft, RECORD_SCHEMA) {
         Ok(p) => p,
@@ -375,12 +457,35 @@ pub fn stage(draft: &str, manifest_rel: &str) -> Report {
             }
         }
     }
-    let work = r.folder.join("stage-work");
+    // Re-verify scan_list before exporting so a mutated draft git object store cannot slip through.
+    match git::listing(&r, &r.scan_tree) {
+        Ok(d) if d == r.scan_list => {}
+        Ok(_) => {
+            return Report::deny(
+                "stage_tree_forged",
+                draft,
+                "the scanned tree no longer lists what the scan recorded",
+            );
+        }
+        Err(e) => return Report::deny("stage_tree_forged", draft, &e),
+    }
+    let rand_tag = ident::random_bytes::<6>()
+        .map(hex::encode)
+        .unwrap_or_else(|_| std::process::id().to_string());
+    let work = rr
+        .join("stage-work")
+        .join(format!("{}-{}", draft, rand_tag));
     if let Err(e) = export(&r, &work) {
         return Report::deny("stage_export", draft, &e);
     }
+    let _work_guard = WorkGuard { path: work.clone() };
+    if let Ok(Some((uid, gid))) = unprivileged_stage_ids(&ctx) {
+        if let Err(e) = chown_tree(&work, uid, gid) {
+            return Report::deny("stage_export", draft, &e);
+        }
+    }
     if !m.build.is_empty() {
-        let c = match shell(&m.build, &work) {
+        let c = match shell(&ctx, &m.build, &work) {
             Ok(c) => c,
             Err(e) => return Report::deny("stage_build", draft, &e),
         };
@@ -470,7 +575,10 @@ pub fn stage(draft: &str, manifest_rel: &str) -> Report {
         ));
     }
     let mut targets = Vec::new();
-    let put = apply(&rr, draft, &plan, &mut targets);
+    let put = apply_with_persist(&rr, draft, &plan, &mut targets, |cur| {
+        rec.targets = cur.to_vec();
+        write_record(&ctx.op, &rr, &rec, RECORD_SCHEMA)
+    });
     rec.targets = targets;
     if let Err(e) = put {
         return fail(&ctx, &r, rec, "stage_apply", &e);
@@ -479,7 +587,7 @@ pub fn stage(draft: &str, manifest_rel: &str) -> Report {
         return fail(&ctx, &r, rec, "stage_record", &e);
     }
     ctx.event("stage", &r, &detail(&rec));
-    let _ = fs::remove_dir_all(&work);
+    drop(_work_guard);
     check(&ctx, &r, rec, &m)
 }
 
@@ -497,13 +605,13 @@ pub fn stage_check(draft: &str) -> Report {
     if let Err(r) = ctx.preamble() {
         return r;
     }
-    let (r, _lock, _who) = match open(&ctx, draft, "stage-check") {
-        Ok(x) => x,
-        Err(rep) => return rep,
-    };
     let _host = match host_lock(&ctx.op.record_root) {
         Ok(h) => h,
         Err(e) => return Report::deny("stage_lock", draft, &e),
+    };
+    let (r, _lock, _who) = match open(&ctx, draft, "stage-check") {
+        Ok(x) => x,
+        Err(rep) => return rep,
     };
     let rec = match open_stage(&ctx, draft) {
         Ok(x) => x,
@@ -542,13 +650,13 @@ pub fn stage_revert(draft: &str) -> Report {
     if let Err(r) = ctx.preamble() {
         return r;
     }
-    let (r, _lock, who) = match open(&ctx, draft, "stage-revert") {
-        Ok(x) => x,
-        Err(rep) => return rep,
-    };
     let _host = match host_lock(&ctx.op.record_root) {
         Ok(h) => h,
         Err(e) => return Report::deny("stage_lock", draft, &e),
+    };
+    let (r, _lock, who) = match open(&ctx, draft, "stage-revert") {
+        Ok(x) => x,
+        Err(rep) => return rep,
     };
     let rec = match open_stage(&ctx, draft) {
         Ok(x) => x,
@@ -583,6 +691,10 @@ pub fn stage_confirm(draft: &str) -> Report {
     if let Err(r) = ctx.preamble() {
         return r;
     }
+    let _host = match host_lock(&ctx.op.record_root) {
+        Ok(h) => h,
+        Err(e) => return Report::deny("stage_lock", draft, &e),
+    };
     let (r, _lock, who) = match open(&ctx, draft, "stage-confirm") {
         Ok(x) => x,
         Err(rep) => return rep,
@@ -594,10 +706,6 @@ pub fn stage_confirm(draft: &str) -> Report {
             "only the operator confirms a stage",
         );
     }
-    let _host = match host_lock(&ctx.op.record_root) {
-        Ok(h) => h,
-        Err(e) => return Report::deny("stage_lock", draft, &e),
-    };
     let mut rec = match open_stage(&ctx, draft) {
         Ok(x) => x,
         Err(rep) => return rep,
@@ -642,6 +750,16 @@ pub fn stage_status(draft: &str) -> Report {
     let ctx = Ctx::load();
     if let Err(r) = ctx.preamble() {
         return r;
+    }
+    if !ident::draft_id_ok(draft) {
+        return Report::deny("draft_id_grammar", draft, "draft id is outside its grammar");
+    }
+    let r = match store::load(&ctx.op, draft) {
+        Ok(r) => r,
+        Err(e) => return Report::deny(e.code(), draft, ""),
+    };
+    if let Err(rep) = who(&ctx, &r, "stage-status") {
+        return rep;
     }
     match read_record(&ctx.op, &ctx.op.record_root, draft, RECORD_SCHEMA) {
         Ok(Some(rec)) => Report::allow(

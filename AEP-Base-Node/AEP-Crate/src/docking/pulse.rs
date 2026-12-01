@@ -411,6 +411,24 @@ pub(crate) fn pulse_enqueue(
     // Admit, whose time walls close with the report. A stamp inside the window is the
     // event time that the time walls of Admit measure against, so the time the seal and
     // the transit took is not read as clock drift.
+    // AEP-SEC-010 WP3: reject explicit non-positive timestamps (including i64::MIN) at
+    // pulse enqueue before entering Admit so negative stamps cannot bypass window bounds.
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(plaintext) {
+        if let Some(raw_ts) = v.get("timestamp").and_then(|t| t.as_i64()) {
+            if raw_ts <= 0 {
+                let detail = format!("non-positive agent timestamp {raw_ts} refused");
+                let db = dock_lock!(&runtime.record.db, "db");
+                let _ = record_side_channel_anomaly(
+                    &db,
+                    SideChannelAnomalyKind::StaleFrameRejected,
+                    &frame.agent_id,
+                    expected_port,
+                    detail.clone(),
+                );
+                return deny_closed(None, detail, "time.authority", CLASS_TEMPORAL);
+            }
+        }
+    }
     let stamp = agent_stamp_ms(plaintext);
     if let Some(stamp_ms) = stamp {
         if let Some((wall_id, detail)) =
@@ -537,13 +555,36 @@ fn finish_aged(runtime: &DockingRuntime, cap: &QueuedCapsule) {
             ),
         );
     }
-    if let Ok(db) = lock_or_deny(&runtime.record.db, "db") {
-        let _ = record_side_channel_anomaly(
+    let ledger_recorded = if let Ok(db) = lock_or_deny(&runtime.record.db, "db") {
+        record_side_channel_anomaly(
             &db,
             SideChannelAnomalyKind::EnvelopeAdmitRejected,
             &cap.agent_id,
             &DockingPort::ValidationEngine,
             detail,
-        );
+        )
+        .is_ok()
+    } else {
+        false
+    };
+    if ledger_recorded {
+        if let Some(memory) = runtime.record.memory.as_deref() {
+            let at_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let closed = [String::from("time.authority")];
+            let note = crate::lattice_memory::VerdictNote {
+                entry_id: &cap.digest,
+                agent_id: &cap.agent_id,
+                docking_port: "validation_engine",
+                contract_id: "",
+                plaintext: b"",
+                accepted: false,
+                at_unix,
+                closed: &closed,
+            };
+            memory.note_verdict(&note, None);
+        }
     }
 }

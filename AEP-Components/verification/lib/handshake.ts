@@ -8,6 +8,34 @@ function normalizeAction(action: string): string {
   return action.trim().replace(/\s+/g, " ").toUpperCase();
 }
 
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalize);
+  }
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const ordered: Record<string, unknown> = {};
+    for (const key of Object.keys(obj).sort()) {
+      if (obj[key] !== undefined) {
+        ordered[key] = canonicalize(obj[key]);
+      }
+    }
+    return ordered;
+  }
+  return value;
+}
+
+export function serializeProofBundleForSigning(proof: ProofBundle): string {
+  const { bundleSignature: _, ...unsigned } = proof;
+  return JSON.stringify(canonicalize(unsigned));
+}
+
+export function signProofBundle(proof: ProofBundle, privateKey: string): ProofBundle {
+  const payload = serializeProofBundleForSigning(proof);
+  const bundleSignature = AgentIdentityManager.signPayload(payload, privateKey);
+  return { ...proof, bundleSignature };
+}
+
 export function verifyCounterparty(
   proof: ProofBundle,
   requirements?: CovenantRequirement
@@ -20,6 +48,25 @@ export function verifyCounterparty(
 
   if (AgentIdentityManager.isExpired(proof.identity)) {
     return { verified: false, reasons: ["Agent identity has expired."] };
+  }
+
+  if (!proof.bundleSignature || typeof proof.bundleSignature !== "string") {
+    return { verified: false, reasons: ["ProofBundle signature is missing."] };
+  }
+
+  if (typeof proof.timestamp !== "string" || !Number.isFinite(Date.parse(proof.timestamp))) {
+    return { verified: false, reasons: ["ProofBundle timestamp is missing or invalid."] };
+  }
+
+  const bundlePayload = serializeProofBundleForSigning(proof);
+  if (
+    !AgentIdentityManager.verifyPayload(
+      bundlePayload,
+      proof.bundleSignature,
+      proof.identity.publicKey
+    )
+  ) {
+    return { verified: false, reasons: ["ProofBundle signature verification failed."] };
   }
 
   if (!proof.merkleRoot || typeof proof.merkleRoot !== "string") {
@@ -36,36 +83,44 @@ export function verifyCounterparty(
     };
   }
 
-  // Require real inclusion proof when actionCount claims ledger work.
-  const actionCount = Number(proof.actionCount ?? 0);
-  if (Number.isFinite(actionCount) && actionCount > 0) {
-    if (!proof.merkleLeaf || typeof proof.merkleLeaf !== "string") {
+  // Strictly require positive integer actionCount and real Merkle inclusion proof.
+  if (
+    typeof proof.actionCount !== "number" ||
+    !Number.isInteger(proof.actionCount) ||
+    proof.actionCount <= 0
+  ) {
+    return {
+      verified: false,
+      reasons: ["actionCount must be a positive integer."],
+    };
+  }
+
+  if (!proof.merkleLeaf || typeof proof.merkleLeaf !== "string") {
+    return {
+      verified: false,
+      reasons: ["merkleLeaf required when actionCount > 0."],
+    };
+  }
+  if (!Array.isArray(proof.merkleProof) || proof.merkleProof.length === 0) {
+    return {
+      verified: false,
+      reasons: ["merkleProof required when actionCount > 0."],
+    };
+  }
+  for (const step of proof.merkleProof) {
+    if (typeof step !== "string" || !/^[LR]:[0-9a-fA-F]{64}$/.test(step)) {
       return {
         verified: false,
-        reasons: ["merkleLeaf required when actionCount > 0."],
+        reasons: ["merkleProof steps must be L:<64hex> or R:<64hex>."],
       };
     }
-    if (!Array.isArray(proof.merkleProof) || proof.merkleProof.length === 0) {
-      return {
-        verified: false,
-        reasons: ["merkleProof required when actionCount > 0."],
-      };
-    }
-    for (const step of proof.merkleProof) {
-      if (typeof step !== "string" || !/^[LR]:[0-9a-fA-F]{64}$/.test(step)) {
-        return {
-          verified: false,
-          reasons: ["merkleProof steps must be L:<64hex> or R:<64hex>."],
-        };
-      }
-    }
-    const rootNorm = shaPrefixed.test(root) ? root.slice("sha256:".length) : root;
-    if (!MerkleTree.verifyProof(proof.merkleLeaf, proof.merkleProof, rootNorm)) {
-      return {
-        verified: false,
-        reasons: ["Merkle inclusion proof does not verify against merkleRoot."],
-      };
-    }
+  }
+  const rootNorm = shaPrefixed.test(root) ? root.slice("sha256:".length) : root;
+  if (!MerkleTree.verifyProof(proof.merkleLeaf, proof.merkleProof, rootNorm)) {
+    return {
+      verified: false,
+      reasons: ["Merkle inclusion proof does not verify against merkleRoot."],
+    };
   }
 
   // SEC-2 / H-18: fail closed when requirements present but covenant missing
@@ -121,13 +176,21 @@ export function generateProof(
   identity: AgentIdentity,
   covenant: CovenantSpec | null,
   merkleRoot: string,
-  actionCount: number
+  actionCount: number,
+  privateKey?: string,
+  merkle?: { merkleLeaf?: string; merkleProof?: string[] }
 ): ProofBundle {
-  return {
+  const bundle: ProofBundle = {
     identity,
     covenant,
     merkleRoot,
     actionCount,
     timestamp: new Date().toISOString(),
+    ...(merkle?.merkleLeaf !== undefined ? { merkleLeaf: merkle.merkleLeaf } : {}),
+    ...(merkle?.merkleProof !== undefined ? { merkleProof: merkle.merkleProof } : {}),
   };
+  if (privateKey) {
+    return signProofBundle(bundle, privateKey);
+  }
+  return bundle;
 }

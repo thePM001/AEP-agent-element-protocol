@@ -2939,3 +2939,58 @@ async fn ended_connection_tasks_are_released() {
     drain_docking_servers(&shared, handles).await;
     let _ = dir;
 }
+
+/// KERNEL-06 / AEP-SEC-010 WP2: per-signer rate limit runs before dock-wide fleet_rate so
+/// 600 signed frames from agent A never burn dock-wide slots and agent B remains accepted.
+#[test]
+fn kernel_06_per_signer_rate_limit_runs_before_fleet_rate_leaving_agent_b_accepted() {
+    let (_dir, rt) = temp_runtime();
+    let port = DockingPort::ValidationEngine;
+    install_agent_manifest(&rt, "AG-BURST", "sess-a");
+    install_agent_manifest(&rt, "AG-DOCK", "sess-b");
+    let body = admit_ok_payload();
+    let mut a_rate_limited = 0usize;
+    for seq in 1..=600u64 {
+        let (_frame, line) = build_test_frame(
+            &rt,
+            "ch-k06",
+            "AG-BURST",
+            "sess-a",
+            port,
+            "dynaep-action-lattice",
+            body,
+            seq,
+        );
+        let resp = process_request(&rt, &port, &line);
+        if !resp.ok
+            && resp
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains("rate")
+        {
+            a_rate_limited += 1;
+        }
+    }
+    assert!(
+        a_rate_limited >= 400,
+        "agent A must be stopped by per-signer rate_limiter after 120 frames, got {a_rate_limited} rate-limit denies"
+    );
+    let (_frame_b, line_b) = build_test_frame(
+        &rt,
+        "ch-k06-b",
+        "AG-DOCK",
+        "sess-b",
+        port,
+        "dynaep-action-lattice",
+        body,
+        1,
+    );
+    let resp_b = through_pulse(&rt, &port, &line_b);
+    assert!(
+        resp_b.ok,
+        "agent B must remain accepted after agent A sends 600 frames: {:?}",
+        resp_b.error
+    );
+}

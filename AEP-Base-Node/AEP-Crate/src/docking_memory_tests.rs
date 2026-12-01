@@ -279,3 +279,66 @@ fn the_drain_writes_what_the_queue_holds() {
     let report = crate::lattice_memory::MemoryReport::of_runtime(&rt.record);
     assert_eq!((report.status, report.ledger_gap), ("failing", Some(1)));
 }
+
+#[test]
+fn drain_docking_servers_anchors_heads_before_closing_sqlite_and_catches_tail_cut() {
+    let (dir, rt) = temp_runtime();
+    for seq in 1..=5 {
+        let (answer, _) = send(&rt, "AG-DOCK", &payload("read the build log", seq));
+        assert!(answer.ok, "{:?}", answer.error);
+    }
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    runtime.block_on(crate::docking::drain_docking_servers(&rt, Vec::new()));
+    assert!(rt.sqlite_is_closed());
+
+    let reopened = crate::open_lattice_db(&dir.path().join("dock.db")).expect("reopen dock.db");
+    let heads: i64 = reopened
+        .query_row(
+            "SELECT records FROM lattice_memory_heads WHERE domain = 'admit.validation_engine'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("head row must be anchored before SQLite closes");
+    assert_eq!(heads, 5);
+    crate::lattice_memory::verify_store(dir.path(), &reopened)
+        .expect("verify_store passes on cleanly drained node");
+
+    // Truncate the last frame of the domain log and prove verify_store catches the cut.
+    let log_path = memory_dir(dir.path()).join("admit.validation_engine.lmlog");
+    let meta = std::fs::metadata(&log_path).expect("lmlog metadata");
+    let cut_len = meta.len().saturating_sub(16);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&log_path)
+        .expect("open lmlog")
+        .set_len(cut_len)
+        .expect("truncate lmlog");
+    assert!(
+        crate::lattice_memory::verify_store(dir.path(), &reopened).is_err(),
+        "tail truncation after clean drain_docking_servers must fail verify_store"
+    );
+}
+
+#[test]
+fn missing_memory_key_with_existing_anchored_state_refuses_without_creating_bogus_key() {
+    let (dir, rt) = temp_runtime();
+    let (answer, _) = send(&rt, "AG-DOCK", &payload("read the build log", 1));
+    assert!(answer.ok, "{:?}", answer.error);
+    let memory = rt.record.memory.clone().expect("memory");
+    memory.stop();
+    drop(rt);
+
+    let key_path = dir.path().join(crate::lattice_memory::KEY_FILE);
+    std::fs::remove_file(&key_path).expect("remove key");
+    assert!(!key_path.exists());
+
+    let conn = crate::open_lattice_db(&dir.path().join("dock.db")).expect("db");
+    let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+    let started = crate::lattice_memory::start_for(dir.path(), &db);
+    assert!(started.memory.is_none());
+    assert_eq!(started.status, "error");
+    assert!(
+        !key_path.exists(),
+        "start_for must never create a bogus random key when anchored memory state exists"
+    );
+}

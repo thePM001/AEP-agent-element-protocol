@@ -5,8 +5,11 @@ use thiserror::Error;
 
 /// Four-byte magic on every POTOMITAN datagram.
 pub const PACKET_MAGIC: [u8; 4] = *b"POTM";
-/// Wire version. Unknown versions are refuse.
+/// Wire version 1 (unsigned legacy) and version 2 (ML-DSA-65 authenticated).
 pub const PACKET_VERSION: u8 = 1;
+pub const PACKET_VERSION_AUTH: u8 = 2;
+/// Max ML-DSA-65 detached signature size on wire.
+pub const MAX_SIGNATURE_LEN: usize = 8192;
 /// Default hop budget for a newly injected packet.
 pub const DEFAULT_HOP_LIMIT: u8 = 16;
 /// Max UTF-8 bytes in a node id.
@@ -30,9 +33,11 @@ pub enum PacketError {
     IdNotUtf8,
     #[error("empty node id")]
     EmptyId,
+    #[error("signature invalid or too long")]
+    Signature,
 }
 
-/// One mesh datagram: src, dst, hop budget, seq and payload.
+/// One mesh datagram: src, dst, hop budget, seq, payload and optional ML-DSA-65 signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeshPacket {
     pub version: u8,
@@ -41,6 +46,7 @@ pub struct MeshPacket {
     pub src: String,
     pub dst: String,
     pub payload: Vec<u8>,
+    pub signature: Vec<u8>,
 }
 
 impl MeshPacket {
@@ -62,7 +68,54 @@ impl MeshPacket {
             src,
             dst,
             payload,
+            signature: Vec::new(),
         })
+    }
+
+    /// Canonical bytes covered by the origin ML-DSA-65 signature (excludes hop_limit so
+    /// intermediate routers can decrement hop_limit without invalidating origin auth).
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        let src = self.src.as_bytes();
+        let dst = self.dst.as_bytes();
+        let mut buf =
+            Vec::with_capacity(24 + 8 + 2 + src.len() + 2 + dst.len() + 4 + self.payload.len());
+        buf.extend_from_slice(b"aep.potomitan.pkt.v2\0");
+        buf.extend_from_slice(&self.seq.to_be_bytes());
+        buf.extend_from_slice(&(src.len() as u16).to_be_bytes());
+        buf.extend_from_slice(src);
+        buf.extend_from_slice(&(dst.len() as u16).to_be_bytes());
+        buf.extend_from_slice(dst);
+        buf.extend_from_slice(&(self.payload.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&self.payload);
+        buf
+    }
+
+    /// Sign this packet with an ML-DSA-65 keypair and upgrade wire version to `PACKET_VERSION_AUTH`.
+    pub fn sign_with(
+        &mut self,
+        signer: &aep_lattice_crypto::SignKeypair,
+    ) -> Result<(), PacketError> {
+        let sig = aep_lattice_crypto::mldsa65_sign_detached(&self.signing_bytes(), signer)
+            .map_err(|_| PacketError::Signature)?;
+        if sig.is_empty() || sig.len() > MAX_SIGNATURE_LEN {
+            return Err(PacketError::Signature);
+        }
+        self.version = PACKET_VERSION_AUTH;
+        self.signature = sig;
+        Ok(())
+    }
+
+    /// Verify this packet's detached ML-DSA-65 signature against `public_key`.
+    pub fn verify_with(&self, public_key: &[u8]) -> bool {
+        if self.version != PACKET_VERSION_AUTH || self.signature.is_empty() {
+            return false;
+        }
+        aep_lattice_crypto::mldsa65_verify_detached(
+            &self.signing_bytes(),
+            &self.signature,
+            public_key,
+        )
+        .is_ok()
     }
 
     fn check_ids(src: &str, dst: &str) -> Result<(), PacketError> {
@@ -88,20 +141,33 @@ impl MeshPacket {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, PacketError> {
-        if self.version != PACKET_VERSION {
+        let effective_version = if !self.signature.is_empty() {
+            PACKET_VERSION_AUTH
+        } else {
+            self.version
+        };
+        if effective_version != PACKET_VERSION && effective_version != PACKET_VERSION_AUTH {
             return Err(PacketError::Version);
         }
         Self::check_ids(&self.src, &self.dst)?;
         if self.payload.len() > MAX_PAYLOAD_LEN {
             return Err(PacketError::PayloadTooLong);
         }
+        if self.signature.len() > MAX_SIGNATURE_LEN {
+            return Err(PacketError::Signature);
+        }
         let src = self.src.as_bytes();
         let dst = self.dst.as_bytes();
+        let extra_sig = if effective_version == PACKET_VERSION_AUTH {
+            2 + self.signature.len()
+        } else {
+            0
+        };
         let mut out = Vec::with_capacity(
-            4 + 1 + 1 + 8 + 1 + src.len() + 1 + dst.len() + 2 + self.payload.len(),
+            4 + 1 + 1 + 8 + 1 + src.len() + 1 + dst.len() + 2 + self.payload.len() + extra_sig,
         );
         out.extend_from_slice(&PACKET_MAGIC);
-        out.push(self.version);
+        out.push(effective_version);
         out.push(self.hop_limit);
         out.extend_from_slice(&self.seq.to_be_bytes());
         out.push(src.len() as u8);
@@ -111,6 +177,11 @@ impl MeshPacket {
         let plen = self.payload.len() as u16;
         out.extend_from_slice(&plen.to_be_bytes());
         out.extend_from_slice(&self.payload);
+        if effective_version == PACKET_VERSION_AUTH {
+            let slen = self.signature.len() as u16;
+            out.extend_from_slice(&slen.to_be_bytes());
+            out.extend_from_slice(&self.signature);
+        }
         Ok(out)
     }
 
@@ -122,7 +193,7 @@ impl MeshPacket {
             return Err(PacketError::BadMagic);
         }
         let version = bytes[4];
-        if version != PACKET_VERSION {
+        if version != PACKET_VERSION && version != PACKET_VERSION_AUTH {
             return Err(PacketError::Version);
         }
         let hop_limit = bytes[5];
@@ -154,12 +225,31 @@ impl MeshPacket {
                 .map_err(|_| PacketError::Truncated)?,
         ) as usize;
         i += 2;
-        if bytes.len() != i + plen {
+        if plen > MAX_PAYLOAD_LEN || bytes.len() < i + plen {
             return Err(PacketError::Truncated);
         }
-        if plen > MAX_PAYLOAD_LEN {
-            return Err(PacketError::PayloadTooLong);
-        }
+        let payload = bytes[i..i + plen].to_vec();
+        i += plen;
+        let signature = if version == PACKET_VERSION_AUTH {
+            if bytes.len() < i + 2 {
+                return Err(PacketError::Truncated);
+            }
+            let slen = u16::from_be_bytes(
+                bytes[i..i + 2]
+                    .try_into()
+                    .map_err(|_| PacketError::Truncated)?,
+            ) as usize;
+            i += 2;
+            if slen == 0 || slen > MAX_SIGNATURE_LEN || bytes.len() != i + slen {
+                return Err(PacketError::Signature);
+            }
+            bytes[i..i + slen].to_vec()
+        } else {
+            if bytes.len() != i {
+                return Err(PacketError::Truncated);
+            }
+            Vec::new()
+        };
         Self::check_ids(src, dst)?;
         Ok(Self {
             version,
@@ -167,7 +257,8 @@ impl MeshPacket {
             seq,
             src: src.to_string(),
             dst: dst.to_string(),
-            payload: bytes[i..].to_vec(),
+            payload,
+            signature,
         })
     }
 }

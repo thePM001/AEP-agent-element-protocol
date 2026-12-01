@@ -56,13 +56,23 @@ pub fn rel_ok(s: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
+#[cfg(target_arch = "aarch64")]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(not(target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o400000;
+
+const MAX_TIMED_OUTPUT_BYTES: u64 = 1024 * 1024;
+
 fn parse_mode(v: &str) -> Result<u32, String> {
     if v.is_empty() || v.len() > 5 || !v.bytes().all(|c| (b'0'..=b'7').contains(&c)) {
         return Err(format!("mode {} is not an octal mode", v));
     }
     let m = u32::from_str_radix(v, 8).map_err(|_| format!("mode {}", v))?;
-    if m > 0o7777 {
-        return Err(format!("mode {} is out of range", v));
+    if m > 0o0777 {
+        return Err(format!(
+            "mode {} sets special permission bits (setuid/setgid/sticky are refused)",
+            v
+        ));
     }
     Ok(m)
 }
@@ -180,7 +190,9 @@ pub fn parse_manifest(text: &str, schema: &str) -> Result<Manifest, String> {
         } else {
             let source = get("source").unwrap_or_default();
             let target = get("target").unwrap_or_default();
-            let owner = get("owner").unwrap_or_else(|| "root".into());
+            let owner = get("owner")
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("owner of {} is required", target))?;
             let group = get("group").unwrap_or_else(|| owner.clone());
             let mode = parse_mode(&get("mode").unwrap_or_default())?;
             if !rel_ok(&source) {
@@ -218,10 +230,62 @@ pub struct Limits {
     pub refused_names: Vec<String>,
 }
 
+fn canonical_target(t: &Path) -> Result<PathBuf, String> {
+    // Reject if the target itself or any existing ancestor on disk is a symlink.
+    if let Ok(m) = fs::symlink_metadata(t) {
+        if m.file_type().is_symlink() {
+            return Err(format!("target {} is a symbolic link", t.display()));
+        }
+    }
+    let mut cur = t.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent.to_path_buf();
+    }
+    // Walk existing prefix components from root to verify no symlink escapes.
+    let mut probe = PathBuf::from("/");
+    for comp in cur.components() {
+        if let Component::Normal(part) = comp {
+            probe.push(part);
+            if let Ok(meta) = fs::symlink_metadata(&probe) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "target {} traverses symbolic link {}",
+                        t.display(),
+                        probe.display()
+                    ));
+                }
+            }
+        }
+    }
+    let mut resolved = fs::canonicalize(&cur).unwrap_or(cur);
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
 /// Every finding of the targets of a manifest against the limits of the operator.
 pub fn judge(m: &Manifest, l: &Limits) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
+    let canon_allowed: Vec<PathBuf> = l
+        .allowed
+        .iter()
+        .map(|a| fs::canonicalize(a).unwrap_or_else(|_| a.clone()))
+        .collect();
+    let canon_refused: Vec<PathBuf> = l
+        .refused
+        .iter()
+        .map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .collect();
     for f in &m.files {
         let shown = f.target.display().to_string();
         let t = match plain(&f.target) {
@@ -231,7 +295,18 @@ pub fn judge(m: &Manifest, l: &Limits) -> Vec<String> {
                 continue;
             }
         };
-        if !l.allowed.iter().any(|a| t.starts_with(a) && t != *a) {
+        let resolved = match canonical_target(&t) {
+            Ok(c) => c,
+            Err(e) => {
+                out.push(e);
+                continue;
+            }
+        };
+        if !l.allowed.iter().any(|a| t.starts_with(a) && t != *a)
+            || !canon_allowed
+                .iter()
+                .any(|a| resolved.starts_with(a) && resolved != *a)
+        {
             out.push(format!(
                 "target {} lies outside the stage targets of the operator",
                 shown
@@ -240,7 +315,14 @@ pub fn judge(m: &Manifest, l: &Limits) -> Vec<String> {
         if let Some(r) = l
             .refused
             .iter()
-            .find(|r| t.starts_with(r) || r.starts_with(&t))
+            .zip(canon_refused.iter())
+            .find(|(r, cr)| {
+                t.starts_with(r)
+                    || r.starts_with(&t)
+                    || resolved.starts_with(cr)
+                    || cr.starts_with(&resolved)
+            })
+            .map(|(r, _)| r)
         {
             out.push(format!(
                 "target {} touches the protected place {}",
@@ -623,27 +705,47 @@ fn tmp_name(p: &Path) -> PathBuf {
 }
 
 /// Put one file in place: a temporary file in the folder of the target with owner,
-/// group and mode, then a rename. The folder must exist.
+/// group and mode, then a rename. The folder must exist and neither the folder nor target
+/// may be a symbolic link.
 pub fn put_file(p: &Path, bytes: &[u8], uid: u32, gid: u32, mode: u32) -> Result<(), String> {
     let dir = p
         .parent()
         .ok_or_else(|| format!("{} has no folder", p.display()))?;
-    if !dir.is_dir() {
-        return Err(format!("the folder {} does not exist", dir.display()));
+    let dir_meta = fs::symlink_metadata(dir)
+        .map_err(|_| format!("the folder {} does not exist", dir.display()))?;
+    if !dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "the folder {} is not a real directory",
+            dir.display()
+        ));
+    }
+    if let Ok(tm) = fs::symlink_metadata(p) {
+        if !tm.file_type().is_file() {
+            return Err(format!("{} is not a plain file", p.display()));
+        }
     }
     let tmp = tmp_name(p);
     let res = (|| {
         let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .custom_flags(O_NOFOLLOW)
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| format!("{}: {}", tmp.display(), e))?;
         f.write_all(bytes)
             .and_then(|_| f.sync_all())
             .map_err(|e| format!("{}: {}", tmp.display(), e))?;
-        std::os::unix::fs::chown(&tmp, Some(uid), Some(gid))
-            .map_err(|e| format!("owner of {}: {}", p.display(), e))?;
+        if privilege::effective_uid() == 0 {
+            std::os::unix::fs::chown(&tmp, Some(uid), Some(gid))
+                .map_err(|e| format!("owner of {}: {}", p.display(), e))?;
+        } else if uid != privilege::effective_uid() {
+            return Err(format!(
+                "owner of {}: cannot chown to uid {} without root",
+                p.display(),
+                uid
+            ));
+        }
         fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))
             .map_err(|e| format!("mode of {}: {}", p.display(), e))?;
         fs::rename(&tmp, p).map_err(|e| format!("{}: {}", p.display(), e))
@@ -794,15 +896,23 @@ impl UserTools {
     }
 }
 
-/// Put the files of a stage in place. Every target lands in `out` with its old state
-/// before it changes, so a failure can be reverted to the last byte.
-pub fn apply(
+/// Put the files of a stage in place, invoking `on_target` BEFORE mutating each target so
+/// the caller persists the sealed StageRecord ahead of every host mutation.
+pub fn apply_with_persist(
     record_root: &Path,
     draft: &str,
     files: &[Planned],
     out: &mut Vec<TargetState>,
+    mut on_target: impl FnMut(&[TargetState]) -> Result<(), String>,
 ) -> Result<(), String> {
     for (path, bytes, uid, gid, mode) in files {
+        if *mode > 0o0777 {
+            return Err(format!(
+                "refusing special permission bits {:o} on {}",
+                mode,
+                path.display()
+            ));
+        }
         let old = read_target(path)?;
         let index = out.len();
         let mut t = TargetState {
@@ -825,9 +935,21 @@ pub fn apply(
             t.old_mode = *om;
         }
         out.push(t);
+        on_target(out)?;
         put_file(path, bytes, *uid, *gid, *mode)?;
     }
     Ok(())
+}
+
+/// Put the files of a stage in place. Every target lands in `out` with its old state
+/// before it changes, so a failure can be reverted to the last byte.
+pub fn apply(
+    record_root: &Path,
+    draft: &str,
+    files: &[Planned],
+    out: &mut Vec<TargetState>,
+) -> Result<(), String> {
+    apply_with_persist(record_root, draft, files, out, |_| Ok(()))
 }
 
 /// Put every target back as it was, newest first, and prove it. Returns the errors.
@@ -872,26 +994,29 @@ pub fn revert(record_root: &Path, draft: &str, targets: &[TargetState]) -> Vec<S
     errs
 }
 
-/// Run a shell command with a time limit. The answer is the exit code and the last
-/// line of its output.
+/// Run a shell command with a time limit in its own process group. The answer is the exit
+/// code and the last line of its output (bounded to 1 MiB per stream).
 pub fn run_timed(mut c: Command, secs: u64) -> Result<(i32, String), String> {
+    use std::os::unix::process::CommandExt;
     c.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = c.spawn().map_err(|e| format!("start: {}", e))?;
+    let pgid = child.id();
     let mut so = child.stdout.take();
     let mut se = child.stderr.take();
     let ro = std::thread::spawn(move || {
         let mut b = Vec::new();
         if let Some(s) = so.as_mut() {
-            let _ = s.read_to_end(&mut b);
+            let _ = s.take(MAX_TIMED_OUTPUT_BYTES).read_to_end(&mut b);
         }
         b
     });
     let re = std::thread::spawn(move || {
         let mut b = Vec::new();
         if let Some(s) = se.as_mut() {
-            let _ = s.read_to_end(&mut b);
+            let _ = s.take(MAX_TIMED_OUTPUT_BYTES).read_to_end(&mut b);
         }
         b
     });
@@ -901,11 +1026,17 @@ pub fn run_timed(mut c: Command, secs: u64) -> Result<(i32, String), String> {
             Ok(Some(s)) => break s,
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
+                privilege::kill_process_group(pgid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("no end within {} s", secs));
             }
-            Err(e) => return Err(format!("wait: {}", e)),
+            Err(e) => {
+                privilege::kill_process_group(pgid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait: {}", e));
+            }
         }
     };
     let out = ro.join().unwrap_or_default();
@@ -934,7 +1065,7 @@ mod tests {
     #[test]
     fn a_manifest_parses_and_every_bad_line_is_refused() {
         let text = format!(
-            "schema_id: {}\nbuild: make\ncheck: test -x /opt/x/bin/tool\nusers:\n  - name: svc-user\n    shell: /usr/sbin/nologin\nfiles:\n  - source: out/tool\n    target: /opt/x/bin/tool\n    owner: svc-user\n    mode: 4755\n",
+            "schema_id: {}\nbuild: make\ncheck: test -x /opt/x/bin/tool\nusers:\n  - name: svc-user\n    shell: /usr/sbin/nologin\nfiles:\n  - source: out/tool\n    target: /opt/x/bin/tool\n    owner: svc-user\n    mode: 0755\n",
             S
         );
         let m = parse_manifest(&text, S).unwrap();
@@ -946,15 +1077,19 @@ mod tests {
             }]
         );
         assert_eq!(m.files[0].group, "svc-user");
-        assert_eq!(m.files[0].mode, 0o4755);
+        assert_eq!(m.files[0].mode, 0o0755);
         for bad in [
             text.replace(S, "other"),
             text.replace("check: test -x /opt/x/bin/tool\n", ""),
             text.replace("out/tool", "../tool"),
             text.replace("out/tool", "/etc/shadow"),
-            text.replace("4755", "9755"),
+            text.replace("0755", "4755"),
+            text.replace("0755", "2755"),
+            text.replace("0755", "1755"),
+            text.replace("0755", "9755"),
+            text.replace("    owner: svc-user\n", ""),
             text.replace("svc-user\n    shell", "Svc\n    shell"),
-            text.replace("    mode: 4755\n", "    mode: 4755\n    color: red\n"),
+            text.replace("    mode: 0755\n", "    mode: 0755\n    color: red\n"),
             text.replace("build: make", "bulid: make"),
         ] {
             assert!(parse_manifest(&bad, S).is_err(), "{}", bad);

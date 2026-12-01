@@ -1064,23 +1064,28 @@ impl MemoryBackend for LogBackend {
         let (Some(index), Some(log)) = (self.core.domain(domain), self.domains.get(domain)) else {
             return Ok(Vec::new());
         };
-        let mut matches = Vec::new();
-        for hit in index.scan(fingerprint, limit, min_score) {
-            let Some(attractor) = index.get(hit.key) else {
-                continue;
-            };
-            let latest = log
-                .last_touch
-                .get(&hit.key)
-                .and_then(|offset| self.record_at(domain, log, *offset));
-            matches.push(Match {
-                attractor,
-                score: hit.score,
-                max_score: fingerprint.kind().max_score(),
-                latest,
-            });
-        }
-        Ok(matches)
+        log.file.lock_shared()?;
+        let res: Result<Vec<Match>, MemoryError> = {
+            let mut matches = Vec::new();
+            for hit in index.scan(fingerprint, limit, min_score) {
+                let Some(attractor) = index.get(hit.key) else {
+                    continue;
+                };
+                let latest = log
+                    .last_touch
+                    .get(&hit.key)
+                    .and_then(|offset| self.record_at(domain, log, *offset));
+                matches.push(Match {
+                    attractor,
+                    score: hit.score,
+                    max_score: fingerprint.kind().max_score(),
+                    latest,
+                });
+            }
+            Ok(matches)
+        };
+        let _ = log.file.unlock();
+        res
     }
 
     fn records(&self, query: &RecordQuery<'_>) -> Result<Page, MemoryError> {

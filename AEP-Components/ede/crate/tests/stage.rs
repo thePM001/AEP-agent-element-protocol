@@ -37,16 +37,6 @@ fn exe(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The stage gives files to other owners and creates users, which only root may do. Run as
-/// any other user, a test that stages says so and returns. The verify of the EDE runs as root.
-fn needs_root(test: &str) -> bool {
-    if aep_ede::privilege::caller_uid() == 0 {
-        return false;
-    }
-    eprintln!("{test}: skipped, staging needs root");
-    true
-}
-
 fn whoami() -> String {
     let uid = aep_ede::privilege::caller_uid().to_string();
     fs::read_to_string("/etc/passwd")
@@ -57,6 +47,20 @@ fn whoami() -> String {
             (f.len() > 2 && f[2] == uid).then(|| f[0].to_string())
         })
         .unwrap_or_else(|| "root".to_string())
+}
+
+fn caller_gid() -> u32 {
+    let uid = aep_ede::privilege::caller_uid().to_string();
+    fs::read_to_string("/etc/passwd")
+        .unwrap()
+        .lines()
+        .find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() > 3 && f[2] == uid)
+                .then(|| f[3].parse::<u32>().ok())
+                .flatten()
+        })
+        .unwrap_or(0)
 }
 
 struct T {
@@ -117,6 +121,7 @@ impl T {
     fn as_operator<R>(&self, f: impl FnOnce() -> R) -> R {
         let agent = std::env::var("AEP_AGENT_ID").unwrap_or_default();
         std::env::remove_var("AEP_AGENT_ID");
+        std::env::remove_var("AEP_AGENT_KEY");
         let out = f();
         self.act_as(&agent);
         out
@@ -157,12 +162,18 @@ fn setup(name: &str) -> T {
     let tools = t.base.join("usertools");
     fs::create_dir_all(&tools).unwrap();
     let (p, g) = (t.base.join("passwd"), t.base.join("group"));
-    fs::write(
-        &p,
-        "root:x:0:0::/root:/bin/sh\ndaemon:x:1:1::/:/usr/sbin/nologin\n",
-    )
-    .unwrap();
-    fs::write(&g, "root:x:0:\ndaemon:x:1:\n").unwrap();
+    let me = whoami();
+    let my_uid = aep_ede::privilege::caller_uid();
+    let my_gid = caller_gid();
+    let mut passwd_body =
+        "root:x:0:0::/root:/bin/sh\ndaemon:x:1:1::/:/usr/sbin/nologin\n".to_string();
+    let mut group_body = "root:x:0:\ndaemon:x:1:\n".to_string();
+    if my_uid != 0 {
+        passwd_body.push_str(&format!("{me}:x:{my_uid}:{my_gid}::/:/bin/sh\n"));
+        group_body.push_str(&format!("{me}:x:{my_gid}:\n"));
+    }
+    fs::write(&p, passwd_body).unwrap();
+    fs::write(&g, group_body).unwrap();
     let (p, g) = (p.display().to_string(), g.display().to_string());
     exe(
         &tools.join("groupadd"),
@@ -222,29 +233,36 @@ fn promoted(manifest_text: &str) -> String {
     fs::write(tree.join("bin/tool.sh"), "#!/bin/sh\necho staged\n").unwrap();
     let s = aep_ede::scan(&d);
     assert!(s.ok, "{}", s.render());
+    let v = aep_ede::verify(&d);
+    assert!(v.ok, "{}", v.render());
     let p = aep_ede::promote(&d, "Add a deploy manifest");
     assert!(p.ok, "{}", p.render());
     d
 }
 
-fn old_target(path: &Path, body: &str) {
+fn old_target(path: &Path, body: &str) -> (u32, u32) {
     fs::write(path, body).unwrap();
-    std::os::unix::fs::chown(path, Some(1), Some(1)).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+    if aep_ede::privilege::caller_uid() == 0 {
+        std::os::unix::fs::chown(path, Some(1), Some(1)).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+        (1, 1)
+    } else {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+        let m = fs::metadata(path).unwrap();
+        (m.uid(), m.gid())
+    }
 }
 
 #[test]
 fn a_checked_stage_is_provisional_and_only_the_operator_confirms_it() {
-    if needs_root("a_checked_stage_is_provisional_and_only_the_operator_confirms_it") {
-        return;
-    }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = setup("confirm");
     let tool = t.host().join("bin/tool");
     old_target(&tool, "old\n");
+    let me = whoami();
     let d = promoted(&manifest(
         &format!("{} | grep -q staged", tool.display()),
-        &[("out/tool", &tool, "root", "0755")],
+        &[("out/tool", &tool, &me, "0755")],
         &[],
     ));
     let r = hoststage::stage(&d, "deploy/host.rec");
@@ -273,19 +291,22 @@ fn a_checked_stage_is_provisional_and_only_the_operator_confirms_it() {
 
 #[test]
 fn a_failed_check_puts_every_target_back_and_removes_a_created_user() {
-    if needs_root("a_failed_check_puts_every_target_back_and_removes_a_created_user") {
-        return;
-    }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = setup("fail");
     let tool = t.host().join("bin/tool");
     let second = t.host().join("bin/second");
-    old_target(&tool, "old\n");
+    let (old_uid, old_gid) = old_target(&tool, "old\n");
+    let me = whoami();
+    let tool_owner = if aep_ede::privilege::caller_uid() == 0 {
+        "svc-demo"
+    } else {
+        me.as_str()
+    };
     let d = promoted(&manifest(
         "false",
         &[
-            ("out/tool", &tool, "svc-demo", "0755"),
-            ("out/second", &second, "root", "0755"),
+            ("out/tool", &tool, tool_owner, "0755"),
+            ("out/second", &second, &me, "0755"),
         ],
         &["svc-demo"],
     ));
@@ -293,7 +314,10 @@ fn a_failed_check_puts_every_target_back_and_removes_a_created_user() {
     assert_eq!(r.code, "stage_check_failed", "{}", r.render());
     assert_eq!(fs::read_to_string(&tool).unwrap(), "old\n");
     let m = fs::metadata(&tool).unwrap();
-    assert_eq!((m.uid(), m.gid(), m.mode() & 0o7777), (1, 1, 0o640));
+    assert_eq!(
+        (m.uid(), m.gid(), m.mode() & 0o7777),
+        (old_uid, old_gid, 0o640)
+    );
     assert!(!second.exists());
     assert!(core::id_in(
         &fs::read_to_string(t.base.join("passwd")).unwrap(),
@@ -350,18 +374,12 @@ fn an_agent_without_the_stage_grant_is_refused() {
 
 #[test]
 fn the_deadline_closes_confirm_and_the_sweep_reverts() {
-    if needs_root("the_deadline_closes_confirm_and_the_sweep_reverts") {
-        return;
-    }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = setup("deadline");
     let tool = t.host().join("bin/tool");
     old_target(&tool, "old\n");
-    let d = promoted(&manifest(
-        "true",
-        &[("out/tool", &tool, "root", "0755")],
-        &[],
-    ));
+    let me = whoami();
+    let d = promoted(&manifest("true", &[("out/tool", &tool, &me, "0755")], &[]));
     assert!(hoststage::stage(&d, "deploy/host.rec").ok);
     let late = t.record(&d).deadline_unix + 1;
     std::env::set_var("AEP_EDE_TEST_NOW", late.to_string());
@@ -376,4 +394,62 @@ fn the_deadline_closes_confirm_and_the_sweep_reverts() {
     assert_eq!(fs::read_to_string(&tool).unwrap(), "old\n");
     assert_eq!(t.record(&d).state, "reverted");
     std::env::remove_var("AEP_EDE_TEST_NOW");
+}
+
+#[test]
+fn aep_sec_010_hoststage_hardening_blocks_elevation_traversal_symlinks_setuid_and_root_exec() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = setup("sec010");
+    let tool = t.host().join("bin/tool");
+    let me = whoami();
+    // 1. Check that manifest check never runs as uid 0 (root).
+    let d = promoted(&manifest(
+        "test \"$(id -u)\" -ne 0",
+        &[("out/tool", &tool, &me, "0755")],
+        &[],
+    ));
+    let r = hoststage::stage(&d, "deploy/host.rec");
+    assert!(r.ok, "manifest check must run unprivileged: {}", r.render());
+    // 2. Unsetting ONLY AEP_AGENT_ID while AEP_AGENT_KEY remains set MUST NOT elevate to operator.
+    let saved_agent = std::env::var("AEP_AGENT_ID").unwrap();
+    std::env::remove_var("AEP_AGENT_ID");
+    let spoof = hoststage::stage_confirm(&d);
+    assert_eq!(
+        spoof.code,
+        "identity",
+        "unsetting only AEP_AGENT_ID with AEP_AGENT_KEY set must be refused: {}",
+        spoof.render()
+    );
+    t.act_as(&saved_agent);
+    // 3. stage_status rejects path traversal draft IDs and foreign agents.
+    let trav = hoststage::stage_status("../../etc/passwd");
+    assert_eq!(trav.code, "draft_id_grammar", "{}", trav.render());
+    t.register("other-agent", true);
+    t.act_as("other-agent");
+    let foreign = hoststage::stage_status(&d);
+    assert_eq!(foreign.code, "draft_foreign_agent", "{}", foreign.render());
+    t.act_as(&saved_agent);
+    // 4. Symlink target inside allowed stage_targets is refused by judge.
+    let victim = t.base.join("outside-victim");
+    fs::write(&victim, "keep\n").unwrap();
+    let link_target = t.host().join("bin/evil-link");
+    std::os::unix::fs::symlink(&victim, &link_target).unwrap();
+    let d_link = promoted(&manifest(
+        "true",
+        &[("out/tool", &link_target, &me, "0755")],
+        &[],
+    ));
+    let r_link = hoststage::stage(&d_link, "deploy/host.rec");
+    assert_eq!(r_link.code, "stage_targets", "{}", r_link.render());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep\n");
+    // 5. Setuid mode 4755 is refused by manifest parser.
+    let suid_target = t.host().join("bin/suid-tool");
+    let d_suid = promoted(&manifest(
+        "true",
+        &[("out/tool", &suid_target, &me, "4755")],
+        &[],
+    ));
+    let r_suid = hoststage::stage(&d_suid, "deploy/host.rec");
+    assert_eq!(r_suid.code, "stage_manifest", "{}", r_suid.render());
+    assert!(!suid_target.exists());
 }

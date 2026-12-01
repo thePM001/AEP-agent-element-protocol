@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-const USAGE: &str = "usage: aep-ede seed <owner/repo> [branch] | diff <draft> | scan <draft> | promote <draft> -m <message> | refresh <draft> | status <draft> | path <draft> | expire <draft>
+const USAGE: &str = "usage: aep-ede seed <owner/repo> [branch] | diff <draft> | scan <draft> | verify <draft> | promote <draft> -m <message> | refresh <draft> | status <draft> | path <draft> | expire <draft>
        aep-ede profile init <agent-id> <owner/repo>... | profile check | agent keygen <seed-file> | agent register <agent-id> <public-hex> | sweep | ledger-check
        aep-ede stage <draft> <manifest> | stage-check <draft> | stage-revert <draft> | stage-confirm <draft> | stage-status <draft>
 Every verb proves the agent of AEP_AGENT_ID with the signing seed in the file AEP_AGENT_KEY against the key the operator registered.
@@ -112,6 +112,7 @@ fn main() {
         "seed" => aep_ede::seed(draft, args.get(2).map(|s| s.as_str()).unwrap_or("")),
         "diff" => aep_ede::diff(draft),
         "scan" => aep_ede::scan(draft),
+        "verify" => aep_ede::verify(draft),
         "refresh" => aep_ede::refresh(draft),
         "status" => aep_ede::status(draft),
         "expire" => aep_ede::expire(draft),

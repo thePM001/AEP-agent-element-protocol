@@ -758,7 +758,7 @@ impl VerdictMemory {
                         reason: wall.reason,
                     })
                     .collect();
-                if let Ok(mut memo) = self.memo.try_lock() {
+                if let Ok(mut memo) = self.memo.lock() {
                     if memo.insert(key, rows) {
                         self.stats.memo_stored.fetch_add(1, Ordering::Relaxed);
                     }
@@ -766,7 +766,16 @@ impl VerdictMemory {
             }
         }
         let size = note.plaintext.len() as u64;
-        if self.stats.queued_bytes.load(Ordering::SeqCst) + size > QUEUE_MAX_BYTES {
+        // Atomically reserve queue bytes so concurrent callers cannot exceed QUEUE_MAX_BYTES.
+        if self
+            .stats
+            .queued_bytes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                let next = cur.checked_add(size)?;
+                (next <= QUEUE_MAX_BYTES).then_some(next)
+            })
+            .is_err()
+        {
             self.stats.dropped.fetch_add(1, Ordering::SeqCst);
             return;
         }
@@ -780,9 +789,9 @@ impl VerdictMemory {
             at_unix: note.at_unix,
             closed: closed_label(note.closed),
         };
-        // The bytes are counted before the note is in the queue, so the writer never
-        // takes a note whose bytes are not counted yet.
-        self.stats.queued_bytes.fetch_add(size, Ordering::SeqCst);
+        // Increment enqueued ahead of try_send so queue_depth never transiently drops to 0
+        // while a note is in flight (AEP-SEC-010 WP1).
+        self.stats.enqueued.fetch_add(1, Ordering::SeqCst);
         let sent = match self.sender.lock() {
             Ok(sender) => match sender.as_ref() {
                 Some(s) => match s.try_send(queued) {
@@ -795,14 +804,14 @@ impl VerdictMemory {
             Err(_) => None,
         };
         match sent {
-            Some(true) => {
-                self.stats.enqueued.fetch_add(1, Ordering::SeqCst);
-            }
+            Some(true) => {}
             Some(false) => {
+                self.stats.enqueued.fetch_sub(1, Ordering::SeqCst);
                 self.stats.queued_bytes.fetch_sub(size, Ordering::SeqCst);
                 self.stats.dropped.fetch_add(1, Ordering::SeqCst);
             }
             None => {
+                self.stats.enqueued.fetch_sub(1, Ordering::SeqCst);
                 self.stats.queued_bytes.fetch_sub(size, Ordering::SeqCst);
                 self.stats.failed.fetch_add(1, Ordering::SeqCst);
             }
@@ -898,8 +907,7 @@ impl Drop for VerdictMemory {
 
 impl PureWallMemo for VerdictMemory {
     fn replay(&self, family: &str, input: &str) -> Option<Vec<AdmitWall>> {
-        // A memo that is busy or broken is a miss. The rows are computed then.
-        let memo = self.memo.try_lock().ok()?;
+        let memo = self.memo.lock().ok()?;
         let rows = memo.get(&MemoKey::of(family, input.as_bytes()))?;
         drop(memo);
         self.stats.memo_replayed.fetch_add(1, Ordering::Relaxed);
@@ -949,6 +957,37 @@ fn env_is(name: &str, value: &str) -> bool {
     std::env::var(name).is_ok_and(|found| found.trim() == value)
 }
 
+/// True when existing anchored heads or persisted `.lmlog` files already exist for this node.
+fn has_existing_memory_state(data_dir: &Path, db: &Arc<Mutex<Connection>>) -> bool {
+    let has_heads = db
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM lattice_memory_heads", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .ok()
+        })
+        .unwrap_or(0)
+        > 0;
+    if has_heads {
+        return true;
+    }
+    let dir = memory_dir(data_dir);
+    std::fs::read_dir(&dir)
+        .ok()
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e == "lmlog" || e == "lmsnap")
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// Start the memory of a node. A node whose memory cannot be opened runs without it:
 /// no verdict changes and none is recorded, and the health answer names the error.
 pub fn start_for(data_dir: &Path, db: &Arc<Mutex<Connection>>) -> MemoryStart {
@@ -957,6 +996,19 @@ pub fn start_for(data_dir: &Path, db: &Arc<Mutex<Connection>>) -> MemoryStart {
             memory: None,
             status: "off",
             error: None,
+        };
+    }
+    let key_path = data_dir.join(KEY_FILE);
+    if !key_path.exists() && has_existing_memory_state(data_dir, db) {
+        let error = MemoryError::Corrupt(format!(
+            "{} is missing while anchored Lattice Memory state already exists; refusing to generate a new key",
+            key_path.display()
+        ));
+        tracing::warn!(error = %error, "lattice memory is not open: missing key with existing state");
+        return MemoryStart {
+            memory: None,
+            status: "error",
+            error: Some(error.to_string()),
         };
     }
     let opened = MemoryKey::load_or_create(data_dir)

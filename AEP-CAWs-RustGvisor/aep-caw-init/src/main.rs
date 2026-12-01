@@ -18,6 +18,8 @@ use std::io::Write;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use rustix::process::{wait, WaitOptions};
 
@@ -25,6 +27,32 @@ use rustix::process::{wait, WaitOptions};
 const EXIT_NOT_STARTED: u8 = 127;
 /// Exit code of a call with wrong arguments or a relay that cannot listen.
 const EXIT_USAGE: u8 = 64;
+/// Maximum concurrent relay worker connections to prevent unbounded thread spawning.
+const MAX_RELAY_CONNECTIONS: usize = 64;
+
+struct RelayPermit {
+    active: Arc<AtomicUsize>,
+}
+
+impl RelayPermit {
+    fn try_acquire(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let cap = limit.max(1);
+        active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                (cur < cap).then_some(cur + 1)
+            })
+            .ok()
+            .map(|_| Self {
+                active: Arc::clone(active),
+            })
+    }
+}
+
+impl Drop for RelayPermit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// One parsed call.
 #[derive(Debug, PartialEq, Eq)]
@@ -99,9 +127,17 @@ fn main() -> ExitCode {
             }
         };
         std::thread::spawn(move || {
+            let active = Arc::new(AtomicUsize::new(0));
             for stream in listener.incoming().flatten() {
+                let Some(permit) = RelayPermit::try_acquire(&active, MAX_RELAY_CONNECTIONS) else {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                };
                 let socket = socket.clone();
-                std::thread::spawn(move || relay(stream, &socket));
+                std::thread::spawn(move || {
+                    let _permit = permit;
+                    relay(stream, &socket);
+                });
             }
         });
     }
@@ -211,5 +247,18 @@ mod tests {
         server.join().expect("server");
         relayed.join().expect("relay");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn aep_sec_010_relay_permit_caps_concurrent_connections_and_releases_on_drop() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let p1 = RelayPermit::try_acquire(&active, 2).expect("slot 1");
+        let p2 = RelayPermit::try_acquire(&active, 2).expect("slot 2");
+        assert!(RelayPermit::try_acquire(&active, 2).is_none());
+        drop(p1);
+        let p3 = RelayPermit::try_acquire(&active, 2).expect("slot freed");
+        drop(p2);
+        drop(p3);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
     }
 }

@@ -143,14 +143,46 @@ pub fn clone(
     Ok((base, config))
 }
 
+/// Linux O_NOFOLLOW flag for OpenOptionsExt::custom_flags.
+#[cfg(target_arch = "aarch64")]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(not(target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o400000;
+
 /// Put back the configuration of the seed and empty the info folder.
 pub fn restore(r: &Record, config: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let gd = r.git_dir();
-    if !gd.is_dir() {
-        return Err("the git folder of the draft is missing".into());
+    let gd_meta = fs::symlink_metadata(&gd)
+        .map_err(|_| "the git folder of the draft is missing".to_string())?;
+    if !gd_meta.file_type().is_dir() {
+        return Err("the git folder of the draft must be a real directory".into());
     }
-    fs::write(gd.join("config"), config).map_err(|e| format!("git config: {}", e))?;
-    let _ = fs::remove_dir_all(gd.join("info"));
+    let cfg_path = gd.join("config");
+    if let Ok(m) = fs::symlink_metadata(&cfg_path) {
+        if !m.file_type().is_file() {
+            return Err("git config must be a plain file, never a symbolic link".into());
+        }
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(&cfg_path)
+        .map_err(|e| format!("git config: {}", e))?;
+    f.write_all(config)
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("git config: {}", e))?;
+    let info = gd.join("info");
+    if let Ok(m) = fs::symlink_metadata(&info) {
+        if m.file_type().is_symlink() {
+            let _ = fs::remove_file(&info);
+        } else if m.file_type().is_dir() {
+            let _ = fs::remove_dir_all(&info);
+        }
+    }
     let _ = fs::remove_file(gd.join("objects").join("info").join("alternates"));
     let _ = fs::remove_file(gd.join("objects").join("info").join("http-alternates"));
     let _ = fs::remove_file(r.tree().join(".git"));

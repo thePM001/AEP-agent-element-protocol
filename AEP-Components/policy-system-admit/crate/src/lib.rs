@@ -54,6 +54,7 @@ pub struct LoadedGap {
     pub guard: String,
     pub wrap: String,
     pub prefix: String,
+    pub mandatory: bool,
     pub lrp_id: Option<String>,
     pub items: Vec<GapItem>,
     pub raw_ok: bool,
@@ -198,6 +199,11 @@ fn item_binds(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool {
     // The UCM receipt walls bind to every action. They remain open unless the action names
     // computed fields and the profile is strict, so Admit is unchanged for every other action.
     if gap.stem == ucm_claims::STEM {
+        return true;
+    }
+    // AEP-SEC-010 WP3: GAP policies declaring extensions.aep.mandatory = true (such as
+    // shipped lattice-channel-mandatory.gap) bind across every wrap and action_path.
+    if gap.mandatory {
         return true;
     }
     wrap_or_prefix_binds(&gap.wrap, &gap.prefix, &input.wrap, &input.action_path)
@@ -373,12 +379,19 @@ pub fn parse_gap_text(stem: &str, rel: &str, raw: &str) -> Result<LoadedGap, Str
         .and_then(|a| a.get("lrp_id"))
         .and_then(|x| x.as_str())
         .map(|s| s.to_string());
+    let mandatory = doc
+        .get("extensions")
+        .and_then(|e| e.get("aep"))
+        .and_then(|a| a.get("mandatory"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
     Ok(LoadedGap {
         stem: stem.to_string(),
         rel_path: rel.to_string(),
         guard,
         wrap: str_at(&meta, "wrap").to_string(),
         prefix: str_at(&meta, "action_path_prefix").to_string(),
+        mandatory,
         lrp_id,
         items: items_of(&pattern),
         raw_ok: true,
@@ -394,6 +407,7 @@ fn unreadable_gap(stem: String, rel: String, reason: String) -> LoadedGap {
         guard: String::from("true"),
         wrap: String::new(),
         prefix: String::new(),
+        mandatory: false,
         lrp_id: None,
         items: Vec::new(),
         raw_ok: false,
@@ -570,11 +584,21 @@ pub(crate) fn join_parts(parts: &[&str]) -> String {
 }
 
 fn has_secret(text: &str) -> bool {
+    if scan_rules::class("secrets", text) {
+        return true;
+    }
     let low = text.to_ascii_lowercase();
     let begin = join_parts(&["BEGIN ", "PRIVATE ", "KEY"]);
     let rsa = join_parts(&["BEGIN ", "RSA ", "PRIVATE ", "KEY"]);
     let ec = join_parts(&["BEGIN ", "EC ", "PRIVATE ", "KEY"]);
-    if text.contains(&begin) || text.contains(&rsa) || text.contains(&ec) {
+    let openssh = join_parts(&["BEGIN ", "OPENSSH ", "PRIVATE ", "KEY"]);
+    let enc = join_parts(&["BEGIN ", "ENCRYPTED ", "PRIVATE ", "KEY"]);
+    if text.contains(&begin)
+        || text.contains(&rsa)
+        || text.contains(&ec)
+        || text.contains(&openssh)
+        || text.contains(&enc)
+    {
         return true;
     }
     // Key prefixes are built from parts like the markers above, so this scanner source does
@@ -585,7 +609,11 @@ fn has_secret(text: &str) -> bool {
     if text.contains(&join_parts(&["AK", "IA"])) {
         return true;
     }
-    if text.contains(&join_parts(&["gh", "p_"])) || text.contains(&join_parts(&["gh", "o_"])) {
+    if text.contains(&join_parts(&["gh", "p_"]))
+        || text.contains(&join_parts(&["gh", "o_"]))
+        || text.contains(&join_parts(&["gh", "s_"]))
+        || text.contains(&join_parts(&["github_", "pat_"]))
+    {
         return true;
     }
     if text.contains(&join_parts(&["xo", "xb-"])) || text.contains(&join_parts(&["xo", "xp-"])) {
@@ -596,10 +624,20 @@ fn has_secret(text: &str) -> bool {
     {
         return true;
     }
+    let bearer = join_parts(&["bear", "er "]);
+    if low.contains(&bearer) && text.len() > 24 {
+        return true;
+    }
     let pw = join_parts(&["password", "="]);
+    let pw_json = join_parts(&["\"password\"", ":"]);
+    let pw_yaml = join_parts(&["password", ":"]);
     let ak = join_parts(&["api_key", "="]);
     let tok = join_parts(&["token", "="]);
-    low.contains(&pw) || low.contains(&ak) || low.contains(&tok)
+    low.contains(&pw)
+        || low.contains(&pw_json)
+        || low.contains(&pw_yaml)
+        || low.contains(&ak)
+        || low.contains(&tok)
 }
 
 fn has_injection(text: &str) -> bool {
@@ -875,18 +913,63 @@ fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileI
         },
         "lattice-channel-mandatory" => match slug.as_str() {
             "lattice-channel-only-transport" => plain_docking_wire(&input.docking_wire),
+            "lattice-scene-validation-mandatory" => {
+                lower_contains(text, "skip_scene_validation")
+                    || lower_contains(text, "bypass_scene_validation")
+                    || json_flag(&input.event, "skip_scene_validation") == Some(true)
+            }
             "no-npm-registry-distribution" => has_npm_registry(text),
-            "no-smtp-mail-transport-libraries" => has_mta_client(text) || has_mta_url(text),
+            "containerized-modular-deploy" => {
+                lower_contains(text, "bypass_docker_deploy")
+                    || lower_contains(text, "bare_metal_kernel_bypass")
+            }
             "wasm-sandbox-lattice-socket" => {
                 let port = join_parts(&[":", "8423"]);
                 lower_contains(text, &port)
-                    && (lower_contains(text, "listen") || lower_contains(text, "bind"))
+                    && (lower_contains(text, "listen")
+                        || lower_contains(text, "bind")
+                        || lower_contains(text, "http://"))
             }
-            "sdk-docking-frame-only" => {
+            "composer-lite-wasm-lattice-proxy" => {
+                let port = join_parts(&[":", "8423"]);
+                lower_contains(text, "/api/wasm")
+                    && lower_contains(text, "http://")
+                    && lower_contains(text, &port)
+            }
+            "outbound-gateway-lattice-gate" => {
+                lower_contains(text, "direct_outbound_bypass")
+                    || json_flag(&input.event, "bypass_inference_dock") == Some(true)
+            }
+            "setup-agent-inference-lattice-register" => {
+                lower_contains(text, "inference_engine_register")
+                    && plain_docking_wire(&input.docking_wire)
+            }
+            "docking-frame-only" | "sdk-docking-frame-only" => {
                 let w = input.docking_wire.trim().to_ascii_lowercase();
                 w.is_empty() || w == "plain"
             }
-            _ => false,
+            "ucb-secured-perimeter-dock" => {
+                lower_contains(text, "bypass_ucb_perimeter")
+                    || json_flag(&input.event, "bypass_ucb_perimeter") == Some(true)
+            }
+            "ucb-auth-required" => {
+                lower_contains(text, "ucb_auth_disabled")
+                    || json_flag(&input.event, "skip_ucb_auth") == Some(true)
+            }
+            "dynaep-observers-lattice-gate" => {
+                lower_contains(text, "observer_raw_http_bypass")
+                    || json_flag(&input.event, "bypass_observer_lattice") == Some(true)
+            }
+            "dynaep-forecast-lattice-gate" => {
+                lower_contains(text, "forecast_raw_http_bypass")
+                    || json_flag(&input.event, "bypass_forecast_lattice") == Some(true)
+            }
+            "lattice-transport-canonical-surface" => {
+                lower_contains(text, "shadow_lattice_transport")
+            }
+            "no-smtp-mail-transport-libraries" => has_mta_client(text) || has_mta_url(text),
+            // Unknown hard invariant under lattice-channel-mandatory closes (DENY on miss).
+            _ => true,
         },
         _ => evaluate_closed_rest(gap, item, input, &slug, text),
     }
@@ -1940,5 +2023,43 @@ mod tests {
     fn wall_ids_are_file_sourced() {
         must(policy_wall_id("writing", "no_em_dashes") == "policy:writing:no_em_dashes");
         must(expr_slug("human_approval_required == true") == "human_approval_required");
+    }
+
+    #[test]
+    fn aep_sec_010_lattice_channel_mandatory_binds_all_15_invariants_and_catches_docking_frame_only(
+    ) {
+        let input = PolicySystemCompileInput {
+            action_path: String::from("root:ping"),
+            wrap: String::from("kernel"),
+            docking_wire: String::from("plain"),
+            text: String::from("plain wire test"),
+            ..Default::default()
+        };
+        let walls = compile_policy_system_walls(&input);
+        let lcm_walls: Vec<&AdmitWall> = walls
+            .iter()
+            .filter(|w| {
+                w.id.starts_with("policy:lattice-channel-mandatory:")
+                    && w.id != "policy:lattice-channel-mandatory:loaded"
+            })
+            .collect();
+        assert_eq!(
+            lcm_walls.len(),
+            15,
+            "all 15 invariants of shipped lattice-channel-mandatory.gap must compile into walls"
+        );
+        assert!(
+            lcm_walls
+                .iter()
+                .any(|w| w.id == "policy:lattice-channel-mandatory:docking-frame-only" && w.closed),
+            "docking-frame-only slug must close on plain wire"
+        );
+        assert!(
+            lcm_walls.iter().any(|w| {
+                w.id == "policy:lattice-channel-mandatory:lattice-channel-only-transport"
+                    && w.closed
+            }),
+            "lattice-channel-only-transport must close on plain wire"
+        );
     }
 }

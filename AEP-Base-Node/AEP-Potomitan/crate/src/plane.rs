@@ -1,10 +1,12 @@
 //! POTOMITAN mesh packet plane: inject, forward and deliver.
 
 use crate::packet::{hop_limit_allows_forward, MeshPacket, PacketError};
+use crate::peer::MeshPeer;
 use crate::routing::RoutingTable;
 use crate::transport::MeshTransport;
 use crate::PlaneProof;
-use std::collections::BTreeSet;
+use aep_lattice_crypto::SignKeypair;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use crate::transport::PlaneError;
 
@@ -21,16 +23,66 @@ impl From<PacketError> for PlaneError {
     }
 }
 
+/// 64-sequence sliding replay window per source node (AEP-SEC-010 WP2).
+#[derive(Debug, Default, Clone, Copy)]
+struct ReplayWindow {
+    highest: u64,
+    mask: u64,
+}
+
+impl ReplayWindow {
+    fn check_and_record(&mut self, seq: u64) -> bool {
+        if seq == 0 {
+            return false;
+        }
+        if self.highest == 0 {
+            self.highest = seq;
+            self.mask = 1;
+            return true;
+        }
+        if seq > self.highest {
+            let shift = seq - self.highest;
+            self.mask = if shift >= 64 {
+                1
+            } else {
+                (self.mask << shift) | 1
+            };
+            self.highest = seq;
+            return true;
+        }
+        let delta = self.highest - seq;
+        if delta >= 64 {
+            return false;
+        }
+        let bit = 1u64 << delta;
+        if (self.mask & bit) != 0 {
+            return false;
+        }
+        self.mask |= bit;
+        true
+    }
+}
+
 pub struct MeshPacketPlane<T: MeshTransport> {
     pub local_node_id: String,
     pub routing: RoutingTable,
     pub transport: T,
     next_seq: u64,
     inbox: Vec<MeshPacket>,
-    /// Endpoints of known peers whose datagrams this plane accepted.
+    /// Optional local ML-DSA-65 signing keypair used to authenticate outbound packets.
+    signer: Option<SignKeypair>,
+    /// Registered peer ML-DSA-65 public keys keyed by peer `node_id`.
+    peer_keys: BTreeMap<String, Vec<u8>>,
+    /// Per-source replay windows blocking duplicate or stale sequence numbers.
+    replay: BTreeMap<String, ReplayWindow>,
+    /// Endpoints of known peers whose ML-DSA-65 signatures this plane cryptographically verified.
     proven_senders: BTreeSet<String>,
     /// Datagrams dropped because the sender is not a known peer.
     dropped_unknown_sender: u64,
+    /// Datagrams dropped because ML-DSA-65 signature verification failed.
+    dropped_unauthenticated: u64,
+    /// Datagrams dropped because their sequence number failed replay checks.
+    dropped_replay: u64,
 }
 
 impl<T: MeshTransport> MeshPacketPlane<T> {
@@ -41,13 +93,48 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
             transport,
             next_seq: 1,
             inbox: Vec::new(),
+            signer: None,
+            peer_keys: BTreeMap::new(),
+            replay: BTreeMap::new(),
             proven_senders: BTreeSet::new(),
             dropped_unknown_sender: 0,
+            dropped_unauthenticated: 0,
+            dropped_replay: 0,
         }
     }
 
-    /// What this plane proved: it is bound, how many known peers reached it and how
-    /// many routes it holds. A peer that left the routing table no longer counts.
+    /// Attach a local ML-DSA-65 signing keypair for outbound packet authentication.
+    pub fn with_signer(mut self, signer: SignKeypair) -> Self {
+        self.signer = Some(signer);
+        self
+    }
+
+    /// Replace the local ML-DSA-65 signing keypair on an already-bound plane.
+    pub fn set_signer(&mut self, signer: SignKeypair) {
+        self.signer = Some(signer);
+    }
+
+    /// Register a peer's ML-DSA-65 public key (raw bytes) for inbound signature verification.
+    pub fn register_peer_key(&mut self, node_id: impl Into<String>, public_key: Vec<u8>) {
+        self.peer_keys.insert(node_id.into(), public_key);
+    }
+
+    /// Register every peer's hex-encoded ML-DSA-65 public key from a peer list.
+    pub fn register_peers(&mut self, peers: &[MeshPeer]) {
+        for p in peers {
+            if let Some(ref hex_pk) = p.public_key_hex {
+                if let Ok(pk) = hex::decode(hex_pk.trim()) {
+                    if !pk.is_empty() {
+                        self.peer_keys.insert(p.node_id.clone(), pk);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What this plane proved: it is bound, how many known peers passed ML-DSA-65
+    /// verification and how many routes it holds. A peer that left the routing table
+    /// no longer counts.
     pub fn proof(&self) -> PlaneProof {
         let proven = self
             .proven_senders
@@ -66,6 +153,16 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
         self.dropped_unknown_sender
     }
 
+    /// Datagrams dropped because ML-DSA-65 signature verification failed.
+    pub fn dropped_unauthenticated(&self) -> u64 {
+        self.dropped_unauthenticated
+    }
+
+    /// Datagrams dropped by the per-source replay window.
+    pub fn dropped_replay(&self) -> u64 {
+        self.dropped_replay
+    }
+
     pub fn set_routing(&mut self, routing: RoutingTable) {
         self.routing = routing;
     }
@@ -74,6 +171,9 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
         let mut pkt = MeshPacket::new(self.local_node_id.clone(), dst, payload)?;
         pkt.seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
+        if let Some(ref signer) = self.signer {
+            pkt.sign_with(signer)?;
+        }
         let seq = pkt.seq;
         if dst == self.local_node_id {
             self.inbox.push(pkt);
@@ -83,8 +183,9 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
         Ok(seq)
     }
 
-    /// Next packet for this node. A datagram whose sender is not the next hop endpoint
-    /// of a known peer is dropped before its bytes are decoded.
+    /// Next packet for this node. Enforces known peer endpoint, ML-DSA-65 signature
+    /// verification against registered peer public keys and a 64-slot replay window.
+    /// Only cryptographically verified ML-DSA-65 peers increment `proven_peers`.
     pub fn poll(&mut self) -> Result<Option<MeshPacket>, PlaneError> {
         if !self.inbox.is_empty() {
             return Ok(Some(self.inbox.remove(0)));
@@ -97,8 +198,28 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
                     return Ok(None);
                 }
                 let pkt = MeshPacket::decode(&bytes)?;
+                let mut crypto_verified = false;
+                if let Some(pk) = self.peer_keys.get(&pkt.src) {
+                    if !pkt.verify_with(pk) {
+                        self.dropped_unauthenticated =
+                            self.dropped_unauthenticated.saturating_add(1);
+                        return Ok(None);
+                    }
+                    crypto_verified = true;
+                }
+                if !self
+                    .replay
+                    .entry(pkt.src.clone())
+                    .or_default()
+                    .check_and_record(pkt.seq)
+                {
+                    self.dropped_replay = self.dropped_replay.saturating_add(1);
+                    return Ok(None);
+                }
                 let outcome = self.ingest(pkt)?;
-                self.proven_senders.insert(from);
+                if crypto_verified {
+                    self.proven_senders.insert(from);
+                }
                 match outcome {
                     ForwardOutcome::DeliveredLocal => Ok(self.inbox.pop()),
                     ForwardOutcome::DroppedHopLimit => Ok(None),
@@ -213,16 +334,21 @@ mod tests {
     #[test]
     fn known_peer_proves_the_plane_until_it_leaves() {
         let fabric = MemoryFabric::new();
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
+        let mut peer_a = peer("a");
+        peer_a.public_key_hex = Some(hex::encode(&kp_a.public));
         let mut a = MeshPacketPlane::new(
             "a".into(),
             MemoryTransport::bind(fabric.clone(), "a"),
             RoutingTable::rebuild_from_peers(&[peer("b")]),
-        );
+        )
+        .with_signer(kp_a);
         let mut b = MeshPacketPlane::new(
             "b".into(),
             MemoryTransport::bind(fabric, "b"),
-            RoutingTable::rebuild_from_peers(&[peer("a")]),
+            RoutingTable::rebuild_from_peers(&[peer_a.clone()]),
         );
+        b.register_peers(&[peer_a]);
         let before = b.proof();
         assert!(before.bound);
         assert_eq!(before.proven_peers, 0);
@@ -233,6 +359,69 @@ mod tests {
         assert_eq!(b.proof().proven_peers, 1);
         b.set_routing(RoutingTable::new());
         assert!(!b.proof().authenticated(), "a left the peer list");
+    }
+
+    #[test]
+    fn unsigned_forged_and_replayed_packets_never_authenticate_plane() {
+        let fabric = MemoryFabric::new();
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
+        let kp_evil = aep_lattice_crypto::generate_sign_keypair();
+
+        // 1. Unsigned packet from known endpoint never counts as authenticated.
+        let mut raw_a = MeshPacketPlane::new(
+            "a".into(),
+            MemoryTransport::bind(fabric.clone(), "a"),
+            RoutingTable::rebuild_from_peers(&[peer("b")]),
+        );
+        let mut b_unkeyed = MeshPacketPlane::new(
+            "b".into(),
+            MemoryTransport::bind(fabric.clone(), "b"),
+            RoutingTable::rebuild_from_peers(&[peer("a")]),
+        );
+        raw_a.send("b", b"unsigned".to_vec()).expect("send");
+        let _ = b_unkeyed.poll().expect("poll");
+        assert!(
+            !b_unkeyed.proof().authenticated(),
+            "unsigned UDP source match must never report authenticated"
+        );
+
+        // 2. Registered peer key refuses forged signatures and replayed sequence numbers.
+        let fabric2 = MemoryFabric::new();
+        let mut peer_a = peer("a");
+        peer_a.public_key_hex = Some(hex::encode(&kp_a.public));
+        let mut b_strict = MeshPacketPlane::new(
+            "b".into(),
+            MemoryTransport::bind(fabric2.clone(), "b"),
+            RoutingTable::rebuild_from_peers(&[peer_a.clone()]),
+        );
+        b_strict.register_peers(&[peer_a]);
+
+        let mut spoof = MemoryTransport::bind(fabric2.clone(), "a");
+        let mut forged = MeshPacket::new("a", "b", b"forged".to_vec()).expect("pkt");
+        forged.seq = 1;
+        forged.sign_with(&kp_evil).expect("sign evil");
+        spoof
+            .send_datagram("mem://b", &forged.encode().expect("enc"))
+            .expect("send forged");
+        assert!(b_strict.poll().expect("poll").is_none());
+        assert_eq!(b_strict.dropped_unauthenticated(), 1);
+        assert!(!b_strict.proof().authenticated());
+
+        let mut valid = MeshPacket::new("a", "b", b"legit".to_vec()).expect("pkt");
+        valid.seq = 2;
+        valid.sign_with(&kp_a).expect("sign a");
+        let wire = valid.encode().expect("enc");
+        spoof.send_datagram("mem://b", &wire).expect("send legit");
+        assert_eq!(
+            b_strict.poll().expect("poll").expect("pkt").payload,
+            b"legit"
+        );
+        assert!(b_strict.proof().authenticated());
+
+        // Exact replay of seq=2 must be dropped.
+        spoof.send_datagram("mem://b", &wire).expect("replay");
+        assert!(b_strict.poll().expect("poll").is_none());
+        assert_eq!(b_strict.dropped_replay(), 1);
     }
 
     #[test]

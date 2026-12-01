@@ -76,7 +76,7 @@ pub fn validate_foreign_ingest(body: &ForeignIngestBody) -> ValidationResult {
 
 pub fn validate_foreign_ingest_with_profile(
     body: &ForeignIngestBody,
-    prior_fingerprints: &[u32],
+    prior_fingerprints: &[String],
     profile: PredicateProfile,
 ) -> ValidationResult {
     let payload = effective_payload(body);
@@ -105,7 +105,7 @@ pub fn validate_foreign_ingest_with_profile(
 
 pub fn validate_foreign_ingest_with_context(
     body: &ForeignIngestBody,
-    prior_fingerprints: &[u32],
+    prior_fingerprints: &[String],
 ) -> ValidationResult {
     let raw = std::env::var("UCB_PREDICATE_PROFILE").ok();
     let profile = match parse_profile(raw.as_deref()) {
@@ -122,7 +122,7 @@ pub fn validate_foreign_ingest_with_context(
     validate_foreign_ingest_with_profile(body, prior_fingerprints, profile)
 }
 
-pub fn binding_fingerprint(payload: &serde_json::Value) -> u32 {
+pub fn binding_fingerprint(payload: &serde_json::Value) -> String {
     aep_ucb_perimeter_v1::predicates::binding_fingerprint(payload)
 }
 

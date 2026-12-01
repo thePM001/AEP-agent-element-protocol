@@ -340,13 +340,32 @@ pub fn record_dynaep_event(
     // The kernel clock freezes at the seal, which is the stamp the
     // sealed event carries, so a locally sealed frame carries no drift.
     live.set_clock_ms(sealed_ts);
+    let hub = aep_agent_control_hub::AgentControlHub::load_from_gap(&keys_dir.join("gap"))
+        .or_else(|_| {
+            aep_agent_control_hub::AgentControlHub::load_from_gap(
+                &aep_agent_control_hub::resolve_gap_root(),
+            )
+        })
+        .unwrap_or_else(|_| aep_agent_control_hub::AgentControlHub::empty());
+    let action = if !input.action_path.is_empty() {
+        input.action_path.as_str()
+    } else {
+        input
+            .payload
+            .get("action_path")
+            .or_else(|| input.payload.get("action"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(&input.event_type)
+    };
+    let hub_permitted = hub.agent_may(&input.agent_id, action);
     let dock = aep_admit_live_dock::LiveDockContext::from_open_frame(
         &input.channel_id,
         &input.agent_id,
         input.session_id.as_deref().unwrap_or("dynaep-local"),
         docking_port_name(&input.docking_port),
         &input.contract_id,
-    );
+    )
+    .with_hub_permission(hub_permitted);
     crate::envelope_admit::admit_sealed_payload_on_live_dock(&mut live, &plaintext, &dock)?;
 
     let payload_json = serde_json::to_string(&enforce_writing_payload(&input.payload))?;
@@ -449,6 +468,16 @@ mod tests {
         std::fs::write(dir.join("lattice.yaml"), lattice_yaml()).expect("lattice");
     }
 
+    fn plant_hub_gap(dir: &std::path::Path) {
+        let ref_dir = dir.join("gap").join("policies").join("reference");
+        std::fs::create_dir_all(&ref_dir).expect("hub dir");
+        std::fs::write(
+            ref_dir.join("caw-lattice-log-test.gap"),
+            "metadata:\n  wrap: caw\n  agent_permission:\n    - agent_id: agent-a\n      action: root:ping\n",
+        )
+        .expect("hub gap");
+    }
+
     fn provision_agent(dir: &std::path::Path, agent_id: &str) {
         let mut store = crate::dock_keys::AgentSignKeyStore::load(dir);
         store.provision(agent_id).expect("provision");
@@ -472,6 +501,7 @@ mod tests {
     fn record_and_export_dynaep_event() {
         let (dir, path) = temp_db();
         plant_lattice(dir.path());
+        plant_hub_gap(dir.path());
         provision_agent(dir.path(), "agent-a");
         let conn = open_lattice_db(&path).expect("open");
         let input = sample_input("root:ping");
@@ -493,6 +523,23 @@ mod tests {
             mesh.get("mtls").is_none(),
             "ledger names a minted cert: {mesh}"
         );
+    }
+
+    #[test]
+    fn record_without_hub_permission_does_not_write() {
+        let (dir, path) = temp_db();
+        plant_lattice(dir.path());
+        provision_agent(dir.path(), "agent-a");
+        let conn = open_lattice_db(&path).expect("open");
+        let input = sample_input("root:ping");
+        let contracts = crate::bootstrap_contracts_from_lrps(&[]);
+        let err = record_dynaep_event(&conn, &input, &contracts, &path).expect_err("deny");
+        assert!(
+            err.to_string().contains("hub permission denied"),
+            "expected hub permission deny, got: {err}"
+        );
+        let exported = export_dynaep_events(&conn, Some(10)).expect("export");
+        assert_eq!(exported.len(), 0);
     }
 
     #[test]

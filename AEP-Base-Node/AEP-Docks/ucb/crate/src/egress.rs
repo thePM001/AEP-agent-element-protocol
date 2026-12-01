@@ -43,9 +43,14 @@ pub fn auth_token_env_allowed(env_key: &str) -> bool {
     if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return false;
     }
-    // Default allow: UCB inject prefix, UCB auth prefix, and AEP connector tokens
-    // (AEP_SLACK_BOT_TOKEN, AEP_NOTION_TOKEN, ...). Never bare AWS_*/PATH/HOME.
-    if key.starts_with("UCB_EGRESS_") || key.starts_with("UCB_AUTH_") || key.starts_with("AEP_") {
+    // AEP-SEC-010 WP2: narrow secret env allowlist to explicit egress/auth/connector prefixes
+    // and never expose internal kernel secrets such as AEP_DOCK_SEAL_KEY or AEP_ML_DSA_*.
+    if key.starts_with("UCB_EGRESS_")
+        || key.starts_with("UCB_AUTH_")
+        || key.starts_with("AEP_CONNECTOR_")
+        || key.starts_with("AEP_SLACK_")
+        || key.starts_with("AEP_NOTION_")
+    {
         return true;
     }
     if let Ok(list) = std::env::var("UCB_EGRESS_SECRET_ENV_ALLOWLIST") {
@@ -56,6 +61,47 @@ pub fn auth_token_env_allowed(env_key: &str) -> bool {
             .any(|e| e == key);
     }
     false
+}
+
+/// Join an upstream base URL and stripped remainder path safely so trailing-slash
+/// `strip_prefix` values can never splice onto the upstream host (AEP-SEC-010 WP2).
+pub fn build_upstream_url(
+    upstream: &str,
+    strip_prefix: Option<&str>,
+    path_prefix: &str,
+    remainder_path: &str,
+) -> Result<String, String> {
+    let base_parsed =
+        reqwest::Url::parse(upstream).map_err(|e| format!("invalid upstream url: {e}"))?;
+    let strip = strip_prefix.unwrap_or(path_prefix);
+    let raw_rel = if remainder_path.starts_with(strip) {
+        remainder_path.replacen(strip, "", 1)
+    } else {
+        remainder_path.to_string()
+    };
+    if raw_rel.contains("://") || raw_rel.contains('\\') || raw_rel.contains('@') {
+        return Err("egress path contains forbidden characters".into());
+    }
+    let normalized = if raw_rel.is_empty() {
+        String::new()
+    } else if raw_rel.starts_with('/') {
+        if raw_rel.starts_with("//") {
+            return Err("egress path cannot start with double slash".into());
+        }
+        raw_rel
+    } else {
+        format!("/{raw_rel}")
+    };
+    let joined = format!("{}{}", upstream.trim_end_matches('/'), normalized);
+    let joined_parsed =
+        reqwest::Url::parse(&joined).map_err(|e| format!("invalid joined egress url: {e}"))?;
+    if joined_parsed.scheme() != base_parsed.scheme()
+        || joined_parsed.host_str() != base_parsed.host_str()
+        || joined_parsed.port_or_known_default() != base_parsed.port_or_known_default()
+    {
+        return Err("egress path attempted upstream authority splice".into());
+    }
+    Ok(joined)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -345,17 +391,12 @@ pub async fn proxy_request_isolated(
         });
     }
     check_upstream_url(&route.upstream)?;
-    let strip = route.strip_prefix.as_deref().unwrap_or(&route.path_prefix);
-    let upstream_path = if remainder_path.starts_with(strip) {
-        remainder_path.replacen(strip, "", 1)
-    } else {
-        remainder_path.to_string()
-    };
-    // Block path traversal into absolute URLs via remainder
-    if upstream_path.contains("://") || upstream_path.contains('\\') {
-        return Err("egress path contains forbidden characters".into());
-    }
-    let url = format!("{}{}", route.upstream.trim_end_matches('/'), upstream_path);
+    let url = build_upstream_url(
+        &route.upstream,
+        route.strip_prefix.as_deref(),
+        &route.path_prefix,
+        remainder_path,
+    )?;
     // The joined URL is checked again, its host resolved once and the connection pinned
     // to the checked addresses. Redirects are not followed.
     let (client, url) = pinned_client(&url).await?;
@@ -540,5 +581,39 @@ mod tests {
         assert!(match_route(&cfg, "/slackevil/x").is_none());
         let gh = match_route(&cfg, "/github/repos/x").expect("github legacy normalize");
         assert!(gh.path_prefix.contains("github"));
+    }
+
+    #[test]
+    fn aep_sec_010_blocks_internal_aep_secrets_and_trailing_slash_host_splice() {
+        assert!(!auth_token_env_allowed("AEP_DOCK_SEAL_KEY"));
+        assert!(!auth_token_env_allowed("AEP_ML_DSA_SECRET_HEX"));
+        assert!(!auth_token_env_allowed("AEP_LATTICE_TLS_KEY"));
+        assert!(auth_token_env_allowed("UCB_EGRESS_TOKEN"));
+        assert!(auth_token_env_allowed("AEP_SLACK_BOT_TOKEN"));
+
+        // Trailing-slash strip_prefix="/api/" with "/api/.evil.com" must NOT splice onto host.
+        let safe = build_upstream_url(
+            "https://target.com",
+            Some("/api/"),
+            "/api/",
+            "/api/.evil.com",
+        )
+        .expect("normalized under target.com path");
+        assert_eq!(safe, "https://target.com/.evil.com");
+        assert!(
+            build_upstream_url(
+                "https://target.com",
+                Some("/api/"),
+                "/api/",
+                "/api/@evil.com"
+            )
+            .is_err(),
+            "@ authority splice must be refused"
+        );
+        assert!(
+            build_upstream_url("https://target.com", Some("/api"), "/api", "/api//evil.com")
+                .is_err(),
+            "double-slash authority splice must be refused"
+        );
     }
 }

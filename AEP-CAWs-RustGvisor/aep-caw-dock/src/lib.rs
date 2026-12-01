@@ -34,6 +34,7 @@ use aep_base_node::{DockFrameResponse, DockVerdict, PULSE_MS};
 use aep_caw_runtime::session::{GateRequest, KernelGate};
 use aep_lattice_channel::{build_frame_for_dock, DockingPort};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 /// Contract the ping travels under.
 pub const CONTRACT: &str = "dynaep-action-lattice";
@@ -61,8 +62,17 @@ impl DockClient {
         }
     }
 
-    /// Seals the ping of one run and returns the request line for the dock.
-    fn request_line(&self) -> Result<String, String> {
+    /// Seals the run authorization request and returns the request line for the dock.
+    fn request_line(&self, request: &GateRequest<'_>) -> Result<String, String> {
+        if request.session_id.trim().is_empty() {
+            return Err("the CAW request has no session_id".to_string());
+        }
+        if request.plan_digest.trim().is_empty() {
+            return Err("the CAW request has no plan_digest".to_string());
+        }
+        if request.args.is_empty() || request.args[0].trim().is_empty() {
+            return Err("the CAW request has no command args".to_string());
+        }
         if !dock_kem_path(&self.data_dir).exists() {
             return Err(format!(
                 "the Base Node has no dock key under {}",
@@ -77,19 +87,40 @@ impl DockClient {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        // The payload names the action, the stamp of the caller and its sequence
-        // number. Admit needs both: a ping with no stamp or with the sequence zero
-        // is refused. The session and the plan digest stay out of the payload,
-        // because the text walls of Admit read a long run of digits as a card
-        // number. The stamp itself is moved past any value those walls would read
-        // that way.
+        // Bind the real (session_id, plan_digest, args) cryptographically into the sealed
+        // payload using a consonant-only SHA-256 commitment so the Base Node Admit gate and
+        // Evidence Ledger authorize and record the exact CAW execution without arbitrary
+        // shell syntax or hex digit runs tripping Admit's prose/PII text walls.
         let stamp = wall_safe_stamp(i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
+        let session_bind = wall_safe_commitment(&["session", request.session_id]);
+        let plan_bind = wall_safe_commitment(&["plan", request.plan_digest]);
+        let mut args_parts: Vec<&str> = Vec::with_capacity(request.args.len() + 1);
+        args_parts.push("args");
+        for a in request.args {
+            args_parts.push(a.as_str());
+        }
+        let args_bind = wall_safe_commitment(&args_parts);
+        let mut req_parts: Vec<&str> = Vec::with_capacity(request.args.len() + 3);
+        req_parts.push("request");
+        req_parts.push(request.session_id);
+        req_parts.push(request.plan_digest);
+        for a in request.args {
+            req_parts.push(a.as_str());
+        }
+        let request_bind = wall_safe_commitment(&req_parts);
         let payload = json!({
-            "type": "PING",
+            "type": "CAW_EXEC",
             "action_path": "root:ping",
-            "payload": {"ok": true},
+            "payload": {
+                "ok": true,
+                "caw_session_bind": session_bind,
+                "caw_plan_bind": plan_bind,
+                "caw_args_bind": args_bind,
+                "caw_request_bind": request_bind,
+                "caw_arg_count": request.args.len(),
+            },
             "timestamp": stamp,
-            "target_id": "caw",
+            "target_id": format!("caw:{session_bind}"),
             "_sequenceNumber": stamp,
         });
         let frame = build_frame_for_dock(
@@ -162,6 +193,26 @@ fn wall_safe_stamp(ms: i64) -> i64 {
     stamp
 }
 
+/// Bijective 16-consonant encoding of SHA-256 over length-prefixed parts.
+/// Contains zero digits, zero vowels and zero punctuation so arbitrary shell
+/// commands and hex plan digests never false-positive on Admit's PII/writing walls
+/// while cryptographically binding every byte of the CAW execution request.
+fn wall_safe_commitment(parts: &[&str]) -> String {
+    const ALPHABET: &[u8; 16] = b"bcdfghjkmnqrvwxz";
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push(ALPHABET[(byte >> 4) as usize] as char);
+        out.push(ALPHABET[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
 /// The reason a dock gave for a refusal, as far as the answer names one.
 fn refusal_of(answer: &str) -> String {
     match serde_json::from_str::<DockFrameResponse>(answer.trim()) {
@@ -180,8 +231,8 @@ fn refusal_of(answer: &str) -> String {
 }
 
 impl KernelGate for DockClient {
-    fn admit(&self, _request: &GateRequest<'_>) -> Result<(), String> {
-        let line = self.request_line()?;
+    fn admit(&self, request: &GateRequest<'_>) -> Result<(), String> {
+        let line = self.request_line(request)?;
         let stream = UnixStream::connect(&self.socket)
             .map_err(|e| format!("no validation dock at {}: {e}", self.socket.display()))?;
         stream
@@ -430,5 +481,89 @@ mod tests {
             .is_err_and(|e| e.contains("sign key of caw-kernel-dock")));
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn aep_sec_010_dock_binds_session_plan_digest_and_args_into_sealed_payload() {
+        use aep_lattice_channel::{open_verified_capsule, LatticeChannelFrame};
+        let dir = std::env::temp_dir().join(format!("caw-dock-{}-bind", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let kem = try_load_or_create_dock_kem(&dir).expect("dock key");
+        let sign = provision_agent_sign_key(&dir, CAW_KERNEL_DOCK_AGENT).expect("sign key");
+        let client = DockClient::new(&dir, &dir.join("validation"));
+        let args = vec![
+            "cargo".to_string(),
+            "test".to_string(),
+            "--offline".to_string(),
+        ];
+        let req = GateRequest {
+            session_id: "sess-alpha-42",
+            plan_digest: "sha256:01234567890123456789abcdef",
+            args: &args,
+        };
+        let line = client.request_line(&req).expect("request_line");
+        let parsed: serde_json::Value = serde_json::from_str(&line).expect("json");
+        let frame: LatticeChannelFrame =
+            serde_json::from_value(parsed["frame"].clone()).expect("frame");
+        let plaintext = open_verified_capsule(&frame, &kem, &sign.public).expect("open frame");
+        let body: serde_json::Value = serde_json::from_slice(&plaintext).expect("payload json");
+        assert_eq!(body["type"], "CAW_EXEC");
+        assert_eq!(body["payload"]["caw_arg_count"], 3);
+        let bind1 = body["payload"]["caw_request_bind"]
+            .as_str()
+            .expect("caw_request_bind")
+            .to_string();
+        assert_eq!(bind1.len(), 64);
+        assert_eq!(
+            body["payload"]["caw_session_bind"],
+            wall_safe_commitment(&["session", "sess-alpha-42"])
+        );
+        assert_eq!(
+            body["payload"]["caw_plan_bind"],
+            wall_safe_commitment(&["plan", "sha256:01234567890123456789abcdef"])
+        );
+        // Changing any argument, session or plan must change the sealed commitment.
+        let other_args = vec!["cargo".to_string(), "build".to_string()];
+        let line2 = client
+            .request_line(&GateRequest {
+                session_id: "sess-alpha-42",
+                plan_digest: "sha256:01234567890123456789abcdef",
+                args: &other_args,
+            })
+            .expect("request_line 2");
+        let parsed2: serde_json::Value = serde_json::from_str(&line2).expect("json 2");
+        let frame2: LatticeChannelFrame =
+            serde_json::from_value(parsed2["frame"].clone()).expect("frame 2");
+        let plaintext2 = open_verified_capsule(&frame2, &kem, &sign.public).expect("open 2");
+        let body2: serde_json::Value = serde_json::from_slice(&plaintext2).expect("payload 2");
+        assert_ne!(body2["payload"]["caw_request_bind"], bind1);
+        assert_ne!(
+            body2["payload"]["caw_args_bind"],
+            body["payload"]["caw_args_bind"]
+        );
+        // Empty session_id, plan_digest or args must be refused.
+        assert!(client
+            .request_line(&GateRequest {
+                session_id: "",
+                plan_digest: "sha256:abc",
+                args: &args,
+            })
+            .is_err());
+        assert!(client
+            .request_line(&GateRequest {
+                session_id: "s1",
+                plan_digest: "",
+                args: &args,
+            })
+            .is_err());
+        assert!(client
+            .request_line(&GateRequest {
+                session_id: "s1",
+                plan_digest: "sha256:abc",
+                args: &[],
+            })
+            .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

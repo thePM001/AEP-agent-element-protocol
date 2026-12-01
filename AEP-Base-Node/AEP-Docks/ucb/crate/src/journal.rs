@@ -194,7 +194,7 @@ impl DiffJournal {
         Ok(last)
     }
 
-    pub fn prior_fingerprints(&self, limit: usize) -> Vec<u32> {
+    pub fn prior_fingerprints(&self, limit: usize) -> Vec<String> {
         read_entries(&self.path)
             .into_iter()
             .rev()
@@ -273,15 +273,16 @@ fn last_digest(entries: &[DiffRecord]) -> Option<&str> {
     }
 }
 
-fn parse_fingerprint(value: Option<Value>) -> Option<u32> {
+fn parse_fingerprint(value: Option<Value>) -> Option<String> {
     let v = value?;
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
     if let Some(n) = v.as_u64() {
-        return Some(n as u32);
+        return Some(n.to_string());
     }
-    if let Some(n) = v.as_i64() {
-        return Some(n as u32);
-    }
-    v.as_str()?.parse().ok()
+    v.as_i64().map(|n| n.to_string())
 }
 
 fn read_entries(path: &Path) -> Vec<DiffRecord> {

@@ -24,6 +24,23 @@ use std::thread::{self, ThreadId};
 extern "C" {
     fn getresuid(ruid: *mut u32, euid: *mut u32, suid: *mut u32) -> i32;
     fn setresuid(ruid: u32, euid: u32, suid: u32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Send SIGKILL to an entire process group (-pgid) when a timed child expires.
+pub fn kill_process_group(pgid: u32) {
+    if pgid == 0 {
+        return;
+    }
+    if let Ok(p) = i32::try_from(pgid) {
+        // SAFETY: kill(-p, SIGKILL) takes integer arguments only.
+        let _ = unsafe { kill(-p, 9) };
+    }
+}
+
+/// Current effective user id of this process.
+pub fn effective_uid() -> u32 {
+    resuid().1
 }
 
 const KEEP: u32 = u32::MAX;
