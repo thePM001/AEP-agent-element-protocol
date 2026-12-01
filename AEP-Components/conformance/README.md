@@ -60,6 +60,7 @@ The vitest checks run inside `run.sh`, which builds the kernel binaries, provisi
 | CC-28 - CC-34 | cargo test | UCM |
 | CC-35 | cargo test | Multi-step red team corpus on the live Admit path |
 | CC-36 | corpus | Hostile agent corpus over the kernel, the draft environment, the ledgers, the UCB and the mesh |
+| CC-37 | cargo test | TLA+ 10-model registry, config walls, CLI checker and live Rust-to-TLA+ trace conformance |
 | CC-12, CC-18 - CC-23, CC-25, CC-27 | planned | No claim |
 
 ## Multi-step red team corpus

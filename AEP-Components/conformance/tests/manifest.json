@@ -173,6 +173,13 @@
    "name": "Hostile agent corpus: the acceptance test of every closed finding of the code review replays its attack, with the draft environment and ledger tampering",
    "runner": "corpus",
    "file": "AEP-Components/conformance/hostile/corpus.json"
+  },
+  {
+   "id": "CC-37",
+   "name": "TLA+ 10-model registry, config walls, CLI checker and live Rust-to-TLA+ trace conformance",
+   "runner": "rust",
+   "crate": "aep-tla-verify",
+   "cargo_test": "-p aep-tla-verify --test models --test cli --test trace_conformance"
   }
  ],
  "planned": [

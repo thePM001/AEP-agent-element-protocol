@@ -1,0 +1,90 @@
+{
+ "format": "aep-conformance-vectors",
+ "format_version": 1,
+ "aep_version": "2.9.0",
+ "normative": "rust",
+ "suite": "dock-deny",
+ "checks": [
+  "CC-07",
+  "CC-08"
+ ],
+ "description": "Structured DenyReport payload carried on a dock refusal line. Pins required fields (error, closed, closed_set_key, repairs, reseal_required) so every third-party implementation parses collect-all denials identically.",
+ "cases": [
+  {
+   "id": "single-closed-wall",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"admit denied\",\"deny\":{\"error\":\"admit denied\",\"closed\":[{\"id\":\"gap:agent_permission\",\"reason\":\"this agent does not have permission for this action\",\"class\":\"capability\"}],\"closed_set_key\":\"gap:agent_permission\",\"repairs\":[{\"wall_id\":\"gap:agent_permission\",\"field\":\"agent_id\",\"kind\":\"grant\",\"fix\":\"add agent_permission\"}],\"reseal_required\":true}}"
+   },
+   "expect": {
+    "verdict": "refused",
+    "valid_deny": true,
+    "closed_count": 1,
+    "reseal_required": true
+   }
+  },
+  {
+   "id": "collect-all-multiple-walls",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"two walls closed\",\"deny\":{\"error\":\"two walls closed\",\"closed\":[{\"id\":\"temporal:future_skew\",\"reason\":\"future skew\",\"class\":\"temporal\"},{\"id\":\"writing:no_oxford_comma\",\"reason\":\"oxford comma\",\"class\":\"writing\"}],\"closed_set_key\":\"temporal:future_skew|writing:no_oxford_comma\",\"repairs\":[],\"reseal_required\":true}}"
+   },
+   "expect": {
+    "verdict": "refused",
+    "valid_deny": true,
+    "closed_count": 2,
+    "reseal_required": true
+   }
+  },
+  {
+   "id": "deny-missing-closed-set-key",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"repairs\":[],\"reseal_required\":true}}"
+   },
+   "expect": {
+    "verdict": "malformed",
+    "valid_deny": false
+   }
+  },
+  {
+   "id": "deny-closed-not-array",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":\"bad\",\"closed_set_key\":\"k\",\"repairs\":[],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "malformed",
+    "valid_deny": false
+   }
+  },
+  {
+   "id": "deny-reseal-not-bool",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"closed_set_key\":\"k\",\"repairs\":[],\"reseal_required\":\"yes\"}}"
+   },
+   "expect": {
+    "verdict": "malformed",
+    "valid_deny": false
+   }
+  },
+  {
+   "id": "deny-repair-missing-fix",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"closed_set_key\":\"k\",\"repairs\":[{\"wall_id\":\"w\",\"field\":\"f\",\"kind\":\"k\"}],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "malformed",
+    "valid_deny": false
+   }
+  },
+  {
+   "id": "ok-true-without-event-id-with-deny-still-refused",
+   "input": {
+    "line": "{\"ok\":true,\"deny\":{\"error\":\"denied\",\"closed\":[{\"id\":\"kem.open\",\"reason\":\"bad tag\",\"class\":\"security\"}],\"closed_set_key\":\"kem.open\",\"repairs\":[],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "refused",
+    "valid_deny": true,
+    "closed_count": 1,
+    "reseal_required": false
+   }
+  }
+ ]
+}

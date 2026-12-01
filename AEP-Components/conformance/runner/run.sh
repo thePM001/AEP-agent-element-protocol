@@ -137,7 +137,7 @@ echo
 echo "-- Vectors through the example third-party runner (no Rust) --"
 node "$CONF/vectors/examples/third-party-runner/run-vectors.mjs" \
   --vectors "$CONF/vectors/v1" \
-  --require dock-socket,dock-request,dock-answer,mesh-mode
+  --require dock-socket,dock-request,dock-answer,dock-deny,mesh-mode
 echo
 
 echo "-- Accounting --"

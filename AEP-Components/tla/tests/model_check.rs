@@ -1,40 +1,31 @@
-//! The model check itself. These tests need TLC (java and tla2tools.jar, see
-//! src/tlc.rs). The test target is left out of a plain cargo test and runs when
-//! it is named:
-//!
-//!   cargo test -p aep-tla-verify --test model_check
-//!
-//! Each shipped model must pass with the deadlock check on, and each mutant below
-//! breaks one rule of a model and must fail for that reason. A mutant that passes
-//! means the property it targets checks nothing. A host without TLC fails here.
+//! Runs TLC on all 10 shipped models (5 raw `.tla` and 5 literate `specs/*.tla.md`)
+//! and on 18 negative mutants that each break one safety, liveness or deadlock rule.
+//! Every mutant must fail for its exact violation class.
 
 use aep_tla_verify::tlc::{self, Outcome};
 use std::path::{Path, PathBuf};
 
+const MODELS: [(&str, &str); 10] = [
+    ("AdmitConjunction", "AdmitConjunction.tla"),
+    ("BudgetWindow", "specs/BudgetWindow.tla.md"),
+    ("CawKernelGate", "specs/CawKernelGate.tla.md"),
+    ("DockPulse", "DockPulse.tla"),
+    ("EdeLifecycle", "specs/EdeLifecycle.tla.md"),
+    ("GraphEngine", "specs/GraphEngine.tla.md"),
+    ("LastApplied", "LastApplied.tla"),
+    ("PulseQueueBounds", "specs/PulseQueueBounds.tla.md"),
+    ("TemporalBounds", "TemporalBounds.tla"),
+    ("WrapComplete", "WrapComplete.tla"),
+];
+
 fn model_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn work_dir(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("aep-tla-model-check-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        panic!("{}: {e}", dir.display());
-    }
-    dir
 }
 
 fn read(path: &Path) -> String {
     match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => panic!("{}: {e}", path.display()),
-    }
-}
-
-fn write(path: &Path, text: &str) {
-    if let Err(e) = std::fs::write(path, text) {
-        panic!("{}: {e}", path.display());
     }
 }
 
@@ -45,49 +36,52 @@ fn require_tlc() {
 #[test]
 fn shipped_models_pass() {
     require_tlc();
-    for m in [
-        "AdmitConjunction",
-        "DockPulse",
-        "LastApplied",
-        "TemporalBounds",
-        "WrapComplete",
-    ] {
-        let out = tlc::check_model(&model_dir().join(format!("{m}.tla")));
-        assert_eq!(out, Outcome::Pass, "{m}");
+    let root = model_dir();
+    for (name, rel) in MODELS {
+        let out = tlc::check_model(&root.join(rel));
+        match out {
+            Outcome::Pass(metrics) => {
+                assert!(
+                    metrics.states_generated.unwrap_or(0) > 0,
+                    "{name}: expected nonzero generated states"
+                );
+                assert!(
+                    metrics.distinct_states.unwrap_or(0) > 0,
+                    "{name}: expected nonzero distinct states"
+                );
+            }
+            other => panic!("{name} ({rel}) failed TLC: {other:?}"),
+        }
     }
 }
 
-/// Copy `base` under the module name `name`, apply each text replacement (each must
-/// match exactly once) and model check the copy with the configuration of `base`.
-fn mutant(base: &str, name: &str, edits: &[(&str, &str)]) -> Outcome {
-    let dir = work_dir(name);
-    let mut text = read(&model_dir().join(format!("{base}.tla")));
+/// Load `base_rel`, rename the module to `mutant_name`, apply exact text edits
+/// (each matching exactly once) and run TLC with the base `.cfg`.
+fn mutant(base_name: &str, base_rel: &str, mutant_name: &str, edits: &[(&str, &str)]) -> Outcome {
+    let path = model_dir().join(base_rel);
+    let raw = read(&path);
+    let Some(mut text) = aep_tla_verify::extract_tla_source(&path, &raw) else {
+        panic!("{base_rel}: missing tla source");
+    };
+    let cfg = read(&aep_tla_verify::sibling_cfg_path(&path));
     text = text.replacen(
-        &format!("---- MODULE {base} ----"),
-        &format!("---- MODULE {name} ----"),
+        &format!("---- MODULE {base_name} ----"),
+        &format!("---- MODULE {mutant_name} ----"),
         1,
     );
     for (from, to) in edits {
         assert_eq!(
             text.matches(from).count(),
             1,
-            "{name}: edit target {from:?}"
+            "{mutant_name}: edit target {from:?}"
         );
         text = text.replacen(from, to, 1);
     }
-    write(&dir.join(format!("{name}.tla")), &text);
-    write(
-        &dir.join(format!("{name}.cfg")),
-        &read(&model_dir().join(format!("{base}.cfg"))),
-    );
-    let out = tlc::check_model(&dir.join(format!("{name}.tla")));
-    let _ = std::fs::remove_dir_all(&dir);
-    out
+    tlc::check_model_text(mutant_name, &text, &cfg)
 }
 
-/// One mutant: the model it starts from, its module name, its text edits and the class
-/// of failure the model check must report.
 type Mutant = (
+    &'static str,
     &'static str,
     &'static str,
     Vec<(&'static str, &'static str)>,
@@ -98,9 +92,10 @@ type Mutant = (
 fn mutants_fail_for_their_reason() {
     require_tlc();
     let cases: Vec<Mutant> = vec![
-        // Without fairness a pulse may stall after the seal.
+        // 1-3: DockPulse
         (
             "DockPulse",
+            "DockPulse.tla",
             "DockPulseUnfair",
             vec![(
                 "Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)",
@@ -108,9 +103,9 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-liveness",
         ),
-        // Apply after a deny.
         (
             "DockPulse",
+            "DockPulse.tla",
             "DockPulseApplyOnDeny",
             vec![(
                 "phase' = IF ok THEN \"apply\" ELSE \"refuse\"",
@@ -118,23 +113,25 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
-        // A dock that takes no next pulse.
         (
             "DockPulse",
+            "DockPulse.tla",
             "DockPulseStops",
             vec![("  \\/ NextPulse\n", "")],
             "tlc-deadlock",
         ),
-        // A verdict before every wall was read.
+        // 4: AdmitConjunction
         (
             "AdmitConjunction",
+            "AdmitConjunction.tla",
             "AdmitEarly",
             vec![("  /\\ checked = Walls\n", "")],
             "tlc-safety",
         ),
-        // A wrap that passes with a part missing.
+        // 5: WrapComplete
         (
             "WrapComplete",
+            "WrapComplete.tla",
             "WrapLoose",
             vec![(
                 "IF present = Parts THEN \"ok\"",
@@ -142,9 +139,10 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
-        // A drift window one step wider than the bound.
+        // 6: TemporalBounds
         (
             "TemporalBounds",
+            "TemporalBounds.tla",
             "TemporalWide",
             vec![(
                 "IF stamp = \"valid\" /\\ offset > MaxDrift\n",
@@ -152,16 +150,17 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
-        // A book that never evicts.
+        // 7-8: LastApplied
         (
             "LastApplied",
+            "LastApplied.tla",
             "LastUnbounded",
             vec![("IF Len(order) >= Cap", "IF FALSE")],
             "tlc-safety",
         ),
-        // A held digest that expires without an answer.
         (
             "LastApplied",
+            "LastApplied.tla",
             "LastLosesHeld",
             vec![(
                 "Expire(d) ==\n  /\\ st[d] = \"settled\"",
@@ -169,8 +168,115 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
+        // 9-10: GraphEngine
+        (
+            "GraphEngine",
+            "specs/GraphEngine.tla.md",
+            "GraphEngineSkipsAdmit",
+            vec![("  /\\ admitDecision[b] = \"allow\"\n", "")],
+            "tlc-safety",
+        ),
+        (
+            "GraphEngine",
+            "specs/GraphEngine.tla.md",
+            "GraphEngineJoinBeforeQuorum",
+            vec![
+                (
+                    "AdmitJoin(decision) ==\n  /\\ phase = \"running\"\n  /\\ ~joinDone\n  /\\ Cardinality(branchDone) >= JoinQuorum",
+                    "AdmitJoin(decision) ==\n  /\\ phase = \"running\"\n  /\\ ~joinDone",
+                ),
+                (
+                    "ExecuteJoin ==\n  /\\ phase = \"running\"\n  /\\ ~joinDone\n  /\\ Cardinality(branchDone) >= JoinQuorum",
+                    "ExecuteJoin ==\n  /\\ phase = \"running\"\n  /\\ ~joinDone",
+                ),
+            ],
+            "tlc-safety",
+        ),
+        // 11-12: PulseQueueBounds
+        (
+            "PulseQueueBounds",
+            "specs/PulseQueueBounds.tla.md",
+            "PulseQueueIgnoresSignerShare",
+            vec![(
+                "ELSE IF state[d] = \"free\" /\\ Cardinality(QueuedBy(s)) >= MaxSignerCapsules THEN",
+                "ELSE IF FALSE THEN",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "PulseQueueBounds",
+            "specs/PulseQueueBounds.tla.md",
+            "PulseQueueStallsNoBeat",
+            vec![(
+                " /\\ WF_vars(BeatRelease)",
+                "",
+            )],
+            "tlc-liveness",
+        ),
+        // 13-14: EdeLifecycle
+        (
+            "EdeLifecycle",
+            "specs/EdeLifecycle.tla.md",
+            "EdePromoteStaleDigest",
+            vec![(
+                "Promote ==\n  /\\ phase = \"verified\"\n  /\\ scanAllow\n  /\\ verifyAllow\n  /\\ scannedDigest = treeDigest\n  /\\ verifiedDigest = treeDigest",
+                "Promote ==\n  /\\ phase \\in {\"edited\", \"verified\"}",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "EdeLifecycle",
+            "specs/EdeLifecycle.tla.md",
+            "EdeStallsNoReset",
+            vec![("  \\/ Reset\n", "")],
+            "tlc-deadlock",
+        ),
+        // 15-16: CawKernelGate
+        (
+            "CawKernelGate",
+            "specs/CawKernelGate.tla.md",
+            "CawRunsOnSilentDock",
+            vec![
+                ("dockAdmit' = IF alive THEN admit ELSE FALSE", "dockAdmit' = admit"),
+                ("  /\\ dockAlive\n  /\\ dockAdmit\n", "  /\\ dockAdmit\n"),
+            ],
+            "tlc-safety",
+        ),
+        (
+            "CawKernelGate",
+            "specs/CawKernelGate.tla.md",
+            "CawIgnoresToolsetTamper",
+            vec![("  /\\ toolsetPinned\n", "")],
+            "tlc-safety",
+        ),
+        // 17-18: BudgetWindow
+        (
+            "BudgetWindow",
+            "specs/BudgetWindow.tla.md",
+            "BudgetAllowsOverVolume",
+            vec![(
+                "windowVol + reqCost <= CapVolume",
+                "windowVol + reqCost <= CapVolume + 1",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "BudgetWindow",
+            "specs/BudgetWindow.tla.md",
+            "BudgetAllowsOverNovelty",
+            vec![(
+                "(~reqNovel \\/ (windowNovelty + 1 <= CapNovelty))",
+                "TRUE",
+            )],
+            "tlc-safety",
+        ),
     ];
-    for (base, name, edits, reason) in cases {
-        assert_eq!(mutant(base, name, &edits), Outcome::Fail(reason), "{name}");
+    assert_eq!(cases.len(), 18);
+    for (base_name, base_rel, mutant_name, edits, reason) in cases {
+        assert_eq!(
+            mutant(base_name, base_rel, mutant_name, &edits),
+            Outcome::Fail(reason),
+            "{mutant_name}"
+        );
     }
 }

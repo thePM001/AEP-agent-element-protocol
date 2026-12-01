@@ -17,7 +17,14 @@ const BASE = "/aep-socket-base";
 describe("vectors typescript helpers", () => {
   it("vectors format version 1 carries the suites these helpers run", () => {
     expect(Object.keys(SUITES)).toEqual(
-      expect.arrayContaining(["dock-socket", "dock-request", "dock-answer", "mesh-mode", "writing"]),
+      expect.arrayContaining([
+        "dock-socket",
+        "dock-request",
+        "dock-answer",
+        "dock-deny",
+        "mesh-mode",
+        "writing",
+      ]),
     );
   });
 

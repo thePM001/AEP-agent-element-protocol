@@ -2,7 +2,7 @@
 name = "aep-tla-verify"
 version = "0.1.0"
 edition = "2021"
-description = "TLA plus checker: module shape, deadlock and liveness walls on every configuration and TLC under the profiles warn and strict"
+description = "TLA plus checker: module shape, deadlock and liveness walls on every configuration, GAP sibling links and TLC plus optional Apalache under warn and strict profiles"
 license = "Apache-2.0"
 publish = false
 
@@ -16,15 +16,17 @@ path = "src/lib.rs"
 [dependencies]
 sha2 = "0.10"
 
-# TLC model checking runs on every cargo test run (models and mutants).
+# TLC model checking runs on every cargo test run (10 models and 18 negative mutants).
 [[test]]
 name = "model_check"
 path = "tests/model_check.rs"
 
 [dev-dependencies]
-# The time bounds of the TemporalBounds configuration are held to the constants of
-# the pulse, which the dock path enforces.
+# Constant pinning and live Rust-to-TLA+ trace conformance tests.
+aep-admit = { path = "../admit/crate" }
 aep-base-node-pulse = { path = "../base-node-pulse/crate" }
+aep-envelope = { path = "../envelope/crate" }
+aep-graph-engine = { path = "../graph-engine/crate" }
 
 [lints]
 workspace = true

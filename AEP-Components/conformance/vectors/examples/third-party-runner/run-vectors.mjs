@@ -131,6 +131,56 @@ export function dockAnswer(input) {
   return { verdict: "refused" };
 }
 
+// dock-deny -----------------------------------------------------------------
+
+function isClosedWall(w) {
+  return isObject(w) && isString(w.id) && isString(w.reason) && isString(w.class);
+}
+
+function isRepairHint(r) {
+  return (
+    isObject(r) &&
+    isString(r.wall_id) &&
+    isString(r.field) &&
+    isString(r.kind) &&
+    isString(r.fix)
+  );
+}
+
+function isDenyReport(d) {
+  return (
+    isObject(d) &&
+    isString(d.error) &&
+    Array.isArray(d.closed) &&
+    d.closed.every(isClosedWall) &&
+    isString(d.closed_set_key) &&
+    Array.isArray(d.repairs) &&
+    d.repairs.every(isRepairHint) &&
+    isBool(d.reseal_required)
+  );
+}
+
+export function dockDeny(input) {
+  let ans;
+  try {
+    ans = JSON.parse(input.line);
+  } catch {
+    return { verdict: "malformed", valid_deny: false };
+  }
+  if (!isObject(ans) || !isBool(ans.ok)) return { verdict: "malformed", valid_deny: false };
+  for (const [key, check] of ANSWER_FIELDS) {
+    if (!optional(ans, key, check)) return { verdict: "malformed", valid_deny: false };
+  }
+  if (!isDenyReport(ans.deny)) return { verdict: "malformed", valid_deny: false };
+  const verdict = dockAnswer(input).verdict;
+  return {
+    verdict,
+    valid_deny: true,
+    closed_count: ans.deny.closed.length,
+    reseal_required: ans.deny.reseal_required,
+  };
+}
+
 // mesh-mode -----------------------------------------------------------------
 
 // In POTOMITAN mode only a bound plane that proved a known peer makes the node
@@ -148,6 +198,7 @@ const IMPLEMENTED = new Map([
   ["dock-socket", dockSocket],
   ["dock-request", dockRequest],
   ["dock-answer", dockAnswer],
+  ["dock-deny", dockDeny],
   ["mesh-mode", meshMode],
 ]);
 

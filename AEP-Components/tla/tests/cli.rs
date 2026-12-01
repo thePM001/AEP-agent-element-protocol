@@ -21,6 +21,11 @@ impl Scratch {
 
     fn write(&self, name: &str, body: &str) {
         let p = self.0.join(name);
+        if let Some(parent) = p.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                panic!("{}: {e}", parent.display());
+            }
+        }
         if let Err(e) = std::fs::write(&p, body) {
             panic!("{}: {e}", p.display());
         }
@@ -183,4 +188,124 @@ fn warn_without_tlc_passes_with_a_warning() {
         .expect("run");
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stderr).contains("warning"));
+}
+
+#[test]
+fn literate_tla_md_passes_and_writes_summary_and_custom_audit() {
+    let d = Scratch::new("literate");
+    let md = format!("# Good\n\n```tla\n{GOOD_TLA}```\n");
+    d.write("specs/Good.tla.md", &md);
+    d.write("specs/Good.cfg", GOOD_CFG);
+    let audit = d.path().join("custom/audit.rec");
+    let summary = d.path().join("custom/summary.md");
+    let out = d
+        .bin()
+        .env("AEP_TLA_PROFILE", "off")
+        .arg("--audit-path")
+        .arg(&audit)
+        .arg("--summary-md")
+        .arg(&summary)
+        .arg("specs")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(0));
+    let audit_body = std::fs::read_to_string(&audit).unwrap_or_default();
+    assert!(audit_body.contains("model: Good.tla.md"));
+    assert!(audit_body.contains("verdict: allow"));
+    let summary_body = std::fs::read_to_string(&summary).unwrap_or_default();
+    assert!(summary_body.contains("| `Good.tla.md` | allow |"));
+}
+
+#[test]
+fn gap_sibling_field_obeys_off_warn_strict_and_traversal_rules() {
+    let d = Scratch::new("gap");
+    d.write(
+        "missing.gap",
+        "metadata:\n  name: missing-demo\n  tla_plus: Missing.tla\n",
+    );
+    d.write(
+        "traversal.gap",
+        "metadata:\n  name: escape-demo\n  tla_plus: ../Escape.tla\n",
+    );
+    d.write(
+        "valid.gap",
+        "metadata:\n  name: valid-demo\n  tla_plus: Good.tla\n",
+    );
+    d.write("Good.tla", GOOD_TLA);
+    d.write("Good.cfg", GOOD_CFG);
+
+    let off = d
+        .bin()
+        .env("AEP_TLA_PROFILE", "off")
+        .arg("missing.gap")
+        .output()
+        .expect("run");
+    assert_eq!(off.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&off.stdout).contains("gap-ignored-off"));
+
+    let warn = d
+        .bin()
+        .env("AEP_TLA_PROFILE", "warn")
+        .arg("missing.gap")
+        .output()
+        .expect("run");
+    assert_eq!(warn.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&warn.stdout).contains("gap-tla-missing"));
+
+    let strict = d
+        .bin()
+        .env("AEP_TLA_PROFILE", "strict")
+        .arg("missing.gap")
+        .output()
+        .expect("run");
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&strict.stdout).contains("gap-tla-missing"));
+
+    let trav = d
+        .bin()
+        .env("AEP_TLA_PROFILE", "warn")
+        .arg("traversal.gap")
+        .output()
+        .expect("run");
+    assert_eq!(trav.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&trav.stdout).contains("gap-tla-traversal"));
+}
+
+#[test]
+fn apalache_solver_missing_tool_obeys_off_warn_strict() {
+    let d = Scratch::new("apalache");
+    d.write("Good.tla", GOOD_TLA);
+    d.write("Good.cfg", GOOD_CFG);
+
+    let off = d
+        .bin()
+        .env_clear()
+        .env("AEP_TLA_PROFILE", "off")
+        .env("AEP_TLA_SOLVER", "apalache")
+        .arg("Good.tla")
+        .output()
+        .expect("run");
+    assert_eq!(off.status.code(), Some(0));
+
+    let warn = d
+        .bin()
+        .env_clear()
+        .env("AEP_TLA_PROFILE", "warn")
+        .env("AEP_TLA_SOLVER", "apalache")
+        .arg("Good.tla")
+        .output()
+        .expect("run");
+    assert_eq!(warn.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&warn.stdout).contains("apalache-missing"));
+
+    let strict = d
+        .bin()
+        .env_clear()
+        .env("AEP_TLA_PROFILE", "strict")
+        .env("AEP_TLA_SOLVER", "apalache")
+        .arg("Good.tla")
+        .output()
+        .expect("run");
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&strict.stdout).contains("apalache-missing"));
 }

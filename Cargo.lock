@@ -18,6 +18,7 @@ version = "0.1.0"
 dependencies = [
  "aep-kernel-types",
  "aep-wall-set-backpressure",
+ "proptest",
 ]
 
 [[package]]
@@ -81,6 +82,7 @@ dependencies = [
 name = "aep-agentmesh"
 version = "2.9.0"
 dependencies = [
+ "aep-lattice-crypto",
  "hex",
  "rand 0.8.7",
  "rcgen",
@@ -318,6 +320,7 @@ dependencies = [
  "aep-kernel-types",
  "aep-source-check",
  "clap",
+ "proptest",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -510,7 +513,10 @@ dependencies = [
 name = "aep-tla-verify"
 version = "0.1.0"
 dependencies = [
+ "aep-admit",
  "aep-base-node-pulse",
+ "aep-envelope",
+ "aep-graph-engine",
  "sha2",
 ]
 

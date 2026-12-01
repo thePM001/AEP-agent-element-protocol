@@ -5,11 +5,11 @@
 mod vectors;
 
 use aep_base_node::{
-    health, open_lattice_db, process_request, pulse_beat, DockFrameResponse, DockingRuntime,
-    HealthInput,
+    export_dynaep_events, health, open_lattice_db, process_request, pulse_beat, DockFrameResponse,
+    DockingRuntime, HealthInput, SIDE_CHANNEL_EVENT_TYPE,
 };
 use aep_lattice_channel::{
-    build_frame, build_frame_for_dock, open_frame, ContractRegistry, DockingPort,
+    build_frame, build_frame_for_dock, open_frame, ContractRegistry, DockingPort, RateLimiter,
 };
 use aep_lattice_crypto::{generate_kem_keypair, generate_sign_keypair, open, seal};
 use aep_potomitan::{
@@ -535,7 +535,7 @@ fn cc_mesh_supervisor_routing() -> Result<(), String> {
 const CONFORMANCE_LATTICE: &str = "aep_version: \"2.9.0\"\ndynaep_version: \"1.0.0\"\nlattice_revision: 1\nactions:\n  root:ping:\n    label: ping\n    category: system_event\n    parents: []\n    children: []\n    constraints: []\n    agent_permission: [\"*\"]\n";
 
 /// Agent permission for the conformance agents that the Agent Control Hub reads.
-const CONFORMANCE_HUB_GAP: &str = "metadata:\n  wrap: caw\n  agent_permission:\n    - agent_id: AG-PING-CONF\n      action: root:ping\n    - agent_id: AG-LRP-CONF\n      action: root:ping\n    - agent_id: AG-TRUST-DOCK-CONF\n      action: root:ping\n";
+const CONFORMANCE_HUB_GAP: &str = "metadata:\n  wrap: caw\n  agent_permission:\n    - agent_id: AG-PING-CONF\n      action: root:ping\n    - agent_id: AG-LRP-CONF\n      action: root:ping\n    - agent_id: AG-TRUST-DOCK-CONF\n      action: root:ping\n    - agent_id: AG-RATE-A\n      action: root:ping\n    - agent_id: AG-RATE-B\n      action: root:ping\n";
 
 /// The LRP that CC-09 registers through the regulation dock.
 const CONFORMANCE_LRP: &str = "conf-lrp";
@@ -659,39 +659,113 @@ fn cc_plain_event_rejected() -> Result<(), String> {
 
 fn cc_docking_rate_limit() -> Result<(), String> {
     let (_dir, rt) = temp_docking_runtime()?;
-    let sign = arm_test_agent(&rt, "AG-RATE-CONF", &["dynaep-action-lattice"])?;
-    let rate_key = aep_base_node::dock_keys::signer_rate_key(&sign.public);
     {
         let mut limiter = rt.defence.rate_limiter.lock().map_err(|e| e.to_string())?;
-        for _ in 0..120 {
-            limiter.check(&rate_key).map_err(|e| e.to_string())?;
+        *limiter = RateLimiter::new(3, std::time::Duration::from_millis(120));
+    }
+    let sign_a = arm_test_agent(&rt, "AG-RATE-A", &["dynaep-action-lattice"])?;
+    let sign_b = arm_test_agent(&rt, "AG-RATE-B", &["dynaep-action-lattice"])?;
+    let sent_at = now_unix();
+
+    // Three live KEM-sealed signed frames from AG-RATE-A must pass rate limiting and enter pending.
+    for seq in 1u64..=3 {
+        let frame = conformance_frame_for_dock(
+            "ch-rate-a",
+            "AG-RATE-A",
+            DockingPort::ValidationEngine,
+            "dynaep-action-lattice",
+            &admit_payload("", seq, sent_at),
+            sent_at,
+            rt.keys.dock_kem.public.as_slice(),
+            &sign_a,
+        )?;
+        let line = serde_json::json!({ "frame": frame }).to_string();
+        let resp = process_request(&rt, &DockingPort::ValidationEngine, &line);
+        if resp.pending != Some(true) {
+            return Err(format!(
+                "frame {seq} within limit should be queued pending, got ok={} pending={:?} error={:?}",
+                resp.ok, resp.pending, resp.error
+            ));
         }
     }
-    let at = now_unix();
-    let frame = conformance_frame_for_dock(
-        "ch-rate",
-        "AG-RATE-CONF",
+
+    // Fourth live frame from AG-RATE-A must be explicitly denied by the rate limiter (never by crypto).
+    let over_frame = conformance_frame_for_dock(
+        "ch-rate-a",
+        "AG-RATE-A",
         DockingPort::ValidationEngine,
         "dynaep-action-lattice",
-        &admit_payload("", 1, at),
-        at,
+        &admit_payload("", 4, sent_at),
+        sent_at,
         rt.keys.dock_kem.public.as_slice(),
-        &sign,
+        &sign_a,
     )?;
-    let signer_public_hex: String = sign.public.iter().map(|b| format!("{b:02x}")).collect();
-    let line = serde_json::json!({
-        "frame": frame,
-        "signer_public_hex": signer_public_hex,
-    })
-    .to_string();
-    let resp = process_request(&rt, &DockingPort::ValidationEngine, &line);
-    if resp.ok {
-        return Err("rate limited frame should be rejected".into());
+    let over_line = serde_json::json!({ "frame": over_frame }).to_string();
+    let over_resp = process_request(&rt, &DockingPort::ValidationEngine, &over_line);
+    if over_resp.ok || over_resp.pending == Some(true) {
+        return Err("rate-limited frame should be rejected".into());
     }
-    let err = resp.error.unwrap_or_default();
-    if !err.to_ascii_lowercase().contains("rate") {
+    let err_lower = over_resp
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !err_lower.contains("rate limit") {
         return Err(format!(
-            "CC-08 expected rate-limit rejection after valid auth, got: {err}"
+            "expected explicit rate limit error, got {:?}",
+            over_resp.error
+        ));
+    }
+    {
+        let db = rt.record.db.lock().map_err(|e| e.to_string())?;
+        let events = export_dynaep_events(&db, Some(20)).map_err(|e| e.to_string())?;
+        if !events
+            .iter()
+            .any(|e| e.event_type == SIDE_CHANNEL_EVENT_TYPE)
+        {
+            return Err("rate-limit denial did not record a side-channel anomaly event".into());
+        }
+    }
+
+    // Per-signer isolation: AG-RATE-B must still enter pending while AG-RATE-A is saturated.
+    let frame_b = conformance_frame_for_dock(
+        "ch-rate-b",
+        "AG-RATE-B",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        &admit_payload("", 1, sent_at),
+        sent_at,
+        rt.keys.dock_kem.public.as_slice(),
+        &sign_b,
+    )?;
+    let line_b = serde_json::json!({ "frame": frame_b }).to_string();
+    let resp_b = process_request(&rt, &DockingPort::ValidationEngine, &line_b);
+    if resp_b.pending != Some(true) {
+        return Err(format!(
+            "isolated agent AG-RATE-B should not be rate limited, got ok={} pending={:?} error={:?}",
+            resp_b.ok, resp_b.pending, resp_b.error
+        ));
+    }
+
+    // Post-window recovery: after the 120 ms window expires, AG-RATE-A is accepted again.
+    std::thread::sleep(std::time::Duration::from_millis(140));
+    let rec_at = now_unix();
+    let rec_frame = conformance_frame_for_dock(
+        "ch-rate-a",
+        "AG-RATE-A",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        &admit_payload("", 5, rec_at),
+        rec_at,
+        rt.keys.dock_kem.public.as_slice(),
+        &sign_a,
+    )?;
+    let rec_line = serde_json::json!({ "frame": rec_frame }).to_string();
+    let rec_resp = process_request(&rt, &DockingPort::ValidationEngine, &rec_line);
+    if rec_resp.pending != Some(true) {
+        return Err(format!(
+            "AG-RATE-A should recover after rate-limit window expires, got ok={} pending={:?} error={:?}",
+            rec_resp.ok, rec_resp.pending, rec_resp.error
         ));
     }
     Ok(())

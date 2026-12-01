@@ -295,11 +295,11 @@
         "AEP-Components/verification",
         "AEP-Components/conformance"
       ],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 55,
-      "readiness_note": "Conformance runner, hostile corpus and static TLA+ shape checks run in CI; automated TLC execution in CI, tighter model-to-Rust alignment, live rate-limit conformance testing and signed verification handshakes remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 90,
+      "readiness_note": "Ten TLC-verified TLA+ models (five .tla and five literate specs/*.tla.md) and 18 negative mutants run in CI on SHA-256 pinned tla2tools.jar with strict CLI state-count summaries, combined .tla/.cfg digests, GAP metadata.tla_plus links, optional Apalache/Z3 solver, Rust constant pins, trace conformance, admit/envelope proptest suites, CC-37 conformance, live CC-08 rate-limit verification, dock-deny vectors and trust-anchored replay-safe verification handshakes with Rust ML-DSA-65 parity; full mechanized Rust-to-TLA+ refinement proofs and default CI Apalache execution remain open.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "01.12.2026"
     },
     {
       "number": "19",

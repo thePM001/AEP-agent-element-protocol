@@ -24,6 +24,7 @@ pub const FORMAT_VERSION: u64 = 1;
 /// Every suite of format version 1. The kernel implements all of them.
 pub const SUITES: &[&str] = &[
     "dock-answer",
+    "dock-deny",
     "dock-request",
     "dock-socket",
     "mesh-mode",
@@ -215,6 +216,29 @@ fn dock_answer(case: &Case) -> Result<Value, String> {
     Ok(json!({ "verdict": DockFrameResponse::verdict_of_line(line) }))
 }
 
+fn dock_deny(case: &Case) -> Result<Value, String> {
+    let line = str_input(case, "line")?;
+    let parsed: Result<DockFrameResponse, _> = serde_json::from_str(line.trim());
+    let Ok(resp) = parsed else {
+        return Ok(json!({
+            "verdict": "malformed",
+            "valid_deny": false,
+        }));
+    };
+    let Some(deny) = resp.deny.as_ref() else {
+        return Ok(json!({
+            "verdict": resp.verdict(),
+            "valid_deny": false,
+        }));
+    };
+    Ok(json!({
+        "verdict": resp.verdict(),
+        "valid_deny": true,
+        "closed_count": deny.closed.len(),
+        "reseal_required": deny.reseal_required,
+    }))
+}
+
 fn mesh_mode(case: &Case) -> Result<Value, String> {
     let internet_up = case
         .input
@@ -275,6 +299,7 @@ pub fn kernel_answer(case: &Case) -> Result<Value, String> {
         "dock-socket" => dock_socket(case),
         "dock-request" => dock_request(case),
         "dock-answer" => dock_answer(case),
+        "dock-deny" => dock_deny(case),
         "mesh-mode" => mesh_mode(case),
         "writing" => writing(case),
         other => Err(format!("unknown suite {other}")),

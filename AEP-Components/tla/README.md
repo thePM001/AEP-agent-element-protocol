@@ -1,82 +1,88 @@
 # 18 / TLA+
 
-Status: normative. Stability: evolving. The five models and the checker ship. The model check runs where TLC is installed.
+Status: normative. Stability: evolving. Ten formal TLA+ models, 18 negative mutants, live Rust trace conformance, `aep-tla-verify`, conformance suite `CC-01` through `CC-37` and trust-anchored counterparty verification ship and run in CI.
 
 ## What it is
 
-TLA+ is a language for formal specifications. A model states the allowed states and steps of a system and a model checker searches every reachable state for a violated invariant, a violated temporal property or a state with no next step. AEP writes its central kernel rules as TLA+ models, so the rules exist once more in a form a machine can check exhaustively.
+TLA+ is a language for formal specifications. A model states the allowed states and steps of a system and a model checker searches every reachable state for a violated invariant, a violated temporal property or a state with no next step. AEP writes its central kernel and governance rules as TLA+ models, so the rules exist once more in a form a machine can check exhaustively and cross-check against live Rust execution traces.
 
 ## Place among the 20
 
-The models describe rules of other components: the conjunction of the Admit Gate (04), the kernel order of the AEP Base Node (01) with the Base Node Pulse (10), the complete wrap of dynAEP (07), the time checks of the dock path and the book of last applied answers of the pulse. The checker reports to the release checks. No component receives a runtime result from it.
+The models describe rules of other components: the conjunction of the Admit Gate (04), the kernel order of the AEP Base Node (01) with the Base Node Pulse (10), the bounded pulse queue and signer-share fairness of Base Node Pulse (10), the complete wrap of dynAEP (07), the time checks of the dock path, the book of last applied answers, the multi-branch safety and checkpoint chain of the Graph Engine (05), the lifecycle and tree-digest binding of EDEs (20), the execution gate of Rust CAWs (11) and sliding-window budget bounds of Admit (04). The checker runs in CI (`tla-model-check` and `rust-workspace`) and conformance (`CC-37`).
 
 ## What ships in 2.9
 
-Five models, each a named module with a configuration file beside it. Every configuration switches the deadlock check on, names its invariants and names its temporal properties. Every specification states weak fairness on its steps.
+Ten models ship in the registry (`5` raw `.tla` modules at the crate root and `5` literate `.tla.md` modules under `specs/`), each with a sibling `.cfg` file. Every configuration switches `CHECK_DEADLOCK TRUE` on, names its safety invariants and temporal liveness properties and every specification states weak fairness (`WF_vars`).
 
-| Model | Safety invariants | Liveness under weak fairness |
-|-------|-------------------|------------------------------|
-| `AdmitConjunction` | A frame is allowed only when every wall holds, denied when one wall is closed and decided only after every wall was read | Every arrived frame is decided and the gate returns for the next frame |
-| `DockPulse` | Each step of seal, freeze, wait and collect needs the step before it. Apply needs a collected allow and a refused pulse never applies | Every sealed pulse ends in Apply or a refusal and the dock returns for the next pulse |
-| `WrapComplete` | A wrap succeeds exactly when scene, action paths, written policy and dock channels are all present | Every wrap request is decided |
-| `TemporalBounds` | An allowed frame carries a valid stamp at most 50 ms ahead of the kernel clock and at most 5000 ms behind it and has every causal parent. Every other decided frame is denied | Every arrived frame is decided |
-| `LastApplied` | The book of answers is bounded, holds each settled digest exactly once and a held digest leaves only into the book | Every held digest gets an answer |
+| Model | Path | Safety invariants | Liveness under weak fairness |
+|-------|------|-------------------|------------------------------|
+| `AdmitConjunction` | `AdmitConjunction.tla` | Frame allowed iff every wall holds, denied when one wall closes and decided only after reading all walls | Every arrived frame is decided and gate returns idle |
+| `DockPulse` | `DockPulse.tla` | Seal, freeze, wait, collect order holds; Apply needs collected allow and refused pulse never applies | Every sealed pulse ends in Apply or refuse and returns idle |
+| `WrapComplete` | `WrapComplete.tla` | Wrap succeeds iff scene, action paths, written policy and dock channels are all present | Every wrap request is decided and returns idle |
+| `TemporalBounds` | `TemporalBounds.tla` | Allowed frame carries valid stamp at most 50 ms ahead and at most 5000 ms behind kernel clock with causal parents | Every arrived frame is decided and returns idle |
+| `LastApplied` | `LastApplied.tla` | Answer book is bounded, holds each settled digest once and held digests leave only into the book | Every held digest gets an answer |
+| `GraphEngine` | `specs/GraphEngine.tla.md` | Admit before execute, monotonic vector clock after allow, join barrier quorum, hash-chained checkpoints and loop/step bounds | Every run reaches done or denied and returns idle |
+| `PulseQueueBounds` | `specs/PulseQueueBounds.tla.md` | Total queue cap, per-signer share divisor cap, no duplicate queued digests and owner tracking | Every queued digest releases on beat and queue empties |
+| `EdeLifecycle` | `specs/EdeLifecycle.tla.md` | Promotion requires ALLOW scan and verify on exact current tree digest, single-use promotion and no edit after promote | Every seeded draft settles and harness returns idle |
+| `CawKernelGate` | `specs/CawKernelGate.tla.md` | Sandbox starts strictly when kernel dock is alive and admits, hub grant holds, toolset digest matches and egress route allows | Every gated request decides and gate returns idle |
+| `BudgetWindow` | `specs/BudgetWindow.tla.md` | Multi-step admitted volume and novelty never breach window caps | Every proposal decides and window returns idle |
 
 What a passing run proves and what it does not:
 
-- TLC checks each model exhaustively for the finite instance its configuration names: three walls, four wrap parts, three digests with a book of two and the stamp offsets on both sides of each time bound.
-- The deadlock check is on in every configuration, so a state with no next step fails the run. Every model is a loop that takes the next frame, pulse or request, so a live node never reaches a state without a next step.
-- A liveness property holds under the weak fairness that the specification states: a step that remains possible is taken. The models say nothing about how long a step takes.
-- `TemporalBounds` follows the dock path of the kernel. The enqueue step refuses a stamp outside the window around the kernel clock. Admit then reads the checked stamp as the event time and closes for a frame with no usable stamp or a missing causal parent. Its two bounds are `MAX_DRIFT_MS` and `MAX_AGE_MS` of `aep-base-node-pulse` and a test of this crate fails when they differ.
-- The models are abstractions of the rules. No refinement proof ties them to the Rust kernel, which remains normative.
+- TLC checks each of the 10 models exhaustively for the finite instance named in its `.cfg`, reporting generated states, distinct states and search depth.
+- `CHECK_DEADLOCK TRUE` is enforced on every configuration and comment-stripped fairness plus `.cfg`-to-`.tla` symbol checks reject vacuous configs.
+- Eighteen negative mutants (`tests/model_check.rs`) break one safety, liveness or deadlock rule each across all 10 models and must fail for their exact violation class (`tlc-safety`, `tlc-liveness` or `tlc-deadlock`).
+- Rust constant pinning (`tests/models.rs`), live Rust-to-TLA+ trace conformance (`tests/trace_conformance.rs`) and `proptest` suites in `aep-admit` and `aep-envelope` keep the models aligned with live Rust behaviour.
+- The models remain finite abstractions of the kernel rules. The Rust kernel remains normative.
 
 ## The checker
 
-- `aep-tla-verify` checks the module shape and the configuration of every model in each run, with any profile. A configuration that switches the deadlock check off, names no invariant or no temporal property or a specification without a fairness condition fails the run. So does a module whose name differs from its file or a path that does not exist.
-- With the profile `warn` it also runs TLC when TLC is installed and writes a warning when it is not. With `strict` a missing tool or a failed model check fails the run.
-- TLC is the program that `AEP_TLA_TLC` names, `tlc` or `tlc2` on PATH or `java` on PATH with `tla2tools.jar` from `AEP_TLA_TLC_JAR`, `TLA2TOOLS_JAR`, `/opt/tla/tla2tools.jar` or `/usr/share/java/tla2tools.jar`.
-- The test `model_check` runs TLC on the five models and on eight mutants. Each mutant breaks one rule, such as Apply after a deny, a drift window one step wider or a dock that takes no next pulse. Each must fail for that reason. A mutant that passed would mean the property it targets checks nothing.
-- The public Docker image installs neither TLC nor Apalache. No CI job runs TLC yet. The fuzz and model checker jobs belong to the verification plan of the tech status findings.
-- The conformance battery in `AEP-Components/conformance/` and the handshake verification in `AEP-Components/verification/` belong to this component.
+- `aep-tla-verify` validates module shape, comment-stripped fairness, symbol declarations and config walls on every `.tla` and literate `.tla.md` model under every profile.
+- Audit records hash the combined `.tla` plus `.cfg` bytes with SHA-256, record parsed TLC state metrics (`states_generated`, `distinct_states`, `depth` and `duration_ms`), honor `--audit-path` / `AEP_TLA_AUDIT_PATH` and emit state-count tables via `--summary-md` / `AEP_TLA_SUMMARY_MD`.
+- Optional GAP policy sibling verification (`metadata.tla_plus`) is ignored under `off`, warns on missing sibling under `warn` and denies on missing sibling or path traversal under `strict`.
+- Optional Apalache plus Z3 symbolic solving is selected via `--solver` or `AEP_TLA_SOLVER` (`tlc`, `apalache` or `both`).
+- `.github/workflows/baseline.yml` installs SHA-256 pinned `tla2tools.jar` v1.8.0 and runs both `cargo test -p aep-tla-verify --all-targets` and `AEP_TLA_PROFILE=strict aep-tla-verify --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/tla`.
+- The conformance battery (`AEP-Components/conformance/`, including live `CC-08` rate-limit checks, `CC-37` TLA+ gate and `dock-deny` vectors) and trust-anchored replay-safe counterparty verification (`AEP-Components/verification/` plus Rust ML-DSA-65 parity in `aep-agentmesh::handshake`) belong to this component.
 
 ## Layout
 
 | Path | Role |
 |------|------|
-| `AdmitConjunction.tla`, `DockPulse.tla`, `WrapComplete.tla`, `TemporalBounds.tla`, `LastApplied.tla` | The models |
-| `*.cfg` | One configuration file per model |
-| `src/lib.rs` | The shape and configuration walls and the profiles |
-| `src/tlc.rs` | The TLC run and the class of its result |
-| `tests/` | The walls on the shipped models, the command line and the model check with its mutants |
-| `TLA-PLUS.md` | The public page on the kit |
-| `AEP-Components/verification/` | Handshake proofs and counterparty verification |
-| `AEP-Components/conformance/` | The conformance battery, its runner and the language neutral vectors |
+| `AdmitConjunction.tla`, `DockPulse.tla`, `WrapComplete.tla`, `TemporalBounds.tla`, `LastApplied.tla` | Core kernel `.tla` models with sibling `.cfg` files |
+| `specs/*.tla.md`, `specs/*.cfg` | Literate TLA+ models (`GraphEngine`, `PulseQueueBounds`, `EdeLifecycle`, `CawKernelGate` and `BudgetWindow`) |
+| `src/lib.rs`, `src/tlc.rs`, `src/apalache.rs`, `src/gap.rs` | Shape and symbol walls, TLC runner with state metrics, optional Apalache/Z3 solver and GAP `metadata.tla_plus` sibling resolver |
+| `tests/` | Registry and constant pinning (`models.rs`), CLI (`cli.rs`), 10-model plus 18-mutant TLC suite (`model_check.rs`) and live Rust trace conformance (`trace_conformance.rs`) |
+| `TLA-PLUS.md` | Public documentation page for the kit |
+| `AEP-Components/verification/` | Trust-anchored, replay-safe counterparty handshake proofs (TypeScript Ed25519 plus Rust ML-DSA-65 parity in `aep-agentmesh::handshake`) |
+| `AEP-Components/conformance/` | Public-tier conformance suite (`CC-01` through `CC-37`), live `CC-08` rate-limit verification, hostile corpus and language-neutral vectors including `dock-deny` |
 
 ## Interfaces
 
-- Program: `aep-tla-verify <file.tla | folder>...`, which checks each model file passed to it or found in a folder. It prints one verdict line per model and exits 0 when every model passes, 1 when one fails and 2 on a usage error or an unknown profile.
-- Environment: `AEP_TLA_PROFILE` with `off`, `warn` or `strict`. An empty value means `off`.
-- Conformance: `./AEP-Components/conformance/runner/run.sh` with the manifest `AEP-Components/conformance/tests/manifest.json`.
+- Program: `aep-tla-verify [--audit-path PATH] [--summary-md PATH] [--solver tlc|apalache|both] <model.tla | model.tla.md | policy.gap | folder>...`
+- Environment: `AEP_TLA_PROFILE` (`off`, `warn` or `strict`; empty means `off`), `AEP_TLA_SOLVER` (`tlc`, `apalache` or `both`), `AEP_TLA_AUDIT_PATH`, `AEP_TLA_SUMMARY_MD`.
+- Conformance: `./AEP-Components/conformance/runner/run.sh` with `AEP-Components/conformance/tests/manifest.json`.
 
 ## Limits
 
-- A model checks the rule as written in the model. The Rust kernel remains normative.
+- A model checks the finite instance written in its configuration. The Rust kernel remains normative.
 - A passed model never replaces a GAP (06) policy. GAP is the one form for writing Admit.
-- Without TLC the checker proves the shape and the configuration of the models only.
+- Public Docker images install neither TLC nor Apalache. Without TLC the checker verifies module shape, config walls and symbol declarations only.
 
 ## Run and test
 
 ```bash
-cargo test -p aep-tla-verify
-cargo test -p aep-tla-verify --test model_check
-cargo build -p aep-tla-verify
+cargo test -p aep-tla-verify --all-targets
+cargo test -p aep-admit --test proptest_admit
+cargo test -p aep-envelope --test proptest_envelope
+cargo test -p aep-agentmesh handshake
+cargo build -p aep-tla-verify --bin aep-tla-verify
 AEP_TLA_PROFILE=strict ./rust/target/debug/aep-tla-verify AEP-Components/tla
 ./AEP-Components/conformance/runner/run.sh
 ```
 
 ## Related documents
 
-- `AEP-Components/tla/TLA-PLUS.md` for the kit
-- `AEP-Components/conformance/README.md` for the battery
-- `AEP-Components/verification/README.md` for the handshake proofs
-- `AEP-Components/graph-engine/docs/GRAPH-ENGINE-TLA-MODEL.md` for the TLC-verified Graph Engine safety and liveness model
+- `AEP-Components/tla/TLA-PLUS.md` for the public kit page
+- `AEP-Components/conformance/README.md` for the conformance battery
+- `AEP-Components/verification/README.md` for counterparty handshake proofs
+- `AEP-Components/graph-engine/docs/GRAPH-ENGINE-TLA-MODEL.md` for the Graph Engine TLA+ design record

@@ -1,11 +1,23 @@
 import { AgentIdentityManager } from "../../identity/lib/manager.js";
 import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
-import type { ProofBundle, HandshakeResult, CovenantRequirement } from "./types.js";
+import type {
+  ProofBundle,
+  HandshakeResult,
+  CovenantRequirement,
+  VerificationOptions,
+} from "./types.js";
 import type { AgentIdentity } from "../../identity/lib/types.js";
 import type { CovenantSpec } from "../../covenant/lib/types.js";
 
+const DEFAULT_MAX_AGE_MS = 300_000;
+const DEFAULT_MAX_FUTURE_SKEW_MS = 60_000;
+
 function normalizeAction(action: string): string {
   return action.trim().replace(/\s+/g, " ").toUpperCase();
+}
+
+function normalizePem(pem: string): string {
+  return pem.replace(/\r\n/g, "\n").trim();
 }
 
 function canonicalize(value: unknown): unknown {
@@ -36,11 +48,72 @@ export function signProofBundle(proof: ProofBundle, privateKey: string): ProofBu
   return { ...proof, bundleSignature };
 }
 
+function resolveTrustedKey(
+  identity: AgentIdentity,
+  options?: VerificationOptions
+): { key: string | null; reason?: string } {
+  if (!options || (!options.trustedPublicKeys && !options.trustedKeyResolver)) {
+    return {
+      key: null,
+      reason: "Untrusted counterparty public key: no trust anchor configured.",
+    };
+  }
+  const claimed = typeof identity.publicKey === "string" ? normalizePem(identity.publicKey) : "";
+  if (!claimed) {
+    return { key: null, reason: "Identity public key is missing." };
+  }
+
+  if (options.trustedKeyResolver) {
+    const pinned = options.trustedKeyResolver(identity.agentId);
+    if (!pinned || typeof pinned !== "string") {
+      return {
+        key: null,
+        reason: "Untrusted counterparty public key: agentId not in trust anchor.",
+      };
+    }
+    const pinnedNorm = normalizePem(pinned);
+    if (pinnedNorm !== claimed) {
+      return {
+        key: null,
+        reason: "Untrusted counterparty public key: identity key does not match pinned trust anchor.",
+      };
+    }
+    return { key: pinnedNorm };
+  }
+
+  const keys = options.trustedPublicKeys;
+  if (keys) {
+    const list = Array.isArray(keys) ? keys : Array.from(keys);
+    for (const candidate of list) {
+      if (typeof candidate === "string" && normalizePem(candidate) === claimed) {
+        return { key: normalizePem(candidate) };
+      }
+    }
+  }
+  return {
+    key: null,
+    reason: "Untrusted counterparty public key: key is not pinned in trustedPublicKeys.",
+  };
+}
+
 export function verifyCounterparty(
   proof: ProofBundle,
-  requirements?: CovenantRequirement
+  requirements?: CovenantRequirement,
+  options?: VerificationOptions
 ): HandshakeResult {
   const reasons: string[] = [];
+
+  // TSB 04: DENY on miss unless counterparty key matches an explicit trust anchor.
+  // Verify the identity signature under the pinned trust-anchor key without altering
+  // the signed identity.publicKey bytes (e.g., PEM trailing newline).
+  const trust = resolveTrustedKey(proof.identity, options);
+  if (!trust.key) {
+    return {
+      verified: false,
+      reasons: [trust.reason ?? "Untrusted counterparty public key."],
+    };
+  }
+  const trustedKey = trust.key;
 
   if (!AgentIdentityManager.verify(proof.identity)) {
     return { verified: false, reasons: ["Identity signature verification failed."] };
@@ -54,8 +127,37 @@ export function verifyCounterparty(
     return { verified: false, reasons: ["ProofBundle signature is missing."] };
   }
 
-  if (typeof proof.timestamp !== "string" || !Number.isFinite(Date.parse(proof.timestamp))) {
+  const parsedTs =
+    typeof proof.timestamp === "string" ? Date.parse(proof.timestamp) : Number.NaN;
+  if (!Number.isFinite(parsedTs)) {
     return { verified: false, reasons: ["ProofBundle timestamp is missing or invalid."] };
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeMs = options?.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
+  const maxFutureSkewMs = options?.maxFutureSkewMs ?? DEFAULT_MAX_FUTURE_SKEW_MS;
+  if (nowMs - parsedTs > maxAgeMs) {
+    return { verified: false, reasons: ["ProofBundle timestamp is stale."] };
+  }
+  if (parsedTs - nowMs > maxFutureSkewMs) {
+    return { verified: false, reasons: ["ProofBundle timestamp exceeds future skew."] };
+  }
+
+  if (options?.expectedNonce !== undefined) {
+    if (typeof proof.nonce !== "string" || proof.nonce !== options.expectedNonce) {
+      return { verified: false, reasons: ["ProofBundle challenge nonce mismatch."] };
+    }
+  }
+  if (options?.seenNonces) {
+    if (typeof proof.nonce !== "string" || proof.nonce.trim().length === 0) {
+      return {
+        verified: false,
+        reasons: ["ProofBundle nonce is required when replay protection is enabled."],
+      };
+    }
+    if (options.seenNonces.has(proof.nonce)) {
+      return { verified: false, reasons: ["ProofBundle nonce replay detected."] };
+    }
   }
 
   const bundlePayload = serializeProofBundleForSigning(proof);
@@ -63,7 +165,7 @@ export function verifyCounterparty(
     !AgentIdentityManager.verifyPayload(
       bundlePayload,
       proof.bundleSignature,
-      proof.identity.publicKey
+      trustedKey
     )
   ) {
     return { verified: false, reasons: ["ProofBundle signature verification failed."] };
@@ -72,7 +174,6 @@ export function verifyCounterparty(
   if (!proof.merkleRoot || typeof proof.merkleRoot !== "string") {
     return { verified: false, reasons: ["Merkle root is missing or malformed."] };
   }
-  // Reject garbage roots: require sha256 hex (64) or sha256:hex form.
   const root = proof.merkleRoot.trim();
   const hex64 = /^[0-9a-f]{64}$/i;
   const shaPrefixed = /^sha256:[0-9a-f]{64}$/i;
@@ -83,7 +184,6 @@ export function verifyCounterparty(
     };
   }
 
-  // Strictly require positive integer actionCount and real Merkle inclusion proof.
   if (
     typeof proof.actionCount !== "number" ||
     !Number.isInteger(proof.actionCount) ||
@@ -123,7 +223,7 @@ export function verifyCounterparty(
     };
   }
 
-  // SEC-2 / H-18: fail closed when requirements present but covenant missing
+  // SEC-2 / H-18: DENY on miss when requirements present but covenant missing
   if (requirements) {
     if (!proof.covenant) {
       return {
@@ -146,7 +246,7 @@ export function verifyCounterparty(
       }
     }
 
-    // H-17: fail if counterparty PERMITS a forbidden action
+    // H-17: deny if counterparty PERMITS a forbidden action
     for (const forbidden of requirements.forbiddenActions ?? []) {
       const need = normalizeAction(forbidden);
       const hasPermit = rules.some(
@@ -165,6 +265,10 @@ export function verifyCounterparty(
     }
   }
 
+  if (options?.seenNonces && typeof proof.nonce === "string") {
+    options.seenNonces.add(proof.nonce);
+  }
+
   return {
     verified: true,
     reasons: ["All verification checks passed."],
@@ -178,16 +282,17 @@ export function generateProof(
   merkleRoot: string,
   actionCount: number,
   privateKey?: string,
-  merkle?: { merkleLeaf?: string; merkleProof?: string[] }
+  merkle?: { merkleLeaf?: string; merkleProof?: string[]; nonce?: string; timestamp?: string }
 ): ProofBundle {
   const bundle: ProofBundle = {
     identity,
     covenant,
     merkleRoot,
     actionCount,
-    timestamp: new Date().toISOString(),
+    timestamp: merkle?.timestamp ?? new Date().toISOString(),
     ...(merkle?.merkleLeaf !== undefined ? { merkleLeaf: merkle.merkleLeaf } : {}),
     ...(merkle?.merkleProof !== undefined ? { merkleProof: merkle.merkleProof } : {}),
+    ...(merkle?.nonce !== undefined ? { nonce: merkle.nonce } : {}),
   };
   if (privateKey) {
     return signProofBundle(bundle, privateKey);
