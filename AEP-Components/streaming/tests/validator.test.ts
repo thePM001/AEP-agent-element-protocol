@@ -101,6 +101,24 @@ describe("AEPStreamValidator", () => {
     expect(v.onChunk("", "harmless").continue).toBe(true);
   });
 
+  it("enforces DENY on miss for invalid forbidden regex when invalidRegexDeny is enabled", () => {
+    const policy = validatePolicy({
+      version: "1",
+      name: "bad-re",
+      capabilities: [],
+      limits: {},
+      session: { max_actions: 1 },
+      forbidden: [{ pattern: "[unclosed" }],
+    });
+    const vBad = new AEPStreamValidator({ policy, invalidRegexDeny: true });
+    const badVerdict = vBad.onChunk("", "harmless");
+    expect(badVerdict.continue).toBe(false);
+    expect(badVerdict.violation).toEqual({
+      rule: "policy:forbidden:[unclosed",
+      reason: 'Matched forbidden pattern "[unclosed"',
+    });
+  });
+
   it("aborts on hard scanner findings only", () => {
     const v = new AEPStreamValidator({
       scannerPipeline: new ScannerPipeline([new WordScanner("leak", "hard"), new WordScanner("meh", "soft")]),

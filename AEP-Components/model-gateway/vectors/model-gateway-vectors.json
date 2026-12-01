@@ -1,0 +1,104 @@
+{
+  "version": "1",
+  "description": "Cross-language golden conformance vectors for AEP 2.9 Component 17 Model Gateway (TypeScript and Rust parity).",
+  "pre_call_cases": [
+    {
+      "id": "mg-v1-disabled-gateway",
+      "policy": {
+        "enabled": false,
+        "allowed_models": { "openai": ["gpt-4o"] },
+        "forbidden": [],
+        "max_cost_usd": 10.0
+      },
+      "provider": "openai",
+      "model": "gpt-4o",
+      "input": "hello",
+      "session_active": true,
+      "expected_allow": false,
+      "expected_closed_wall": "policy:model_gateway_disabled"
+    },
+    {
+      "id": "mg-v1-unallowlisted-model",
+      "policy": {
+        "enabled": true,
+        "allowed_models": { "anthropic": ["claude-sonnet-4"] },
+        "forbidden": [],
+        "max_cost_usd": 10.0
+      },
+      "provider": "anthropic",
+      "model": "claude-unapproved",
+      "input": "hello",
+      "session_active": true,
+      "expected_allow": false,
+      "expected_closed_wall": "policy:model_not_allowlisted"
+    },
+    {
+      "id": "mg-v1-killswitch-terminated",
+      "policy": {
+        "enabled": true,
+        "allowed_models": { "openai": ["gpt-4o"] },
+        "forbidden": [],
+        "max_cost_usd": 10.0
+      },
+      "provider": "openai",
+      "model": "gpt-4o",
+      "input": "hello",
+      "session_active": false,
+      "expected_allow": false,
+      "expected_closed_wall": "session:inactive"
+    },
+    {
+      "id": "mg-v1-obfuscated-forbidden-input",
+      "policy": {
+        "enabled": true,
+        "allowed_models": { "openai": ["gpt-4o"] },
+        "forbidden": [{ "pattern": "launch_code", "reason": "restricted_code", "severity": "hard" }],
+        "max_cost_usd": 10.0
+      },
+      "provider": "openai",
+      "model": "gpt-4o",
+      "input": "la\u200Bunch\u200C_code",
+      "session_active": true,
+      "expected_allow": false,
+      "expected_closed_wall": "policy:forbidden:restricted_code"
+    },
+    {
+      "id": "mg-v1-clean-allow",
+      "policy": {
+        "enabled": true,
+        "allowed_models": { "anthropic": ["claude-sonnet-4"] },
+        "forbidden": [{ "pattern": "launch_code", "reason": "restricted_code", "severity": "hard" }],
+        "max_cost_usd": 10.0
+      },
+      "provider": "anthropic",
+      "model": "claude-sonnet-4",
+      "input": "summarize the release notes",
+      "session_active": true,
+      "expected_allow": true,
+      "expected_closed_wall": null
+    }
+  ],
+  "stream_holdback_cases": [
+    {
+      "id": "mg-v1-stream-split-secret-no-leak",
+      "holdback_chars": 5,
+      "forbidden": [{ "pattern": "TOKEN", "reason": "secret_leak", "severity": "hard" }],
+      "chunks": ["ok ", "TO", "KEN", " tail"],
+      "expected_aborted": true,
+      "expected_emitted_must_not_contain": "TO",
+      "expected_accumulated_sha256": "31270b59d6aee19d5b691b07b0016bac68039edac59b65094d0e59470c3ec86c"
+    }
+  ],
+  "cost_cases": [
+    {
+      "id": "mg-v1-cost-exact-micro-usd",
+      "input_tokens": 2000,
+      "output_tokens": 1000,
+      "prompt_per_million_usd": 3.0,
+      "completion_per_million_usd": 15.0,
+      "expected_input_cost_usd": 0.006,
+      "expected_output_cost_usd": 0.015,
+      "expected_total_cost_usd": 0.021
+    }
+  ]
+}

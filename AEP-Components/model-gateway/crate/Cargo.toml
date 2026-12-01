@@ -1,0 +1,32 @@
+[package]
+name = "aep-model-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "AEP 2.9 Component 17 Model Gateway: policy/Admit collect-all gating, stream holdback and redacted abort receipts, latency fallback routing, spend accounting and local OpenAI/Anthropic-compatible proxy daemon."
+publish = false
+
+[lib]
+name = "aep_model_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aep-model-gateway"
+path = "src/main.rs"
+
+[dependencies]
+aep-egress-address = { path = "../../egress-address/crate" }
+aep-lattice-gated-fetch = { path = "../../lattice-gated-fetch/crate" }
+axum.workspace = true
+clap.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

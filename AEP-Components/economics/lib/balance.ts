@@ -1,4 +1,14 @@
-import { BalanceConfig, ProviderId, ModelId } from './types.js';
+import { BalanceConfig, ProviderId, ModelId } from "./types.js";
+
+function isLatencyStrategy(strat: string): boolean {
+  return (
+    strat === "latency" ||
+    strat === "lowest-latency" ||
+    strat === "latency-based" ||
+    strat === "balanced-latency" ||
+    strat === "model-latency"
+  );
+}
 
 export class BalanceEngine {
   private configs: Map<string, BalanceConfig>;
@@ -9,31 +19,40 @@ export class BalanceEngine {
     this.latencyCache = new Map();
   }
 
-  selectProvider(endpointType: string): ProviderId | null {
+  getMeanLatency(key: string): number | null {
+    const samples = this.latencyCache.get(key);
+    if (!samples || samples.length === 0) return null;
+    return samples.reduce((a, b) => a + b, 0) / samples.length;
+  }
+
+  selectProvider(
+    endpointType: string,
+    isHealthy?: (provider: ProviderId) => boolean,
+  ): ProviderId | null {
     const config = this.configs.get(endpointType);
-    const providers = config?.providers;
-    const first = providers?.[0];
-    if (!providers || !first) return null;
+    const rawProviders = config?.providers;
+    if (!rawProviders || rawProviders.length === 0) return null;
+
+    const providers = isHealthy
+      ? rawProviders.filter((p) => isHealthy(p.provider))
+      : rawProviders;
+    const first = providers[0];
+    if (!first) return null;
+
     const strat = String(config.strategy);
-    if (
-      strat === "latency" ||
-      strat === "lowest-latency" ||
-      strat === "latency-based"
-    ) {
+    if (isLatencyStrategy(strat)) {
       let bestProvider: ProviderId | null = null;
       let bestMean = Infinity;
       for (const p of providers) {
-        const samples = this.latencyCache.get(p.provider);
-        if (samples && samples.length > 0) {
-          const mean = samples.reduce((a, b) => a + b, 0) / samples.length;
-          if (mean < bestMean) {
-            bestMean = mean;
-            bestProvider = p.provider;
-          }
+        const mean = this.getMeanLatency(p.provider);
+        if (mean !== null && mean < bestMean) {
+          bestMean = mean;
+          bestProvider = p.provider;
         }
       }
       if (bestProvider !== null) return bestProvider;
     }
+
     const totalWeight = providers.reduce((sum, p) => sum + p.weight, 0);
     if (totalWeight <= 0) return first.provider;
     let r = Math.random() * totalWeight;
@@ -46,11 +65,70 @@ export class BalanceEngine {
     return picked.provider;
   }
 
-  resolveModel(endpointType: string): ModelId | null {
+  /**
+   * Ranks configured providers for an endpoint type by lowest mean latency
+   * (for latency strategies) or descending weight, optionally filtered by health.
+   */
+  rankProviders(
+    endpointType: string,
+    isHealthy?: (provider: ProviderId) => boolean,
+  ): ProviderId[] {
     const config = this.configs.get(endpointType);
-    const models = config?.models;
-    const first = models?.[0];
-    if (!models || !first) return null;
+    const rawProviders = config?.providers ?? [];
+    const providers = isHealthy
+      ? rawProviders.filter((p) => isHealthy(p.provider))
+      : [...rawProviders];
+    if (providers.length === 0) return [];
+
+    const strat = String(config?.strategy ?? "");
+    if (isLatencyStrategy(strat)) {
+      return [...providers]
+        .sort((a, b) => {
+          const la = this.getMeanLatency(a.provider) ?? Number.POSITIVE_INFINITY;
+          const lb = this.getMeanLatency(b.provider) ?? Number.POSITIVE_INFINITY;
+          if (la !== lb) return la - lb;
+          return b.weight - a.weight;
+        })
+        .map((p) => p.provider);
+    }
+
+    return [...providers]
+      .sort((a, b) => b.weight - a.weight)
+      .map((p) => p.provider);
+  }
+
+  resolveModel(
+    endpointType: string,
+    isHealthy?: (provider: ProviderId) => boolean,
+  ): ModelId | null {
+    const config = this.configs.get(endpointType);
+    const rawModels = config?.models;
+    if (!rawModels || rawModels.length === 0) return null;
+
+    const models = isHealthy
+      ? rawModels.filter((m) => {
+          const provider = m.model.includes("/") ? m.model.split("/")[0] ?? "" : "";
+          return provider === "" || isHealthy(provider);
+        })
+      : rawModels;
+    const first = models[0];
+    if (!first) return null;
+
+    const strat = String(config.strategy);
+    if (isLatencyStrategy(strat)) {
+      let bestModel: ModelId | null = null;
+      let bestMean = Infinity;
+      for (const m of models) {
+        const provider = m.model.includes("/") ? m.model.split("/")[0] ?? m.model : m.model;
+        const mean = this.getMeanLatency(m.model) ?? this.getMeanLatency(provider);
+        if (mean !== null && mean < bestMean) {
+          bestMean = mean;
+          bestModel = m.model;
+        }
+      }
+      if (bestModel !== null) return bestModel;
+    }
+
     const totalWeight = models.reduce((sum, m) => sum + m.weight, 0);
     if (totalWeight <= 0) return first.model;
     let r = Math.random() * totalWeight;
@@ -64,6 +142,7 @@ export class BalanceEngine {
   }
 
   recordLatency(provider: ProviderId, latencyMs: number): void {
+    if (!Number.isFinite(latencyMs) || latencyMs < 0) return;
     const latencies = this.latencyCache.get(provider) || [];
     latencies.push(latencyMs);
     if (latencies.length > 100) latencies.shift();

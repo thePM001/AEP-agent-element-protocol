@@ -1,49 +1,28 @@
 // AEP 2.9 - OpenAI Provider Adapter
-// Lattice-gated fetch to api.openai.com via inference_engine dock.
+// Lattice-gated fetch to api.openai.com via inference_engine dock with hardened URL,
+// TLS, header protection, AbortSignal propagation and stream token usage capture.
 
 import type {
   ProviderAdapter,
+  ProviderCallOptions,
+  ProviderStreamChunk,
   ModelConfig,
   ModelRequest,
   ModelResponse,
   GatewayFetch,
+  TokenUsage,
 } from "../types.js";
 import { latticeGatedFetch } from "../../../lattice-channels/client/lattice/index.js";
+import {
+  buildProviderFetchMeta,
+  buildSafeHeaders,
+  createLinkedAbortSignal,
+  resolveProviderApiKey,
+  validateProviderBaseUrl,
+} from "./http-utils.js";
 
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_HOST = "api.openai.com";
-
-function validateProviderBaseUrl(baseUrl: string, usingEnvKey: boolean): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error(`OpenAIAdapter: invalid baseUrl: ${baseUrl}`);
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`OpenAIAdapter: unsupported baseUrl scheme ${parsed.protocol}`);
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("OpenAIAdapter: userinfo in baseUrl is refused");
-  }
-  if (usingEnvKey) {
-    const host = parsed.hostname.toLowerCase();
-    const extra = (process.env.AEP_ALLOWED_PROVIDER_HOSTS ?? "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    const allowed = new Set([DEFAULT_HOST, ...extra]);
-    if (!allowed.has(host)) {
-      throw new Error(
-        `OpenAIAdapter: refusing to send OPENAI_API_KEY to unallowlisted host ${host}`,
-      );
-    }
-    if (host === DEFAULT_HOST && parsed.protocol !== "https:") {
-      throw new Error("OpenAIAdapter: default host requires https");
-    }
-  }
-  return baseUrl.replace(/\/+$/, "");
-}
 
 interface OpenAIMessage {
   role: "system" | "user" | "assistant";
@@ -75,10 +54,15 @@ interface OpenAIStreamChoice {
 }
 
 interface OpenAIStreamChunk {
-  id: string;
-  object: string;
-  model: string;
-  choices: OpenAIStreamChoice[];
+  id?: string;
+  object?: string;
+  model?: string;
+  choices?: OpenAIStreamChoice[];
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  };
 }
 
 export class OpenAIAdapter implements ProviderAdapter {
@@ -90,12 +74,25 @@ export class OpenAIAdapter implements ProviderAdapter {
     this.fetchImpl = fetchImpl;
   }
 
-  async complete(request: ModelRequest, config: ModelConfig): Promise<ModelResponse> {
+  async complete(
+    request: ModelRequest,
+    config: ModelConfig,
+    options?: ProviderCallOptions,
+  ): Promise<ModelResponse> {
     const start = Date.now();
-    const usingEnvKey = !config.apiKey;
-    const baseUrl = validateProviderBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, usingEnvKey);
-    const apiKey = config.apiKey ?? process.env.OPENAI_API_KEY ?? "";
-    // L-11/L-12: refuse empty API key
+    const { apiKey, usingEnvKey } = resolveProviderApiKey(
+      config.apiKey,
+      "OPENAI_API_KEY",
+      options?.apiKeyEnv,
+    );
+    const baseUrl = validateProviderBaseUrl({
+      adapterName: "OpenAIAdapter",
+      baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
+      defaultHost: DEFAULT_HOST,
+      usingEnvKey,
+      hasCredentials: true,
+      ...(options?.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+    });
     if (!apiKey || !String(apiKey).trim()) {
       throw new Error("API key is required and must be non-empty");
     }
@@ -115,14 +112,16 @@ export class OpenAIAdapter implements ProviderAdapter {
     const stops = request.stopSequences ?? config.stopSequences;
     if (stops && stops.length > 0) body.stop = stops;
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${apiKey}`,
-      ...config.headers,
-    };
+    const headers = buildSafeHeaders(
+      {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      config.headers,
+    );
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? 120000);
+    const timeoutMs = config.timeoutMs ?? 120000;
+    const { signal, cleanup } = createLinkedAbortSignal(timeoutMs, options?.signal);
 
     try {
       const res = await this.fetchImpl(
@@ -131,9 +130,9 @@ export class OpenAIAdapter implements ProviderAdapter {
           method: "POST",
           headers,
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal,
         },
-        { agentId: "model-gateway", channelId: "ch-openai", gateway: "openai" },
+        buildProviderFetchMeta("ch-openai", "openai", options, timeoutMs),
       );
 
       if (!res.ok) {
@@ -141,7 +140,7 @@ export class OpenAIAdapter implements ProviderAdapter {
         throw new Error(`OpenAI API ${res.status}: ${text}`);
       }
 
-      const data = await res.json() as OpenAIResponse;
+      const data = (await res.json()) as OpenAIResponse;
       const content = data.choices[0]?.message?.content ?? "";
 
       return {
@@ -158,17 +157,28 @@ export class OpenAIAdapter implements ProviderAdapter {
         raw: data,
       };
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   }
 
   async *stream(
     request: ModelRequest,
     config: ModelConfig,
-  ): AsyncGenerator<{ content: string; done: boolean }, void, unknown> {
-    const usingEnvKey = !config.apiKey;
-    const baseUrl = validateProviderBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, usingEnvKey);
-    const apiKey = config.apiKey ?? process.env.OPENAI_API_KEY ?? "";
+    options?: ProviderCallOptions,
+  ): AsyncGenerator<ProviderStreamChunk, void, unknown> {
+    const { apiKey, usingEnvKey } = resolveProviderApiKey(
+      config.apiKey,
+      "OPENAI_API_KEY",
+      options?.apiKeyEnv,
+    );
+    const baseUrl = validateProviderBaseUrl({
+      adapterName: "OpenAIAdapter",
+      baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
+      defaultHost: DEFAULT_HOST,
+      usingEnvKey,
+      hasCredentials: true,
+      ...(options?.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+    });
     if (!apiKey || !String(apiKey).trim()) {
       throw new Error("API key is required and must be non-empty");
     }
@@ -180,6 +190,7 @@ export class OpenAIAdapter implements ProviderAdapter {
       messages,
       max_tokens: request.maxTokens ?? config.maxTokens ?? 4096,
       stream: true,
+      stream_options: { include_usage: true },
     };
 
     if (request.temperature !== undefined) body.temperature = request.temperature;
@@ -189,14 +200,16 @@ export class OpenAIAdapter implements ProviderAdapter {
     const stops = request.stopSequences ?? config.stopSequences;
     if (stops && stops.length > 0) body.stop = stops;
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${apiKey}`,
-      ...config.headers,
-    };
+    const headers = buildSafeHeaders(
+      {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      config.headers,
+    );
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? 120000);
+    const timeoutMs = config.timeoutMs ?? 120000;
+    const { signal, cleanup } = createLinkedAbortSignal(timeoutMs, options?.signal);
 
     try {
       const res = await this.fetchImpl(
@@ -205,9 +218,9 @@ export class OpenAIAdapter implements ProviderAdapter {
           method: "POST",
           headers,
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal,
         },
-        { agentId: "model-gateway", channelId: "ch-openai", gateway: "openai" },
+        buildProviderFetchMeta("ch-openai", "openai", options, timeoutMs),
       );
 
       if (!res.ok) {
@@ -222,9 +235,15 @@ export class OpenAIAdapter implements ProviderAdapter {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let capturedUsage: TokenUsage | undefined;
+      let finishReasonSeen = false;
 
       try {
         while (true) {
+          if (signal.aborted) {
+            await reader.cancel().catch(() => {});
+            throw new Error("OpenAI stream aborted");
+          }
           const { done, value } = await reader.read();
           if (done) break;
 
@@ -236,19 +255,31 @@ export class OpenAIAdapter implements ProviderAdapter {
             if (!line.startsWith("data: ")) continue;
             const payload = line.slice(6).trim();
             if (payload === "[DONE]") {
-              yield { content: "", done: true };
+              yield capturedUsage
+                ? { content: "", done: true, usage: capturedUsage }
+                : { content: "", done: true };
               return;
             }
 
             try {
               const chunk = JSON.parse(payload) as OpenAIStreamChunk;
-              const delta = chunk.choices[0]?.delta?.content;
-              if (delta) {
+              if (chunk.usage) {
+                capturedUsage = {
+                  inputTokens: chunk.usage.prompt_tokens,
+                  outputTokens: chunk.usage.completion_tokens,
+                  totalTokens: chunk.usage.total_tokens,
+                };
+              }
+              const delta = chunk.choices?.[0]?.delta?.content;
+              if (delta && !finishReasonSeen) {
                 yield { content: delta, done: false };
               }
-              if (chunk.choices[0]?.finish_reason) {
-                yield { content: "", done: true };
-                return;
+              if (chunk.choices?.[0]?.finish_reason) {
+                finishReasonSeen = true;
+                if (capturedUsage) {
+                  yield { content: "", done: true, usage: capturedUsage };
+                  return;
+                }
               }
             } catch {
               // Skip malformed SSE data
@@ -259,16 +290,18 @@ export class OpenAIAdapter implements ProviderAdapter {
         reader.releaseLock();
       }
 
-      yield { content: "", done: true };
+      yield capturedUsage
+        ? { content: "", done: true, usage: capturedUsage }
+        : { content: "", done: true };
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   }
 
   private formatMessages(
     messages: Array<{ role: string; content: string }>,
   ): OpenAIMessage[] {
-    return messages.map(m => ({
+    return messages.map((m) => ({
       role: m.role as "system" | "user" | "assistant",
       content: m.content,
     }));

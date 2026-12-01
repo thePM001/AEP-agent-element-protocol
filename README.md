@@ -127,7 +127,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 14 | Economics | Standalone / Early | 35 % | Cost estimation before a model call, budget caps and x402 payments | `AEP-Components/economics/` | [README](AEP-Components/economics/README.md) |
 | 15 | Lattice Memory | Active - Partial | 55 % | The record of the verdicts of the Admit Gate with attractors of the accepted shapes, kept for audit and health telemetry | `AEP-Components/lattice-memory/` | [README](AEP-Components/lattice-memory/README.md) |
 | 16 | Intent Ledger | Prototype / Unwired | 30 % | The append-only record linking the declared intent of a code change to its commit | `AEP-Components/intent-ledger/` | [README](AEP-Components/intent-ledger/README.md) |
-| 17 | Model Gateway | Prototype / Unwired | 35 % | The governed route for model calls to several providers, with checks on the stream | `AEP-Components/model-gateway/` | [README](AEP-Components/model-gateway/README.md) |
+| 17 | Model Gateway | Active - Hardening | 88 % | The governed route for model calls to several providers, with checks on the stream | `AEP-Components/model-gateway/` | [README](AEP-Components/model-gateway/README.md) |
 | 18 | TLA+ | Active - Hardening | 90 % | The formal models of the kernel rules and the checker for their shape | `AEP-Components/tla/` | [README](AEP-Components/tla/README.md) |
 | 19 | AEP Workspaces | Active - Partial | 70 % | The declarative multi-repository topology layer that pairs EDE drafts with isolated CAW sandboxes across dev, review and release lanes | `AEP-Workspaces/` | [README](AEP-Workspaces/README.md) |
 | 20 | EDEs | Active - Hardening | 75 % | Enforced Draft Environments, in which a coding agent proven by its registered ML-DSA-65 key changes a repository only through a scanned draft whose git folder and sealed record remain outside the editable tree | `AEP-Components/ede/` | [README](AEP-Components/ede/README.md) |
@@ -515,13 +515,13 @@ flowchart LR
   OUT --> LED[Evidence Ledger 09]
 ```
 
-**What ships in 2.9:** `GovernedModelGateway` in TypeScript with adapters for Anthropic, OpenAI, Ollama and any endpoint with the OpenAI interface. The gateway evaluates the policy before the call, scans the output, writes to the Evidence Ledger (09) and can abort a stream on a violation. The hooks of Economics (14) add the budget check, the concurrency limit and the provider fallback.
+**What ships in 2.9:** Dual TypeScript (`createGovernedModelGateway`, `GovernedModelGateway`) and pure-Rust (`aep-model-gateway` crate and local OpenAI/Anthropic-compatible HTTP proxy daemon) implementations with hardened Anthropic, OpenAI, Ollama and Custom adapters. Pre-call checks enforce `ModelRequestSchema`, `Session`/`KillSwitch`, GAP policy and Covenant evaluation and collect-all Base Node Admit walls. `AEP-Components/streaming/` wires collect-all stream validation with sliding holdback buffering, upstream abort cancellation, redacted SHA-256 abort receipts and OTEL telemetry. Economics hooks add budgeted recovery retries, exact spend settlement on governed blocks, lowest-latency selection, multi-provider fallback and governed parallel dispatch (`race`, `hedged`, `consensus`) over route-bounded 120 s Base Node inference dock timeouts. Verified by cross-language golden conformance vectors, Layer 10 of `end-to-end-run` and a TLC-verified `ModelGateway.tla` specification.
 
-**Readiness vs plan:** Prototype / Unwired (35 %, estimated by Gemini 4 Neon on 29.11.2026) - Standalone TypeScript gateway with four provider adapters and zero default runtime callers; pre-call policy enforcement, streaming module wiring, redacted abort logging, baseUrl allowlists and recovery billing remain open.
+**Readiness vs plan:** Active - Hardening (88 %, estimated by Gemini 4 Neon on 01.12.2026) - Dual Rust and TypeScript runtime with local proxy daemon, pre-call Admit/Policy/KillSwitch gating, collect-all streaming holdback, hardened provider adapters, latency fallback, parallel dispatch, golden conformance, Layer 10 E2E proof and TLC-verified TLA+ safety model.
 
 **Where it lives:** [`AEP-Components/model-gateway/`](AEP-Components/model-gateway/), plus `AEP-Components/streaming/`.
 
-**Run and test:** Run `npx vitest run AEP-Components/model-gateway AEP-Components/streaming` from the repository root. The component README has the detail: [`AEP-Components/model-gateway/README.md`](AEP-Components/model-gateway/README.md).
+**Run and test:** Run `npx vitest run AEP-Components/model-gateway AEP-Components/streaming AEP-Components/economics` and `cargo test -p aep-model-gateway -p aep-lattice-gated-fetch -p aep-end-to-end-run` from the repository root. The component README has the detail: [`AEP-Components/model-gateway/README.md`](AEP-Components/model-gateway/README.md).
 
 ## 18 / TLA+
 

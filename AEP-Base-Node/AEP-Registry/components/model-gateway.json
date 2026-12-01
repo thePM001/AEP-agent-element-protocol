@@ -2,20 +2,33 @@
   "manifest_version": "1",
   "id": "model-gateway",
   "version": "2.9.0",
-  "kind": "library",
+  "kind": "service",
   "path": "AEP-Components/model-gateway/",
-  "description": "Governed multi-provider LLM gateway with adapters.",
+  "description": "Governed multi-provider LLM gateway with dual TypeScript and Rust runtimes, local OpenAI/Anthropic proxy daemon, collect-all streaming validation and latency fallback routing.",
   "requires": [
+    "admit",
     "policy-engine",
-    "recovery"
+    "gap-runtime-scanners",
+    "streaming",
+    "recovery",
+    "evidence-ledger",
+    "lattice-channels"
   ],
   "capabilities": [
     "model:gateway",
     "model:anthropic",
     "model:openai",
-    "model:ollama"
+    "model:ollama",
+    "model:custom",
+    "model:proxy",
+    "model:parallel"
   ],
-  "actions": [],
+  "actions": [
+    { "id": "model:call", "description": "Execute a governed completion call through policy, Admit, scanners and economics." },
+    { "id": "model:stream", "description": "Stream a governed completion with collect-all validation, holdback and redacted abort receipts." },
+    { "id": "model:route", "description": "Select the lowest-latency healthy provider or execute multi-provider fallback and parallel dispatch." },
+    { "id": "model:proxy:serve", "description": "Serve the local OpenAI and Anthropic compatible governed proxy daemon." }
+  ],
   "setup_hooks": [],
   "resource_requirements": {
     "min_memory_mb": 128,
@@ -24,18 +37,29 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Lattice-governed LLM provider routing.",
+    "summary": "Lattice-governed multi-provider LLM routing and local proxy daemon.",
     "use_when": [
       "cloud LLM access",
-      "multi-provider failover"
+      "multi-provider fallback",
+      "governed streaming inference"
     ],
     "avoid_when": [
       "fully offline with no LLM"
     ],
-    "pairs_with": []
+    "pairs_with": [
+      "streaming",
+      "gap-runtime-scanners",
+      "economics",
+      "evidence-ledger",
+      "admit",
+      "lattice-channels",
+      "telemetry"
+    ]
   },
   "implementation": {
-    "module": "AEP-Components/model-gateway/lib/gateway.ts"
+    "module": "AEP-Components/model-gateway/lib/index.ts",
+    "crate": "AEP-Components/model-gateway/crate",
+    "binary": "aep-model-gateway"
   },
-  "role": "companion"
+  "role": "core"
 }

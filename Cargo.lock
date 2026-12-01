@@ -306,6 +306,7 @@ dependencies = [
  "aep-graph-engine",
  "aep-lattice-crypto",
  "aep-lattice-memory",
+ "aep-model-gateway",
  "aep-ucb",
  "aep-ucb-perimeter-v1",
  "hex",
@@ -452,6 +453,22 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-model-gateway"
+version = "2.9.0"
+dependencies = [
+ "aep-egress-address",
+ "aep-lattice-gated-fetch",
+ "axum",
+ "clap",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

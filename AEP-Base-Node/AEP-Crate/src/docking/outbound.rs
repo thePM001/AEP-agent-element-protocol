@@ -10,11 +10,13 @@
 use super::pulse::{remember_applied, PulseState};
 use super::{deny_closed, DockFrameResponse};
 use aep_lattice_gated_fetch::{
-    execute_bound_http_after_allow_with_policy, GatewayRoutes, GatewaySpec, SsrfPolicy,
+    execute_bound_http_after_allow_with_policy_and_timeout, GatewayRoutes, GatewaySpec, SsrfPolicy,
+    REQUEST_TIMEOUT,
 };
 use aep_wall_set_backpressure::CLASS_SECURITY;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// Outbound requests one signer may hold in flight.
 pub(crate) const MAX_OUTBOUND_PER_AGENT: usize = 2;
@@ -49,6 +51,14 @@ impl DockOutbound {
             return Err(format!("the gateway route list was refused at start: {e}"));
         }
         self.routes.route_for(spec).map(|_| ())
+    }
+
+    /// The bounded request timeout of the matched operator route (defaults to 8 s).
+    pub(crate) fn route_timeout(&self, spec: &GatewaySpec) -> Duration {
+        self.routes
+            .route_for(spec)
+            .map(|r| r.effective_timeout_for(spec))
+            .unwrap_or(REQUEST_TIMEOUT)
     }
 }
 
@@ -146,6 +156,7 @@ pub(crate) struct OutboundJob {
     pub(crate) agent_id: String,
     pub(crate) event_id: i64,
     pub(crate) spec: GatewaySpec,
+    pub(crate) timeout: Duration,
 }
 
 /// The pending answer of a digest whose request is in flight.
@@ -226,11 +237,12 @@ impl Drop for SettleGuard {
 
 fn run_job(pulse: Arc<Mutex<PulseState>>, policy: SsrfPolicy, job: OutboundJob) {
     let spec = job.spec.clone();
+    let timeout = job.timeout;
     let guard = SettleGuard {
         pulse,
         job: Some(job),
     };
-    let result = execute_bound_http_after_allow_with_policy(&spec, &policy);
+    let result = execute_bound_http_after_allow_with_policy_and_timeout(&spec, &policy, timeout);
     let resp = match &guard.job {
         Some(job) => settled_answer(job, result),
         None => return,
@@ -271,6 +283,7 @@ pub(crate) fn start(pulse: &Arc<Mutex<PulseState>>, policy: SsrfPolicy, job: Out
             agent_id,
             event_id,
             spec: GatewaySpec::default(),
+            timeout: REQUEST_TIMEOUT,
         };
         let resp = settled_answer(
             &failed,
@@ -339,6 +352,7 @@ mod tests {
                 agent_id: String::from("a"),
                 event_id: 7,
                 spec: GatewaySpec::default(),
+                timeout: REQUEST_TIMEOUT,
             }),
         });
         let g = pulse_guard(&pulse);

@@ -1,32 +1,26 @@
 // AEP 2.9 - Ollama Provider Adapter
-// Lattice-gated fetch via inference_engine dock.
+// Lattice-gated fetch via inference_engine dock with hardened URL validation,
+// header protection, AbortSignal propagation and NDJSON stream token usage capture.
 
 import type {
   ProviderAdapter,
+  ProviderCallOptions,
+  ProviderStreamChunk,
   ModelConfig,
   ModelRequest,
   ModelResponse,
   GatewayFetch,
+  TokenUsage,
 } from "../types.js";
 import { latticeGatedFetch } from "../../../lattice-channels/client/lattice/index.js";
+import {
+  buildProviderFetchMeta,
+  buildSafeHeaders,
+  createLinkedAbortSignal,
+  validateProviderBaseUrl,
+} from "./http-utils.js";
 
 const DEFAULT_BASE_URL = "http://localhost:11434";
-
-function validateOllamaBaseUrl(baseUrl: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error(`OllamaAdapter: invalid baseUrl: ${baseUrl}`);
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`OllamaAdapter: unsupported baseUrl scheme ${parsed.protocol}`);
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("OllamaAdapter: userinfo in baseUrl is refused");
-  }
-  return baseUrl.replace(/\/+$/, "");
-}
 
 interface OllamaMessage {
   role: "system" | "user" | "assistant";
@@ -60,9 +54,19 @@ export class OllamaAdapter implements ProviderAdapter {
     this.fetchImpl = fetchImpl;
   }
 
-  async complete(request: ModelRequest, config: ModelConfig): Promise<ModelResponse> {
+  async complete(
+    request: ModelRequest,
+    config: ModelConfig,
+    options?: ProviderCallOptions,
+  ): Promise<ModelResponse> {
     const start = Date.now();
-    const baseUrl = validateOllamaBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL);
+    const baseUrl = validateProviderBaseUrl({
+      adapterName: "OllamaAdapter",
+      baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
+      usingEnvKey: false,
+      hasCredentials: Boolean(config.apiKey),
+      ...(options?.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+    });
 
     const messages = this.formatMessages(request.messages);
 
@@ -73,24 +77,24 @@ export class OllamaAdapter implements ProviderAdapter {
       options: {} as Record<string, unknown>,
     };
 
-    const options = body.options as Record<string, unknown>;
-    if (request.temperature !== undefined) options.temperature = request.temperature;
-    else if (config.temperature !== undefined) options.temperature = config.temperature;
-    if (request.topP !== undefined) options.top_p = request.topP;
-    else if (config.topP !== undefined) options.top_p = config.topP;
+    const ollamaOptions = body.options as Record<string, unknown>;
+    if (request.temperature !== undefined) ollamaOptions.temperature = request.temperature;
+    else if (config.temperature !== undefined) ollamaOptions.temperature = config.temperature;
+    if (request.topP !== undefined) ollamaOptions.top_p = request.topP;
+    else if (config.topP !== undefined) ollamaOptions.top_p = config.topP;
     if (request.maxTokens ?? config.maxTokens) {
-      options.num_predict = request.maxTokens ?? config.maxTokens ?? 4096;
+      ollamaOptions.num_predict = request.maxTokens ?? config.maxTokens ?? 4096;
     }
     const stops = request.stopSequences ?? config.stopSequences;
-    if (stops && stops.length > 0) options.stop = stops;
+    if (stops && stops.length > 0) ollamaOptions.stop = stops;
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...config.headers,
-    };
+    const headers = buildSafeHeaders(
+      { "Content-Type": "application/json" },
+      config.headers,
+    );
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? 120000);
+    const timeoutMs = config.timeoutMs ?? 120000;
+    const { signal, cleanup } = createLinkedAbortSignal(timeoutMs, options?.signal);
 
     try {
       const res = await this.fetchImpl(
@@ -99,9 +103,9 @@ export class OllamaAdapter implements ProviderAdapter {
           method: "POST",
           headers,
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal,
         },
-        { agentId: "model-gateway", channelId: "ch-ollama", gateway: "ollama" },
+        buildProviderFetchMeta("ch-ollama", "ollama", options, timeoutMs),
       );
 
       if (!res.ok) {
@@ -109,7 +113,7 @@ export class OllamaAdapter implements ProviderAdapter {
         throw new Error(`Ollama API ${res.status}: ${text}`);
       }
 
-      const data = await res.json() as OllamaResponse;
+      const data = (await res.json()) as OllamaResponse;
       const inputTokens = data.prompt_eval_count ?? 0;
       const outputTokens = data.eval_count ?? 0;
 
@@ -127,15 +131,22 @@ export class OllamaAdapter implements ProviderAdapter {
         raw: data,
       };
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   }
 
   async *stream(
     request: ModelRequest,
     config: ModelConfig,
-  ): AsyncGenerator<{ content: string; done: boolean }, void, unknown> {
-    const baseUrl = validateOllamaBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL);
+    options?: ProviderCallOptions,
+  ): AsyncGenerator<ProviderStreamChunk, void, unknown> {
+    const baseUrl = validateProviderBaseUrl({
+      adapterName: "OllamaAdapter",
+      baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
+      usingEnvKey: false,
+      hasCredentials: Boolean(config.apiKey),
+      ...(options?.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+    });
 
     const messages = this.formatMessages(request.messages);
 
@@ -146,24 +157,24 @@ export class OllamaAdapter implements ProviderAdapter {
       options: {} as Record<string, unknown>,
     };
 
-    const options = body.options as Record<string, unknown>;
-    if (request.temperature !== undefined) options.temperature = request.temperature;
-    else if (config.temperature !== undefined) options.temperature = config.temperature;
-    if (request.topP !== undefined) options.top_p = request.topP;
-    else if (config.topP !== undefined) options.top_p = config.topP;
+    const ollamaOptions = body.options as Record<string, unknown>;
+    if (request.temperature !== undefined) ollamaOptions.temperature = request.temperature;
+    else if (config.temperature !== undefined) ollamaOptions.temperature = config.temperature;
+    if (request.topP !== undefined) ollamaOptions.top_p = request.topP;
+    else if (config.topP !== undefined) ollamaOptions.top_p = config.topP;
     if (request.maxTokens ?? config.maxTokens) {
-      options.num_predict = request.maxTokens ?? config.maxTokens ?? 4096;
+      ollamaOptions.num_predict = request.maxTokens ?? config.maxTokens ?? 4096;
     }
     const stops = request.stopSequences ?? config.stopSequences;
-    if (stops && stops.length > 0) options.stop = stops;
+    if (stops && stops.length > 0) ollamaOptions.stop = stops;
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...config.headers,
-    };
+    const headers = buildSafeHeaders(
+      { "Content-Type": "application/json" },
+      config.headers,
+    );
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? 120000);
+    const timeoutMs = config.timeoutMs ?? 120000;
+    const { signal, cleanup } = createLinkedAbortSignal(timeoutMs, options?.signal);
 
     try {
       const res = await this.fetchImpl(
@@ -172,9 +183,9 @@ export class OllamaAdapter implements ProviderAdapter {
           method: "POST",
           headers,
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal,
         },
-        { agentId: "model-gateway", channelId: "ch-ollama", gateway: "ollama" },
+        buildProviderFetchMeta("ch-ollama", "ollama", options, timeoutMs),
       );
 
       if (!res.ok) {
@@ -192,6 +203,10 @@ export class OllamaAdapter implements ProviderAdapter {
 
       try {
         while (true) {
+          if (signal.aborted) {
+            await reader.cancel().catch(() => {});
+            throw new Error("Ollama stream aborted");
+          }
           const { done, value } = await reader.read();
           if (done) break;
 
@@ -207,7 +222,21 @@ export class OllamaAdapter implements ProviderAdapter {
                 yield { content: chunk.message.content, done: false };
               }
               if (chunk.done) {
-                yield { content: "", done: true };
+                const hasCounts =
+                  typeof chunk.prompt_eval_count === "number" ||
+                  typeof chunk.eval_count === "number";
+                if (hasCounts) {
+                  const inputTokens = chunk.prompt_eval_count ?? 0;
+                  const outputTokens = chunk.eval_count ?? 0;
+                  const usage: TokenUsage = {
+                    inputTokens,
+                    outputTokens,
+                    totalTokens: inputTokens + outputTokens,
+                  };
+                  yield { content: "", done: true, usage };
+                } else {
+                  yield { content: "", done: true };
+                }
                 return;
               }
             } catch {
@@ -221,14 +250,14 @@ export class OllamaAdapter implements ProviderAdapter {
 
       yield { content: "", done: true };
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   }
 
   private formatMessages(
     messages: Array<{ role: string; content: string }>,
   ): OllamaMessage[] {
-    return messages.map(m => ({
+    return messages.map((m) => ({
       role: m.role as "system" | "user" | "assistant",
       content: m.content,
     }));

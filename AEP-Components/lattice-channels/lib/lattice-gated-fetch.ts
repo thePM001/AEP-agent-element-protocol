@@ -34,6 +34,8 @@ export interface LatticeGatewayMeta {
   eventType?: string;
   sessionId?: string;
   gateway?: string;
+  /** Optional bounded request timeout in milliseconds (clamped 1..=120 s on inference routes). */
+  timeoutMs?: number;
   /** Extra payload fields. They never replace url, method, gateway, headers or body. */
   payloadExtra?: Record<string, unknown>;
 }
@@ -282,14 +284,18 @@ export function responseFromDockAllow(resp: DockAllowResponse | null | undefined
 }
 
 /** Seal the gateway event, send it to the inference dock and return its settled answer. */
-async function latticeDockRequest(socketPath: string, event: Record<string, unknown>): Promise<DockAllowResponse> {
+async function latticeDockRequest(
+  socketPath: string,
+  event: Record<string, unknown>,
+  dockTimeoutMs?: number,
+): Promise<DockAllowResponse> {
   const sealed = buildLatticeFrame(event);
   const signer = sealed.signer_public_hex || sealed.signerPublicHex || "";
   if (!signer) {
     throw new Error("signer_public_hex required for lattice dock send (fail-closed)");
   }
   const wire = JSON.stringify({ frame: sealed.frame, signer_public_hex: signer });
-  const resp = await exchangeDockFrame(socketPath, wire);
+  const resp = await exchangeDockFrame(socketPath, wire, dockTimeoutMs ?? 30000);
   if (resp.ok !== true) {
     throw new Error(resp.error ?? "lattice frame rejected");
   }
@@ -328,12 +334,17 @@ export function buildGatewayEvent(
   meta: LatticeGatewayMeta = {},
 ): Record<string, unknown> {
   const headers = gatewayHeaders(init);
+  const boundedTimeoutSecs =
+    typeof meta.timeoutMs === "number" && Number.isFinite(meta.timeoutMs) && meta.timeoutMs > 0
+      ? Math.max(1, Math.min(120, Math.ceil(meta.timeoutMs / 1000)))
+      : undefined;
   const payload: Record<string, unknown> = {
     ...(meta.payloadExtra ?? {}),
     url: String(url),
     method: init.method ?? "GET",
     gateway: meta.gateway ?? "http",
     ...(headers === undefined ? {} : { headers }),
+    ...(boundedTimeoutSecs === undefined ? {} : { timeout_secs: boundedTimeoutSecs }),
     ...gatewayBody(init),
   };
   return {
@@ -374,6 +385,10 @@ export async function latticeGatedFetch(
     throw new Error(`inference_engine dock required for lattice-gated fetch: ${inferencePath}`);
   }
   const event = buildGatewayEvent(url, init, meta);
-  const resp = await latticeDockRequest(inferencePath, event);
+  const dockTimeoutMs =
+    typeof meta.timeoutMs === "number" && Number.isFinite(meta.timeoutMs) && meta.timeoutMs > 0
+      ? Math.max(30000, Math.min(125000, meta.timeoutMs + 5000))
+      : 30000;
+  const resp = await latticeDockRequest(inferencePath, event, dockTimeoutMs);
   return responseFromDockAllow(resp);
 }

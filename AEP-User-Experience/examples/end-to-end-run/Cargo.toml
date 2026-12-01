@@ -12,6 +12,7 @@ aep-base-node-pulse = { path = "../../../AEP-Components/base-node-pulse/crate" }
 aep-caw-runtime = { path = "../../../AEP-CAWs-RustGvisor/aep-caw-runtime" }
 aep-envelope = { path = "../../../AEP-Components/envelope/crate" }
 aep-graph-engine = { path = "../../../AEP-Components/graph-engine/crate" }
+aep-model-gateway = { path = "../../../AEP-Components/model-gateway/crate" }
 aep-lattice-crypto = { path = "../../../AEP-Components/lattice-crypto/crate" }
 aep-lattice-memory = { path = "../../../AEP-Components/lattice-memory/crate" }
 # The run signs the task manifest of its attach agent the way the dock gateway checks it.

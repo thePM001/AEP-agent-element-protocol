@@ -279,11 +279,11 @@
       "folders": [
         "AEP-Components/streaming"
       ],
-      "readiness_level": "Prototype / Unwired",
-      "readiness_percent": 35,
-      "readiness_note": "Standalone TypeScript gateway with four provider adapters and zero default runtime callers; pre-call policy enforcement, streaming module wiring, redacted abort logging, baseUrl allowlists and recovery billing remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 88,
+      "readiness_note": "Dual Rust (aep-model-gateway crate + local OpenAI/Anthropic proxy daemon) and TypeScript gateway with pre-call Admit/Policy/Covenant/KillSwitch enforcement, wired collect-all streaming holdback and redacted abort receipts, hardened provider adapters with stream usage and 120 s route-bounded inference dock timeout, repaired recovery billing, latency fallback, parallel dispatch, golden conformance, Layer 10 end-to-end-run stage and TLC-verified ModelGateway.tla.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "01.12.2026"
     },
     {
       "number": "18",

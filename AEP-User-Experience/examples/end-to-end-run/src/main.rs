@@ -720,6 +720,10 @@ fn run_main() -> Result<(), String> {
     // Graph Engine stage backed by aep-envelope Admit and aep-lattice-memory checkpoints.
     let (graph_refuse, graph_pass, graph_ok) = graph_engine_stage(&ctx, &kernel, now_ms)?;
 
+    // Model Gateway stage verifying pre-call allowlist/forbidden deny, holdback stream abort
+    // with redacted SHA-256 receipt and latency-routed healthy multi-provider fallback.
+    let (mg_refuse, mg_pass, mg_ok) = model_gateway_stage();
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -848,7 +852,8 @@ fn run_main() -> Result<(), String> {
 
     refuse_steps.extend(caw_refuse);
     refuse_steps.push(graph_refuse);
-    ok &= caw_ok && graph_ok;
+    refuse_steps.push(mg_refuse);
+    ok &= caw_ok && graph_ok && mg_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -988,6 +993,7 @@ fn run_main() -> Result<(), String> {
 
     pass_steps.extend(caw_pass);
     pass_steps.push(graph_pass);
+    pass_steps.push(mg_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -1295,6 +1301,142 @@ fn graph_engine_stage(
     Ok((refuse_step, pass_step, ok))
 }
 
+/// Live Layer 10 Model Gateway verification stage:
+/// - Refuse path: denies an unallowlisted model plus obfuscated forbidden input and aborts a
+///   split-chunk secret stream under holdback with zero leaked prefix bytes and a redacted SHA-256 receipt.
+/// - Pass path: admits an allowlisted model, routes to the lowest-latency healthy provider after a
+///   transport failure on the primary and settles exact micro-USD spend without false health penalties.
+fn model_gateway_stage() -> (Step, Step, bool) {
+    use aep_model_gateway::{
+        evaluate_pre_call, ForbiddenRule, GatewayPolicy, ModelGatewayEngine, ProviderKind,
+        ProviderPrice, RuleSeverity, StreamGuardState, TokenUsage,
+    };
+    const LABEL: &str = "10 model gateway";
+    let mut ok = true;
+
+    let mut policy = GatewayPolicy::default();
+    policy
+        .allowed_models
+        .insert(String::from("openai"), vec![String::from("gpt-4o")]);
+    policy.allowed_models.insert(
+        String::from("anthropic"),
+        vec![String::from("claude-sonnet-4")],
+    );
+    policy.forbidden.push(ForbiddenRule {
+        pattern: String::from("TOKEN"),
+        reason: Some(String::from("secret_leak")),
+        severity: RuleSeverity::Hard,
+    });
+    policy.pricing.insert(
+        String::from("anthropic"),
+        ProviderPrice {
+            prompt_per_million_usd: 3.0,
+            completion_per_million_usd: 15.0,
+        },
+    );
+
+    let refuse_verdict = evaluate_pre_call(
+        &policy,
+        ProviderKind::Openai,
+        "unlisted-model",
+        "exfiltrate TO\u{200B}KEN",
+        true,
+        None,
+    );
+    let mut guard = StreamGuardState::new(5, policy.forbidden.clone());
+    let mut emitted = String::new();
+    let mut stream_aborted = false;
+    let mut receipt_redacted = false;
+    for (idx, chunk) in ["ok ", "TO", "KEN", " tail"].iter().enumerate() {
+        let step = guard.push_chunk(chunk, idx == 3);
+        emitted.push_str(&step.emitted);
+        if step.aborted {
+            stream_aborted = true;
+            if let Some(r) = step.receipt {
+                receipt_redacted =
+                    r.accumulated == "[REDACTED]" && r.accumulated_sha256.len() == 64;
+            }
+            break;
+        }
+    }
+
+    let refuse_step = if !refuse_verdict.allow
+        && refuse_verdict.closed_walls.len() >= 2
+        && stream_aborted
+        && !emitted.contains("TO")
+        && receipt_redacted
+    {
+        Step::refuse(
+            LABEL,
+            format!(
+                "pre-call closed {} walls together and holdback stream aborted with zero secret prefix leakage and a redacted SHA-256 receipt",
+                refuse_verdict.closed_walls.len()
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "model gateway refuse path failed (walls={} aborted={stream_aborted} leaked={})",
+                refuse_verdict.closed_walls.len(),
+                emitted.contains("TO")
+            ),
+        )
+    };
+
+    let mut engine = ModelGatewayEngine::new(policy.clone());
+    engine.router.record_success(ProviderKind::Openai, 340);
+    engine.router.record_success(ProviderKind::Anthropic, 45);
+    engine.router.record_transport_error(ProviderKind::Openai);
+    let selected = engine
+        .router
+        .select_best(&[ProviderKind::Openai, ProviderKind::Anthropic]);
+    let pass_verdict = evaluate_pre_call(
+        &policy,
+        ProviderKind::Anthropic,
+        "claude-sonnet-4",
+        "summarize the release notes",
+        true,
+        Some(0.021),
+    );
+    let settled = engine.settle_governed_block(
+        ProviderKind::Anthropic,
+        "claude-sonnet-4",
+        TokenUsage {
+            input_tokens: 2000,
+            output_tokens: 1000,
+            total_tokens: 3000,
+        },
+        45,
+        0,
+    );
+
+    let pass_step = if pass_verdict.allow
+        && selected == Some(ProviderKind::Anthropic)
+        && (settled.total_cost_usd - 0.021).abs() < 1e-9
+        && engine.router.is_healthy(ProviderKind::Anthropic)
+    {
+        Step::pass(
+            LABEL,
+            String::from(
+                "allowlisted call admitted, latency router selected healthy anthropic fallback and spend settled to 0.021 USD",
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "model gateway pass path failed (allow={} selected={selected:?} cost={})",
+                pass_verdict.allow, settled.total_cost_usd
+            ),
+        )
+    };
+
+    (refuse_step, pass_step, ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1471,5 +1613,23 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("hash-chained checkpoints")));
+    }
+
+    #[test]
+    fn model_gateway_stage_refuses_policy_and_stream_leak_and_passes_latency_fallback() {
+        let (refuse_step, pass_step, ok) = model_gateway_stage();
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(refuse_step
+            .lines
+            .iter()
+            .any(|l| l.contains("redacted SHA-256 receipt")));
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("healthy anthropic fallback")));
     }
 }

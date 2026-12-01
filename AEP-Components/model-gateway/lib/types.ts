@@ -19,7 +19,7 @@ export type ModelProvider = z.infer<typeof ModelProviderSchema>;
 
 export const ModelConfigSchema = z.object({
   provider: ModelProviderSchema,
-  model: z.string(),
+  model: z.string().min(1),
   apiKey: z.string().optional(),
   baseUrl: z.string().optional(),
   maxTokens: z.number().positive().optional().default(4096),
@@ -43,7 +43,7 @@ export type ModelMessage = z.infer<typeof ModelMessageSchema>;
 
 export const ModelRequestSchema = z.object({
   messages: z.array(ModelMessageSchema).min(1),
-  model: z.string().optional(),
+  model: z.string().min(1).optional(),
   maxTokens: z.number().positive().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topP: z.number().min(0).max(1).optional(),
@@ -53,20 +53,41 @@ export const ModelRequestSchema = z.object({
 
 export type ModelRequest = z.infer<typeof ModelRequestSchema>;
 
+// Token Usage ------------------------------------------------------
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 // Raw Model Response (from provider adapter) -----------------------
 
 export interface ModelResponse {
   content: string;
   model: string;
   provider: ModelProvider;
-  usage: {
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-  };
+  usage: TokenUsage;
   finishReason: "stop" | "length" | "content_filter" | "error" | "unknown";
   latencyMs: number;
   raw?: unknown;
+}
+
+// Governance Verdict Metadata --------------------------------------
+
+export interface ClosedWallInfo {
+  id: string;
+  reason: string;
+}
+
+export type ParallelMode = "race" | "hedged" | "consensus";
+
+export interface ParallelDispatchConfig {
+  mode: ParallelMode;
+  candidates: ModelConfig[];
+  maxConcurrency?: number;
+  hedgeDelayMs?: number;
+  minQuorum?: number;
 }
 
 // Governed Model Response (post-evaluation chain) ------------------
@@ -75,11 +96,7 @@ export interface GovernedModelResponse {
   content: string;
   model: string;
   provider: ModelProvider;
-  usage: {
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-  };
+  usage: TokenUsage;
   cost: {
     inputCost: number;
     outputCost: number;
@@ -98,6 +115,18 @@ export interface GovernedModelResponse {
     aborted?: boolean;
     /** Set when soft scanner findings were not recovered and content was withheld. */
     softDenied?: boolean;
+    /** Policy gate decision for this call. */
+    policyDecision?: "allow" | "deny" | "gate";
+    /** Admit gate outcome when an Admit gate is wired. */
+    admitAllowed?: boolean;
+    /** Closed Admit walls if any were collected. */
+    closedWalls?: ClosedWallInfo[];
+    /** True when a secondary healthy provider served the request via fallback. */
+    fallbackUsed?: boolean;
+    /** Ordered list of providers attempted for this request. */
+    attemptedProviders?: ModelProvider[];
+    /** Parallel dispatch mode when parallel routing was used. */
+    parallelMode?: ParallelMode;
   };
   finishReason: "stop" | "length" | "content_filter" | "error" | "unknown";
   latencyMs: number;
@@ -110,11 +139,16 @@ export interface GovernedChunk {
   done: boolean;
   accumulated: string;
   index: number;
+  usage?: TokenUsage;
+  cost?: GovernedModelResponse["cost"];
   governance?: {
     aborted: boolean;
     reason?: string;
     findings?: string[];
+    violations?: Array<{ rule: string; reason: string }>;
     softDenied?: boolean;
+    accumulatedSha256?: string;
+    accumulatedLength?: number;
   };
 }
 
@@ -125,6 +159,9 @@ export interface GatewayFetchMeta {
   agentId: string;
   channelId: string;
   gateway: string;
+  sessionId?: string;
+  contractId?: string;
+  timeoutMs?: number;
 }
 
 /**
@@ -137,19 +174,40 @@ export type GatewayFetch = (
   meta: GatewayFetchMeta,
 ) => Promise<Response>;
 
+export interface ProviderCallOptions {
+  signal?: AbortSignal;
+  sessionId?: string;
+  agentId?: string;
+  channelId?: string;
+  contractId?: string;
+  apiKeyEnv?: string;
+  allowedHosts?: string[];
+}
+
+export interface ProviderStreamChunk {
+  content: string;
+  done: boolean;
+  usage?: TokenUsage;
+}
+
 // Provider Adapter Interface ---------------------------------------
 
 export interface ProviderAdapter {
   readonly provider: ModelProvider;
 
   /** Send a completion request and return the full response. */
-  complete(request: ModelRequest, config: ModelConfig): Promise<ModelResponse>;
+  complete(
+    request: ModelRequest,
+    config: ModelConfig,
+    options?: ProviderCallOptions,
+  ): Promise<ModelResponse>;
 
-  /** Stream a completion request, yielding chunks. */
+  /** Stream a completion request, yielding chunks and optional closing token usage. */
   stream(
     request: ModelRequest,
     config: ModelConfig,
-  ): AsyncGenerator<{ content: string; done: boolean }, void, unknown>;
+    options?: ProviderCallOptions,
+  ): AsyncGenerator<ProviderStreamChunk, void, unknown>;
 }
 
 // Policy Configuration for Model Gateway ---------------------------
@@ -172,6 +230,21 @@ export const ModelGatewayPolicySchema = z.object({
   })).prefault({}),
 }).optional();
 
+/**
+ * Returns true when a parsed model_gateway block carries only per-provider cost rates
+ * (legacy pricing-only policy shape where Zod defaulted enabled to false).
+ */
+export function isPricingOnlyGatewayPolicy(gw: ModelGatewayPolicy): boolean {
+  if (!gw || gw.enabled !== false) return false;
+  const entries = Object.values(gw.providers ?? {});
+  if (entries.length === 0) return false;
+  return entries.every(
+    (p) =>
+      (p.models === undefined || p.models.length === 0) &&
+      (p.cost_per_million_input !== undefined || p.cost_per_million_output !== undefined),
+  );
+}
+
 export type ModelGatewayPolicy = z.infer<typeof ModelGatewayPolicySchema>;
 
 // Gateway Options --------------------------------------------------
@@ -179,9 +252,58 @@ export type ModelGatewayPolicy = z.infer<typeof ModelGatewayPolicySchema>;
 export interface ModelGatewayOptions {
   sessionId: string;
   config: ModelConfig;
+  agentId?: string;
+  channelId?: string;
+  contractId?: string;
   policyPath?: string;
   scanOutput?: boolean;
   scanInput?: boolean;
   optimisePrompts?: boolean;
   costTracking?: boolean;
+  /** Number of trailing characters held back during streaming until scanned cleanly. Default 0. */
+  holdbackChars?: number;
+  /** Whether a stream violation aborts the stream (policy.streaming.abort_on_violation dominates when true). */
+  abortOnStreamViolation?: boolean;
+  /** Optional ordered fallback configurations when the primary provider is unhealthy or returns 429/5xx. */
+  candidateConfigs?: ModelConfig[];
+  /** Optional BalanceEngine endpoint type key for latency or weighted provider selection. */
+  balanceEndpointType?: string;
+  /** Optional governed parallel dispatch configuration. */
+  parallel?: ParallelDispatchConfig;
+  /** Optional external AbortSignal to cancel in-flight calls or streams. */
+  signal?: AbortSignal;
 }
+
+// Pre-call Admit and Policy Gate Contracts -------------------------
+
+export interface GatewayAdmitContext {
+  sessionId: string;
+  agentId: string;
+  provider: ModelProvider;
+  model: string;
+  request: ModelRequest;
+  estimatedCostUsd?: number;
+}
+
+export interface GatewayAdmitResult {
+  allow: boolean;
+  closed: ClosedWallInfo[];
+}
+
+export type GatewayAdmitGate = (
+  ctx: GatewayAdmitContext,
+) => GatewayAdmitResult | Promise<GatewayAdmitResult>;
+
+export interface GatewayApprovalRequest {
+  sessionId: string;
+  agentId: string;
+  action: string;
+  provider: ModelProvider;
+  model: string;
+  riskLevel: string;
+  reason: string;
+}
+
+export type GatewayApprovalGate = (
+  req: GatewayApprovalRequest,
+) => boolean | Promise<boolean>;

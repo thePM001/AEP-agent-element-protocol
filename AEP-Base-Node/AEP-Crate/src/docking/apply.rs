@@ -332,11 +332,13 @@ fn answer_held_capsule(
     match (gateway, slot) {
         (Some(Ok(spec)), Some(slot)) => {
             slot.hand_to_request();
+            let timeout = runtime.outbound.route_timeout(&spec);
             HeldAnswer::Outbound(OutboundJob {
                 digest: cap.digest.clone(),
                 agent_id: held.frame.agent_id.clone(),
                 event_id,
                 spec,
+                timeout,
             })
         }
         _ => HeldAnswer::Now(DockFrameResponse {

@@ -1,50 +1,29 @@
 // AEP 2.9 - Anthropic Provider Adapter
-// Lattice-gated fetch via inference_engine dock.
+// Lattice-gated fetch via inference_engine dock with hardened URL, TLS,
+// header protection, AbortSignal propagation and stream token usage capture.
 
 import type {
   ProviderAdapter,
+  ProviderCallOptions,
+  ProviderStreamChunk,
   ModelConfig,
   ModelRequest,
   ModelResponse,
   GatewayFetch,
+  TokenUsage,
 } from "../types.js";
 import { latticeGatedFetch } from "../../../lattice-channels/client/lattice/index.js";
+import {
+  buildProviderFetchMeta,
+  buildSafeHeaders,
+  createLinkedAbortSignal,
+  resolveProviderApiKey,
+  validateProviderBaseUrl,
+} from "./http-utils.js";
 
 const DEFAULT_BASE_URL = "https://api.anthropic.com";
 const DEFAULT_HOST = "api.anthropic.com";
 const API_VERSION = "2023-06-01";
-
-function validateProviderBaseUrl(baseUrl: string, usingEnvKey: boolean): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error(`AnthropicAdapter: invalid baseUrl: ${baseUrl}`);
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`AnthropicAdapter: unsupported baseUrl scheme ${parsed.protocol}`);
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("AnthropicAdapter: userinfo in baseUrl is refused");
-  }
-  if (usingEnvKey) {
-    const host = parsed.hostname.toLowerCase();
-    const extra = (process.env.AEP_ALLOWED_PROVIDER_HOSTS ?? "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    const allowed = new Set([DEFAULT_HOST, ...extra]);
-    if (!allowed.has(host)) {
-      throw new Error(
-        `AnthropicAdapter: refusing to send ANTHROPIC_API_KEY to unallowlisted host ${host}`,
-      );
-    }
-    if (host === DEFAULT_HOST && parsed.protocol !== "https:") {
-      throw new Error("AnthropicAdapter: default host requires https");
-    }
-  }
-  return baseUrl.replace(/\/+$/, "");
-}
 
 interface AnthropicMessage {
   role: "user" | "assistant";
@@ -55,7 +34,7 @@ interface AnthropicResponse {
   id: string;
   type: string;
   role: string;
-  content: Array<{ type: string; text: string }>;
+  content: Array<{ type: string; text?: string }>;
   model: string;
   stop_reason: string | null;
   usage: {
@@ -68,9 +47,10 @@ interface AnthropicStreamEvent {
   type: string;
   index?: number;
   delta?: { type: string; text?: string; stop_reason?: string };
-  message?: AnthropicResponse;
-  content_block?: { type: string; text: string };
-  usage?: { output_tokens: number };
+  message?: Partial<AnthropicResponse>;
+  content_block?: { type: string; text?: string };
+  usage?: { input_tokens?: number; output_tokens?: number };
+  error?: { type?: string; message?: string };
 }
 
 export class AnthropicAdapter implements ProviderAdapter {
@@ -82,17 +62,33 @@ export class AnthropicAdapter implements ProviderAdapter {
     this.fetchImpl = fetchImpl;
   }
 
-  async complete(request: ModelRequest, config: ModelConfig): Promise<ModelResponse> {
+  async complete(
+    request: ModelRequest,
+    config: ModelConfig,
+    options?: ProviderCallOptions,
+  ): Promise<ModelResponse> {
     const start = Date.now();
-    const usingEnvKey = !config.apiKey;
-    const baseUrl = validateProviderBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, usingEnvKey);
-    const apiKey = config.apiKey ?? process.env.ANTHROPIC_API_KEY ?? "";
-    // L-11/L-12: refuse empty API key
+    const { apiKey, usingEnvKey } = resolveProviderApiKey(
+      config.apiKey,
+      "ANTHROPIC_API_KEY",
+      options?.apiKeyEnv,
+    );
+    const baseUrl = validateProviderBaseUrl({
+      adapterName: "AnthropicAdapter",
+      baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
+      defaultHost: DEFAULT_HOST,
+      usingEnvKey,
+      hasCredentials: true,
+      ...(options?.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+    });
     if (!apiKey || !String(apiKey).trim()) {
       throw new Error("API key is required and must be non-empty");
     }
 
     const { system, messages } = this.formatMessages(request.messages);
+    if (messages.length === 0) {
+      throw new Error("AnthropicAdapter: at least one user or assistant message is required");
+    }
 
     const body: Record<string, unknown> = {
       model: request.model ?? config.model,
@@ -108,15 +104,17 @@ export class AnthropicAdapter implements ProviderAdapter {
     const stops = request.stopSequences ?? config.stopSequences;
     if (stops && stops.length > 0) body.stop_sequences = stops;
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": API_VERSION,
-      ...config.headers,
-    };
+    const headers = buildSafeHeaders(
+      {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": API_VERSION,
+      },
+      config.headers,
+    );
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? 120000);
+    const timeoutMs = config.timeoutMs ?? 120000;
+    const { signal, cleanup } = createLinkedAbortSignal(timeoutMs, options?.signal);
 
     try {
       const res = await this.fetchImpl(
@@ -125,9 +123,9 @@ export class AnthropicAdapter implements ProviderAdapter {
           method: "POST",
           headers,
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal,
         },
-        { agentId: "model-gateway", channelId: "ch-anthropic", gateway: "anthropic" },
+        buildProviderFetchMeta("ch-anthropic", "anthropic", options, timeoutMs),
       );
 
       if (!res.ok) {
@@ -135,10 +133,10 @@ export class AnthropicAdapter implements ProviderAdapter {
         throw new Error(`Anthropic API ${res.status}: ${text}`);
       }
 
-      const data = await res.json() as AnthropicResponse;
+      const data = (await res.json()) as AnthropicResponse;
       const content = data.content
-        .filter(b => b.type === "text")
-        .map(b => b.text)
+        .filter((b) => b.type === "text" && typeof b.text === "string")
+        .map((b) => b.text as string)
         .join("");
 
       return {
@@ -155,22 +153,36 @@ export class AnthropicAdapter implements ProviderAdapter {
         raw: data,
       };
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   }
 
   async *stream(
     request: ModelRequest,
     config: ModelConfig,
-  ): AsyncGenerator<{ content: string; done: boolean }, void, unknown> {
-    const usingEnvKey = !config.apiKey;
-    const baseUrl = validateProviderBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, usingEnvKey);
-    const apiKey = config.apiKey ?? process.env.ANTHROPIC_API_KEY ?? "";
+    options?: ProviderCallOptions,
+  ): AsyncGenerator<ProviderStreamChunk, void, unknown> {
+    const { apiKey, usingEnvKey } = resolveProviderApiKey(
+      config.apiKey,
+      "ANTHROPIC_API_KEY",
+      options?.apiKeyEnv,
+    );
+    const baseUrl = validateProviderBaseUrl({
+      adapterName: "AnthropicAdapter",
+      baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
+      defaultHost: DEFAULT_HOST,
+      usingEnvKey,
+      hasCredentials: true,
+      ...(options?.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+    });
     if (!apiKey || !String(apiKey).trim()) {
       throw new Error("API key is required and must be non-empty");
     }
 
     const { system, messages } = this.formatMessages(request.messages);
+    if (messages.length === 0) {
+      throw new Error("AnthropicAdapter: at least one user or assistant message is required");
+    }
 
     const body: Record<string, unknown> = {
       model: request.model ?? config.model,
@@ -187,15 +199,17 @@ export class AnthropicAdapter implements ProviderAdapter {
     const stops = request.stopSequences ?? config.stopSequences;
     if (stops && stops.length > 0) body.stop_sequences = stops;
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": API_VERSION,
-      ...config.headers,
-    };
+    const headers = buildSafeHeaders(
+      {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": API_VERSION,
+      },
+      config.headers,
+    );
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? 120000);
+    const timeoutMs = config.timeoutMs ?? 120000;
+    const { signal, cleanup } = createLinkedAbortSignal(timeoutMs, options?.signal);
 
     try {
       const res = await this.fetchImpl(
@@ -204,9 +218,9 @@ export class AnthropicAdapter implements ProviderAdapter {
           method: "POST",
           headers,
           body: JSON.stringify(body),
-          signal: controller.signal,
+          signal,
         },
-        { agentId: "model-gateway", channelId: "ch-anthropic", gateway: "anthropic" },
+        buildProviderFetchMeta("ch-anthropic", "anthropic", options, timeoutMs),
       );
 
       if (!res.ok) {
@@ -221,9 +235,25 @@ export class AnthropicAdapter implements ProviderAdapter {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let sawUsage = false;
+
+      const buildUsage = (): TokenUsage | undefined =>
+        sawUsage
+          ? {
+              inputTokens,
+              outputTokens,
+              totalTokens: inputTokens + outputTokens,
+            }
+          : undefined;
 
       try {
         while (true) {
+          if (signal.aborted) {
+            await reader.cancel().catch(() => {});
+            throw new Error("Anthropic stream aborted");
+          }
           const { done, value } = await reader.read();
           if (done) break;
 
@@ -235,20 +265,40 @@ export class AnthropicAdapter implements ProviderAdapter {
             if (!line.startsWith("data: ")) continue;
             const payload = line.slice(6).trim();
             if (payload === "[DONE]") {
-              yield { content: "", done: true };
+              const usage = buildUsage();
+              yield usage ? { content: "", done: true, usage } : { content: "", done: true };
               return;
             }
 
+            let event: AnthropicStreamEvent;
             try {
-              const event = JSON.parse(payload) as AnthropicStreamEvent;
-              if (event.type === "content_block_delta" && event.delta?.text) {
-                yield { content: event.delta.text, done: false };
-              } else if (event.type === "message_stop") {
-                yield { content: "", done: true };
-                return;
-              }
+              event = JSON.parse(payload) as AnthropicStreamEvent;
             } catch {
-              // Skip malformed SSE data
+              continue;
+            }
+
+            if (event.type === "error") {
+              const msg = event.error?.message ?? event.error?.type ?? "unknown stream error";
+              throw new Error(`Anthropic stream error: ${msg}`);
+            }
+            if (event.type === "message_start" && event.message?.usage) {
+              inputTokens = event.message.usage.input_tokens ?? inputTokens;
+              outputTokens = event.message.usage.output_tokens ?? outputTokens;
+              sawUsage = true;
+            } else if (event.type === "message_delta" && event.usage) {
+              if (typeof event.usage.input_tokens === "number") {
+                inputTokens = event.usage.input_tokens;
+              }
+              if (typeof event.usage.output_tokens === "number") {
+                outputTokens = event.usage.output_tokens;
+              }
+              sawUsage = true;
+            } else if (event.type === "content_block_delta" && event.delta?.text) {
+              yield { content: event.delta.text, done: false };
+            } else if (event.type === "message_stop") {
+              const usage = buildUsage();
+              yield usage ? { content: "", done: true, usage } : { content: "", done: true };
+              return;
             }
           }
         }
@@ -256,9 +306,10 @@ export class AnthropicAdapter implements ProviderAdapter {
         reader.releaseLock();
       }
 
-      yield { content: "", done: true };
+      const usage = buildUsage();
+      yield usage ? { content: "", done: true, usage } : { content: "", done: true };
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   }
 

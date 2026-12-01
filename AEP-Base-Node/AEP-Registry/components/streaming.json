@@ -4,7 +4,7 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/streaming/",
-  "description": "Stream validator and middleware for governed output.",
+  "description": "Collect-all stream validator and holdback middleware for governed model output.",
   "requires": [
     "gap-runtime-scanners",
     "policy-engine"
@@ -12,7 +12,8 @@
   "capabilities": [
     "stream:validate",
     "stream:middleware",
-    "stream:abort"
+    "stream:abort",
+    "stream:holdback"
   ],
   "actions": [],
   "setup_hooks": [],
@@ -23,12 +24,16 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Real-time stream validation with scanner pipeline.",
+    "summary": "Real-time collect-all stream validation with holdback and redacted abort receipts.",
     "use_when": [
       "streaming LLM output governance"
     ],
     "avoid_when": [],
-    "pairs_with": []
+    "pairs_with": [
+      "model-gateway",
+      "gap-runtime-scanners",
+      "evidence-ledger"
+    ]
   },
   "implementation": {
     "module": "AEP-Components/streaming/lib/validator.ts"

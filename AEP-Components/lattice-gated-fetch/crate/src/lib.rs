@@ -29,6 +29,8 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 pub const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Time for the whole request, from the connection to the last byte of the reply.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+/// Operator ceiling for inference routes that explicitly declare max_timeout_secs.
+pub const MAX_ROUTE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Environment variable that names the route list file.
 pub const GATEWAY_ROUTES_ENV: &str = "AEP_GATEWAY_ROUTES";
 /// File name of the route list inside the data folder of the Base Node.
@@ -40,6 +42,7 @@ pub struct GatewaySpec {
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,11 +117,32 @@ fn read_gateway_request(event: &Value) -> Result<GatewaySpec, String> {
         (None, Some(Value::Null)) | (None, None) => Vec::new(),
         (None, Some(_)) => return Err(String::from("gateway request body is not text")),
     };
+    let timeout_secs = match payload.get("timeout_secs") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => {
+            let secs = n.as_u64().ok_or_else(|| {
+                String::from("gateway request timeout_secs must be a positive integer")
+            })?;
+            if secs == 0 || secs > MAX_ROUTE_TIMEOUT.as_secs() {
+                return Err(format!(
+                    "gateway request timeout_secs must be in 1..={}",
+                    MAX_ROUTE_TIMEOUT.as_secs()
+                ));
+            }
+            Some(secs)
+        }
+        Some(_) => {
+            return Err(String::from(
+                "gateway request timeout_secs must be a positive integer",
+            ))
+        }
+    };
     Ok(GatewaySpec {
         url: url.to_string(),
         method,
         headers,
         body,
+        timeout_secs,
     })
 }
 
@@ -147,6 +171,27 @@ pub struct GatewayRoute {
     pub path_prefix: String,
     /// Methods of the route, in capitals.
     pub methods: Vec<String>,
+    /// Optional operator timeout ceiling in seconds (1..=120) for inference routes.
+    #[serde(default)]
+    pub max_timeout_secs: Option<u64>,
+}
+
+impl GatewayRoute {
+    /// Effective timeout ceiling for this route (defaults to REQUEST_TIMEOUT = 8 s).
+    pub fn effective_timeout(&self) -> Duration {
+        self.max_timeout_secs
+            .map(|s| Duration::from_secs(s.clamp(1, MAX_ROUTE_TIMEOUT.as_secs())))
+            .unwrap_or(REQUEST_TIMEOUT)
+    }
+
+    /// Effective timeout for one gateway request, clamped to this route's operator ceiling.
+    pub fn effective_timeout_for(&self, spec: &GatewaySpec) -> Duration {
+        let ceiling = self.effective_timeout();
+        match spec.timeout_secs {
+            Some(req) => Duration::from_secs(req.clamp(1, ceiling.as_secs())),
+            None => ceiling,
+        }
+    }
 }
 
 fn root_prefix() -> String {
@@ -241,6 +286,15 @@ impl GatewayRoutes {
                 *m = m.to_ascii_uppercase();
                 if m.is_empty() || !m.bytes().all(|b| b.is_ascii_uppercase()) {
                     return Err(format!("gateway route {}: method {m} is not a name", r.id));
+                }
+            }
+            if let Some(secs) = r.max_timeout_secs {
+                if secs == 0 || secs > MAX_ROUTE_TIMEOUT.as_secs() {
+                    return Err(format!(
+                        "gateway route {}: max_timeout_secs must be in 1..={}",
+                        r.id,
+                        MAX_ROUTE_TIMEOUT.as_secs()
+                    ));
                 }
             }
             routes.push(r);
@@ -382,6 +436,24 @@ pub fn execute_bound_http_after_allow_with_policy(
     spec: &GatewaySpec,
     policy: &SsrfPolicy,
 ) -> Result<DockHttp, String> {
+    let timeout = spec
+        .timeout_secs
+        .map(|s| Duration::from_secs(s.clamp(1, MAX_ROUTE_TIMEOUT.as_secs())))
+        .unwrap_or(REQUEST_TIMEOUT);
+    execute_bound_http_after_allow_with_policy_and_timeout(spec, policy, timeout)
+}
+
+/// Bound HTTP of an admitted gateway request with an explicit route-bounded timeout.
+pub fn execute_bound_http_after_allow_with_policy_and_timeout(
+    spec: &GatewaySpec,
+    policy: &SsrfPolicy,
+    timeout: Duration,
+) -> Result<DockHttp, String> {
+    let effective_timeout = if timeout.is_zero() {
+        REQUEST_TIMEOUT
+    } else {
+        timeout.min(MAX_ROUTE_TIMEOUT)
+    };
     if spec.url.is_empty() {
         return Err(String::from("lattice-gated-fetch: missing url"));
     }
@@ -396,7 +468,7 @@ pub fn execute_bound_http_after_allow_with_policy(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT);
+        .timeout(effective_timeout);
     if target.literal.is_none() {
         builder = builder.resolve_to_addrs(&target.host, &pinned);
     }
@@ -549,6 +621,7 @@ mod tests {
             method: String::from(method),
             headers: Vec::new(),
             body: Vec::new(),
+            timeout_secs: None,
         }
     }
 
@@ -677,6 +750,7 @@ mod tests {
             method: String::from("GET"),
             headers: Vec::new(),
             body: Vec::new(),
+            timeout_secs: None,
         };
         let policy = SsrfPolicy {
             allow_loopback: false,
@@ -724,6 +798,7 @@ mod tests {
             method: String::from("GET"),
             headers: Vec::new(),
             body: Vec::new(),
+            timeout_secs: None,
         };
         let policy = SsrfPolicy {
             allow_loopback: true,
@@ -778,5 +853,51 @@ mod tests {
                 "path escape must be refused: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn inference_route_timeout_is_bounded_by_operator_ceiling() {
+        let parsed = GatewayRoutes::parse(
+            r#"{"routes":[
+                {"id":"llm","scheme":"https","host":"api.openai.com","path_prefix":"/v1","methods":["POST"],"max_timeout_secs":90},
+                {"id":"plain","scheme":"https","host":"example.com","methods":["GET"]}
+            ]}"#,
+        );
+        assert!(parsed.is_ok());
+        if let Ok(routes) = parsed {
+            let mut llm_spec = spec("POST", "https://api.openai.com/v1/chat/completions");
+            llm_spec.timeout_secs = Some(120);
+            if let Ok(route) = routes.route_for(&llm_spec) {
+                assert_eq!(
+                    route.effective_timeout_for(&llm_spec),
+                    Duration::from_secs(90)
+                );
+            } else {
+                fail();
+            }
+            llm_spec.timeout_secs = Some(30);
+            if let Ok(route) = routes.route_for(&llm_spec) {
+                assert_eq!(
+                    route.effective_timeout_for(&llm_spec),
+                    Duration::from_secs(30)
+                );
+            } else {
+                fail();
+            }
+            let plain_spec = spec("GET", "https://example.com/health");
+            if let Ok(route) = routes.route_for(&plain_spec) {
+                assert_eq!(route.effective_timeout_for(&plain_spec), REQUEST_TIMEOUT);
+            } else {
+                fail();
+            }
+        }
+        assert!(GatewayRoutes::parse(
+            r#"{"routes":[{"id":"bad","scheme":"https","host":"api.openai.com","methods":["POST"],"max_timeout_secs":121}]}"#,
+        )
+        .is_err());
+        assert!(GatewayRoutes::parse(
+            r#"{"routes":[{"id":"zero","scheme":"https","host":"api.openai.com","methods":["POST"],"max_timeout_secs":0}]}"#,
+        )
+        .is_err());
     }
 }
