@@ -784,18 +784,25 @@ impl VerdictMemory {
         // takes a note whose bytes are not counted yet.
         self.stats.queued_bytes.fetch_add(size, Ordering::SeqCst);
         let sent = match self.sender.lock() {
-            Ok(sender) => sender.as_ref().map(|s| s.try_send(queued)),
+            Ok(sender) => match sender.as_ref() {
+                Some(s) => match s.try_send(queued) {
+                    Ok(()) => Some(true),
+                    Err(TrySendError::Full(_)) => Some(false),
+                    Err(TrySendError::Disconnected(_)) => None,
+                },
+                None => None,
+            },
             Err(_) => None,
         };
         match sent {
-            Some(Ok(())) => {
+            Some(true) => {
                 self.stats.enqueued.fetch_add(1, Ordering::SeqCst);
             }
-            Some(Err(TrySendError::Full(_))) => {
+            Some(false) => {
                 self.stats.queued_bytes.fetch_sub(size, Ordering::SeqCst);
                 self.stats.dropped.fetch_add(1, Ordering::SeqCst);
             }
-            Some(Err(TrySendError::Disconnected(_))) | None => {
+            None => {
                 self.stats.queued_bytes.fetch_sub(size, Ordering::SeqCst);
                 self.stats.failed.fetch_add(1, Ordering::SeqCst);
             }

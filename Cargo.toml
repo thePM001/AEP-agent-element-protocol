@@ -27,6 +27,7 @@ members = [
     "AEP-Components/envelope/crate",
     "AEP-Components/live-entry/crate",
     "AEP-Components/dynAEP/crate",
+    "AEP-Components/graph-engine/crate",
     "AEP-Components/evaluation-chain/crate",
     "AEP-Components/one-live-evaluation/crate",
     "AEP-Components/dock-request-poison/crate",

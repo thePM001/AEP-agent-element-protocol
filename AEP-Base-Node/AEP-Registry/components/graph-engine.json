@@ -4,11 +4,17 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/graph-engine/",
-  "description": "Agent governance graph engine and scene registry.",
+  "description": "Agent governance graph engine with Rust and TypeScript runners, parallel joins, hash-chained Lattice Memory checkpoints, first-party AEP adapters and TLC-verified TLA+ safety model.",
   "requires": [],
   "capabilities": [
     "graph:scene",
-    "graph:registry"
+    "graph:registry",
+    "graph:validate",
+    "graph:execute",
+    "graph:parallel-join",
+    "graph:checkpoint-resume",
+    "graph:rust-crate",
+    "graph:tla-verified"
   ],
   "actions": [],
   "setup_hooks": [],
@@ -19,17 +25,25 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Governance graph for scenes and element registry.",
+    "summary": "Governed workflow graph runner with DENY-on-miss admit gating, parallel joins, hash-chained checkpoint resume and Rust/TypeScript parity.",
     "use_when": [
-      "visual composer graphs"
+      "multi-step governed workflows",
+      "parallel branch join orchestration",
+      "human-in-the-loop wait and checkpoint resume"
     ],
     "avoid_when": [
-      "cca"
+      "direct single-action kernel calls"
     ],
-    "pairs_with": []
+    "pairs_with": [
+      "aep-base-node",
+      "dynaep-core",
+      "lattice-memory"
+    ]
   },
   "implementation": {
-    "module": "AEP-Components/graph-engine/lib/graph/index.ts"
+    "module": "AEP-Components/graph-engine/lib/graph/index.ts",
+    "crate": "AEP-Components/graph-engine/crate",
+    "tla_model_doc": "AEP-Components/graph-engine/docs/GRAPH-ENGINE-TLA-MODEL.md"
   },
   "role": "companion"
 }

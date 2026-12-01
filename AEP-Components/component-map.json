@@ -96,11 +96,11 @@
         "AEP-Components/session",
         "AEP-Components/recovery"
       ],
-      "readiness_level": "Prototype / Unwired",
-      "readiness_percent": 35,
-      "readiness_note": "Standalone TypeScript runner with zero default daemon callers; parallel branch execution, stateful checkpoint resume, non-loop cycle rejection and decomposition/session/recovery hardening remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 86,
+      "readiness_note": "Rust aep-graph-engine workspace crate and TypeScript GraphEngine ship with DENY-on-miss node guards, bounded parallel frontier and join barriers, SHA-256 hash-chained Lattice Memory checkpoint resume, first-party Base Node Admit, GAP Policy, dynAEP, Evidence Ledger and sibling hooks, golden cross-language parity, Layer 9 end-to-end-run verification and a TLC-verified TLA+ safety model; raw .tla placement under AEP-Components/tla awaits operator delimiter policy allowlist.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "01.12.2026"
     },
     {
       "number": "06",

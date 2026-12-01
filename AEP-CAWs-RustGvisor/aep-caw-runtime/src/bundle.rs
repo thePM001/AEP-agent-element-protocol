@@ -154,6 +154,19 @@ pub fn config(plan: &SandboxPlan, input: &BundleInput<'_>) -> Result<Value, Bund
             "source": source,
             "options": ["bind", "ro", "nosuid", "nodev"],
         }));
+        if let Some(rest) = path.strip_prefix("/usr/lib/") {
+            if std::fs::symlink_metadata("/lib")
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                mounts.push(json!({
+                    "destination": format!("/lib/{rest}"),
+                    "type": "bind",
+                    "source": source,
+                    "options": ["bind", "ro", "nosuid", "nodev"],
+                }));
+            }
+        }
     }
     for mount in &plan.mounts {
         match mount.mode {

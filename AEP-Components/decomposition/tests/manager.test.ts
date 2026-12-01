@@ -187,16 +187,21 @@ describe("TaskDecompositionManager completion", () => {
       ["all_children_complete", false],
       ["no_violations", true],
       ["drift_below", true],
-      ["tests_pass", true],
+      ["tests_pass", false],
     ]);
     expect(root.status).toBe("active");
 
-    // child has no children: only context criteria apply
-    expect(mgr.completeTask(child?.taskId ?? "", { driftScore: 0.1 }).passed).toBe(true);
-    expect(mgr.completeTask(root.taskId, { driftScore: 0.1 }).passed).toBe(true);
+    // DENY on miss when testsPassed is absent, passes once verified evidence is supplied.
+    expect(mgr.completeTask(child?.taskId ?? "", { driftScore: 0.1 }).passed).toBe(false);
+    expect(mgr.completeTask(child?.taskId ?? "", { driftScore: 0.1, testsPassed: true }).passed).toBe(true);
+    expect(mgr.completeTask(root.taskId, { driftScore: 0.1, testsPassed: true }).passed).toBe(true);
 
     const low = mgr.completeTask(root.taskId, { driftScore: 0.9, violations: 2 });
-    expect(low.criteria.filter((c) => !c.met).map((c) => c.type)).toEqual(["no_violations", "drift_below"]);
+    expect(low.criteria.filter((c) => !c.met).map((c) => c.type)).toEqual([
+      "no_violations",
+      "drift_below",
+      "tests_pass",
+    ]);
   });
 
   it("leaves numeric criteria unmet without context", () => {

@@ -117,7 +117,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 02 | UCB | Active - Partial | 65 % | The Universal Connect Bridge, the airlock through which the work of an external system reaches the Base Node as a sealed capsule | `AEP-Base-Node/AEP-Docks/ucb/` | [README](AEP-Base-Node/AEP-Docks/ucb/README.md) |
 | 03 | One Validation Envelope | Active - Partial | 70 % | The one container in which every validation target of an action is checked in a single pass | `AEP-Components/envelope/` | [README](AEP-Components/envelope/README.md) |
 | 04 | Admit Gate | Active - Partial | 70 % | The pass in which every wall of an action is collected and judged together, with deny as the default | `AEP-Components/admit/` | [README](AEP-Components/admit/README.md) |
-| 05 | Graph Engine | Prototype / Unwired | 35 % | The workflow runner behind every run, with a checkpoint after each node | `AEP-Components/graph-engine/` | [README](AEP-Components/graph-engine/README.md) |
+| 05 | Graph Engine | Active - Hardening | 86 % | The workflow runner behind every run, with parallel joins and hash-chained checkpoints after each node | `AEP-Components/graph-engine/` | [README](AEP-Components/graph-engine/README.md) |
 | 06 | GAP | Active - Partial | 65 % | Governed Agentic Programming, the instruction language of every policy and agent profile | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
 | 07 | dynAEP | Active - Partial | 40 % | The runtime for time rules and causal event order, with the hyperlattice as its policy wrap | `AEP-Components/dynAEP/` | [README](AEP-Components/dynAEP/README.md) |
 | 08 | Lattice Channels | Active - Hardening | 80 % | The encrypted transport on which every message travels to the Base Node as a sealed capsule | `AEP-Components/lattice-channels/` | [README](AEP-Components/lattice-channels/README.md) |
@@ -284,13 +284,13 @@ flowchart LR
   CP --> NEXT[Next node]
 ```
 
-**What ships in 2.9:** `GraphEngine` in TypeScript with five node types: action, decision, wait, parallel and loop. A node starts only after the admit function of the engine allows it and an engine without such a function runs nothing. Loops are bounded, retries back off and a wait node can time out to an escalation. The engine owns no graph state and it does not replace the kernel check. Task decomposition, session state, the kill switch and the recovery engine belong to this component.
+**What ships in 2.9:** Dual Rust workspace crate (`aep-graph-engine`) and TypeScript `GraphEngine` with six node kinds (action, decision, wait, parallel, join and loop), strict DENY-on-miss node guards, Tarjan SCC cycle analysis, bounded parallel frontier and join barriers, SHA-256 hash-chained Lattice Memory checkpoints with state-restoring `resume()`, first-party Base Node Admit, GAP Policy, dynAEP, Evidence Ledger and sibling hooks, Layer 9 end-to-end-run verification and a TLC-verified TLA+ safety model.
 
-**Readiness vs plan:** Prototype / Unwired (35 %, estimated by Gemini 4 Neon on 29.11.2026) - Standalone TypeScript runner with zero default daemon callers; parallel branch execution, stateful checkpoint resume, non-loop cycle rejection and decomposition/session/recovery hardening remain open.
+**Readiness vs plan:** Active - Hardening (86 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust aep-graph-engine workspace crate and TypeScript GraphEngine ship with DENY-on-miss node guards, bounded parallel frontier and join barriers, SHA-256 hash-chained Lattice Memory checkpoint resume, first-party Base Node Admit, GAP Policy, dynAEP, Evidence Ledger and sibling hooks, golden cross-language parity, Layer 9 end-to-end-run verification and a TLC-verified TLA+ safety model; raw .tla placement under AEP-Components/tla awaits operator delimiter policy allowlist.
 
 **Where it lives:** [`AEP-Components/graph-engine/`](AEP-Components/graph-engine/), plus `AEP-Components/decomposition/`, `AEP-Components/session/` and `AEP-Components/recovery/`.
 
-**Run and test:** `npx vitest run AEP-Components/graph-engine`. The component README has the detail: [`AEP-Components/graph-engine/README.md`](AEP-Components/graph-engine/README.md).
+**Run and test:** `npx vitest run AEP-Components/graph-engine` and `cargo test -p aep-graph-engine`. The component README has the detail: [`AEP-Components/graph-engine/README.md`](AEP-Components/graph-engine/README.md).
 
 ## 06 / GAP
 

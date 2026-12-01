@@ -236,7 +236,7 @@ impl AnswerCache {
     /// True while the chunk table rests. Each call takes one lookup off the rest.
     fn table_rests(&self) -> bool {
         self.rest_left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(1)
             })
             .is_ok()

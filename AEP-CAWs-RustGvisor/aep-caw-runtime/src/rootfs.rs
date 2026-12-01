@@ -521,6 +521,14 @@ pub fn build_root(image: &RootImage, mount_paths: &[&str], root: &Path) -> Resul
     }
     for tree in &image.trees {
         make_dirs(&inside(root, &tree.path))?;
+        if let Some(rest) = tree.path.strip_prefix("/usr/lib/") {
+            if fs::symlink_metadata("/lib")
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                make_dirs(&inside(root, &format!("/lib/{rest}")))?;
+            }
+        }
     }
     for file in &image.files {
         let target = inside(root, &file.path);

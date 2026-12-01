@@ -299,7 +299,9 @@ dependencies = [
  "aep-base-node-pulse",
  "aep-caw-runtime",
  "aep-envelope",
+ "aep-graph-engine",
  "aep-lattice-crypto",
+ "aep-lattice-memory",
  "aep-ucb",
  "aep-ucb-perimeter-v1",
  "hex",
@@ -334,6 +336,19 @@ dependencies = [
  "aep-kernel-types",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-graph-engine"
+version = "2.9.0"
+dependencies = [
+ "aep-lattice-memory",
+ "aep-lattice-memory-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 

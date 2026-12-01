@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   CHECKPOINT_PAGE_RECORDS,
   GRAPH_CHECKPOINT_DOMAIN,
@@ -172,13 +172,19 @@ describe("GraphEngine.execute flow", () => {
   });
 
   it("uses a fail closed default executor result when none is injected", async () => {
-    const result = await engineWith([action("start")], { admitGate: allow }).execute();
-    expect(result.status).toBe("completed");
-    expect(result.history[0]?.output).toEqual({
-      nodeId: "start",
-      ok: false,
-      error: "no executor injected (fail closed)",
-    });
+    const result = await engineWith([action("start", ["after"]), action("after")], { admitGate: allow }).execute();
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("executor_not_configured");
+    expect(result.history).toEqual([
+      {
+        nodeId: "start",
+        type: "action",
+        status: "failed",
+        attempts: 1,
+        error: "executor_not_configured",
+      },
+    ]);
+    expect(result.context.history).toEqual(["start"]);
   });
 
   it("prefers the node named start, then an explicit entry, then a start parameter", async () => {
@@ -207,7 +213,7 @@ describe("GraphEngine.execute flow", () => {
   });
 
   it("follows the branch chosen by the policy evaluator", async () => {
-    const engine = engineWith(
+    const strictEngine = engineWith(
       [
         { id: "start", type: "decision", next: ["fallback"], branches: { approve: "ship", reject: "stop" } },
         action("ship"),
@@ -216,12 +222,35 @@ describe("GraphEngine.execute flow", () => {
       ],
       { admitGate: allow, policyEvaluator: async (_node, ctx) => String(ctx.input.verdict), nodeExecutor: async () => "ok" },
     );
-    const approved = await engine.execute({ input: { verdict: "approve" } });
+    const approved = await strictEngine.execute({ input: { verdict: "approve" } });
+    expect(approved.status).toBe("completed");
     expect(approved.context.history).toEqual(["start", "ship"]);
     expect(approved.history[0]?.output).toEqual({ branch: "approve", target: "ship" });
+    // Decision checkpoint captures the post-tick vector clock, matching action and wait nodes.
+    expect(approved.checkpoints[0]?.vectorClock).toEqual({ "graph-engine": 1 });
 
-    const unknown = await engine.execute({ input: { verdict: "maybe" } });
-    expect(unknown.context.history).toEqual(["start", "fallback"]);
+    const unmatched = await strictEngine.execute({ input: { verdict: "maybe" } });
+    expect(unmatched.status).toBe("failed");
+    expect(unmatched.error).toBe("unmatched_decision_branch: maybe");
+    expect(unmatched.context.history).toEqual(["start"]);
+
+    const defaultedEngine = engineWith(
+      [
+        {
+          id: "start",
+          type: "decision",
+          next: [],
+          branches: { approve: "ship", reject: "stop", default: "fallback" },
+        },
+        action("ship"),
+        action("stop"),
+        action("fallback"),
+      ],
+      { admitGate: allow, policyEvaluator: async (_node, ctx) => String(ctx.input.verdict), nodeExecutor: async () => "ok" },
+    );
+    const defaulted = await defaultedEngine.execute({ input: { verdict: "maybe" } });
+    expect(defaulted.status).toBe("completed");
+    expect(defaulted.context.history).toEqual(["start", "fallback"]);
   });
 
   it("returns waiting when the approval gate declines and continues when it approves", async () => {
@@ -530,5 +559,287 @@ describe("checkpoint stores", () => {
     const result = await engine.execute();
     expect(result.status).toBe("failed");
     expect(result.error).toBe("checkpoint_not_persisted: aep-lattice-memory record failed: no such file");
+  });
+});
+
+describe("AEP29-GE-001 DENY-on-miss guards, timeouts, loops, step bounds and Tarjan SCC cycles", () => {
+  it("pauses wait nodes with approval_gate_missing when approvalGate is absent and never runs executor", async () => {
+    let executed = false;
+    const engine = engineWith([{ id: "start", type: "wait", next: ["after"] }, action("after")], {
+      admitGate: allow,
+      nodeExecutor: async () => {
+        executed = true;
+        return "should-not-run";
+      },
+    });
+    const result = await engine.execute();
+    expect(result.status).toBe("waiting");
+    expect(result.error).toBe("approval_gate_missing");
+    expect(result.history[0]?.status).toBe("waiting");
+    expect(result.history[0]?.error).toBe("approval_gate_missing");
+    expect(executed).toBe(false);
+  });
+
+  it("fails wait nodes with approval_gate_missing when waitTimeoutPolicy is fail and approvalGate is absent", async () => {
+    let executed = false;
+    const engine = engineWith(
+      [{ id: "start", type: "wait", next: ["after"], waitTimeoutPolicy: "fail" }, action("after")],
+      {
+        admitGate: allow,
+        nodeExecutor: async () => {
+          executed = true;
+          return "should-not-run";
+        },
+      },
+    );
+    const result = await engine.execute();
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("approval_gate_missing");
+    expect(executed).toBe(false);
+  });
+
+  it("applies waitTimeoutPolicy fail and escalate on approval timeout", async () => {
+    const slowGate = () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 200));
+
+    const failEngine = engineWith(
+      [{ id: "start", type: "wait", next: ["after"], waitTimeoutMs: 5, waitTimeoutPolicy: "fail" }, action("after")],
+      { admitGate: allow, approvalGate: slowGate, nodeExecutor: async (n) => n.id },
+    );
+    const failed = await failEngine.execute();
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toBe("wait_timeout");
+
+    const escalatedSteps: string[] = [];
+    const escalateEngine = engineWith(
+      [
+        {
+          id: "start",
+          type: "wait",
+          next: ["normal"],
+          waitTimeoutMs: 5,
+          waitTimeoutPolicy: "escalate",
+          escalationNodeId: "escalate_owner",
+        },
+        action("normal"),
+        action("escalate_owner"),
+      ],
+      {
+        admitGate: allow,
+        approvalGate: slowGate,
+        nodeExecutor: async (n) => {
+          escalatedSteps.push(n.id);
+          return n.id;
+        },
+      },
+    );
+    const escalated = await escalateEngine.execute();
+    expect(escalated.status).toBe("completed");
+    expect(escalated.context.history).toEqual(["start", "escalate_owner"]);
+    expect(escalatedSteps).toEqual(["escalate_owner"]);
+  });
+
+  it("clears the wait timeout handle when approvalGate settles early", async () => {
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const engine = engineWith([{ id: "start", type: "wait", next: [], waitTimeoutMs: 60_000 }], {
+        admitGate: allow,
+        approvalGate: async () => true,
+        nodeExecutor: async () => "approved",
+      });
+      const result = await engine.execute();
+      expect(result.status).toBe("completed");
+      expect(clearSpy).toHaveBeenCalled();
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
+
+  it("refuses decision nodes with policy_evaluator_missing when policyEvaluator is absent", async () => {
+    let executed = false;
+    const engine = engineWith(
+      [{ id: "start", type: "decision", next: [], branches: { yes: "after" } }, action("after")],
+      {
+        admitGate: allow,
+        nodeExecutor: async () => {
+          executed = true;
+          return "should-not-run";
+        },
+      },
+    );
+    const result = await engine.execute();
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("policy_evaluator_missing");
+    expect(executed).toBe(false);
+  });
+
+  it("routes decision nodes via explicit defaultBranch when outcome is unmatched", async () => {
+    const engine = engineWith(
+      [
+        {
+          id: "start",
+          type: "decision",
+          next: [],
+          branches: { approve: "ship", fallback: "safe" },
+          defaultBranch: "fallback",
+        },
+        action("ship"),
+        action("safe"),
+      ],
+      { admitGate: allow, policyEvaluator: async () => "unknown", nodeExecutor: async (n) => n.id },
+    );
+    const result = await engine.execute();
+    expect(result.status).toBe("completed");
+    expect(result.context.history).toEqual(["start", "safe"]);
+    expect(result.checkpoints[0]?.vectorClock).toEqual({ "graph-engine": 1 });
+  });
+
+  it("supports loop exitCondition, exitTarget and onBoundExceeded fail", async () => {
+    const exited = await engineWith(
+      [
+        {
+          id: "start",
+          type: "loop",
+          next: ["start"],
+          loop: {
+            maxIterations: 10,
+            exitCondition: (ctx, iteration) => {
+              ctx.variables.lastIter = iteration;
+              return iteration >= 3;
+            },
+            exitTarget: "after",
+          },
+        },
+        action("after"),
+      ],
+      { admitGate: allow, nodeExecutor: async (n) => n.id },
+    ).execute();
+    expect(exited.status).toBe("completed");
+    expect(exited.context.history).toEqual(["start", "start", "start", "after"]);
+    expect(exited.context.variables.lastIter).toBe(3);
+
+    const exitedOnBound = await engineWith(
+      [
+        {
+          id: "start",
+          type: "loop",
+          next: ["start"],
+          loop: { maxIterations: 2, exitTarget: "cleanup", onBoundExceeded: "exit" },
+        },
+        action("cleanup"),
+      ],
+      { admitGate: allow, nodeExecutor: async (n) => n.id },
+    ).execute();
+    expect(exitedOnBound.status).toBe("completed");
+    expect(exitedOnBound.context.history).toEqual(["start", "start", "cleanup"]);
+
+    const failedOnBound = await engineWith(
+      [{ id: "start", type: "loop", next: ["start"], loop: { maxIterations: 2, onBoundExceeded: "fail" } }],
+      { admitGate: allow, nodeExecutor: async (n) => n.id },
+    ).execute();
+    expect(failedOnBound.status).toBe("failed");
+    expect(failedOnBound.error).toBe("loop_bound_exceeded");
+  });
+
+  it("halts runaway non-loop cycles at maxSteps", async () => {
+    const engine = engineWith(
+      [
+        action("start", ["decide"]),
+        { id: "decide", type: "decision", next: [], branches: { again: "start" } },
+      ],
+      {
+        admitGate: allow,
+        policyEvaluator: async () => "again",
+        nodeExecutor: async (n) => n.id,
+        maxSteps: 6,
+      },
+    );
+    const result = await engine.execute();
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("max_steps_exceeded");
+    expect(result.history).toHaveLength(6);
+  });
+
+  it("cancels execution cleanly via AbortSignal before run, mid-run and during wait or retry", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const res1 = await engineWith([action("start")], {
+      admitGate: allow,
+      nodeExecutor: async () => "ok",
+    }).execute({ signal: preAborted.signal });
+    expect(res1.status).toBe("failed");
+    expect(res1.error).toBe("execution_aborted");
+    expect(res1.history).toEqual([]);
+
+    const midController = new AbortController();
+    const res2 = await engineWith([action("start", ["second"]), action("second")], {
+      admitGate: allow,
+      nodeExecutor: async (node) => {
+        if (node.id === "start") midController.abort();
+        return node.id;
+      },
+    }).execute({ signal: midController.signal });
+    expect(res2.status).toBe("failed");
+    expect(res2.error).toBe("execution_aborted");
+    expect(res2.context.history).toEqual(["start"]);
+
+    const waitController = new AbortController();
+    setTimeout(() => waitController.abort(), 10);
+    const res3 = await engineWith([{ id: "start", type: "wait", next: [], waitTimeoutMs: 5000 }], {
+      admitGate: allow,
+      approvalGate: () => new Promise<boolean>(() => undefined),
+      nodeExecutor: async () => "ok",
+    }).execute({ signal: waitController.signal });
+    expect(res3.status).toBe("failed");
+    expect(res3.error).toBe("execution_aborted");
+  });
+
+  it("enumerates secondary cycles sharing vertices and self-loops via Tarjan SCC", () => {
+    const figureEight = engineWith([
+      action("a", ["b"]),
+      action("b", ["a", "c"]),
+      action("c", ["b"]),
+    ]);
+    expect(figureEight.detectCycles()).toEqual([
+      ["a", "b", "a"],
+      ["b", "c", "b"],
+    ]);
+
+    const sharedComplex = engineWith([
+      action("a", ["b"]),
+      action("b", ["c", "d"]),
+      action("c", ["a"]),
+      action("d", ["b"]),
+      action("self", ["self"]),
+    ]);
+    expect(sharedComplex.detectCycles()).toEqual([
+      ["a", "b", "c", "a"],
+      ["b", "d", "b"],
+      ["self", "self"],
+    ]);
+
+    // Bounded cap prevents runaway output on dense graphs.
+    expect(sharedComplex.detectCycles(2)).toHaveLength(2);
+  });
+
+  it("validates decision targets, defaultBranch, escalation targets, loop exitTarget and maxSteps", () => {
+    const engine = engineWith(
+      [
+        { id: "d1", type: "decision", next: [] },
+        { id: "d2", type: "decision", next: [], branches: { ok: "a" }, defaultBranch: "missing_key" },
+        { id: "w1", type: "wait", next: [], waitTimeoutPolicy: "escalate" },
+        { id: "w2", type: "wait", next: [], waitTimeoutPolicy: "escalate", escalationNodeId: "nope" },
+        { id: "l1", type: "loop", next: [], loop: { maxIterations: 2, exitTarget: "missing_exit" } },
+        action("a"),
+      ],
+      { maxSteps: 0 },
+    );
+    expect(engine.validate()).toEqual([
+      "maxSteps must be an integer >= 1",
+      "Decision node d1 requires at least one branch or next target",
+      "Node d2 defaultBranch 'missing_key' does not exist in branches",
+      "Wait node w1 with waitTimeoutPolicy 'escalate' requires escalationNodeId",
+      "Wait node w2 escalationNodeId references missing node nope",
+      "Loop node l1 exitTarget references missing node missing_exit",
+    ]);
   });
 });

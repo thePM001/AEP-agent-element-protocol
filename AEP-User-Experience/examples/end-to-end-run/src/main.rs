@@ -18,11 +18,17 @@ use aep_envelope::{
     admit, apply, load_lattice_yaml, plan_apply, snapshot_from_nodes, AdmitResult, ApplyPlan,
     EnvelopeAction, Snapshot,
 };
+use aep_graph_engine::{
+    verify_checkpoint_chain, AdmitGate, ChainVerification, CheckpointStore, GraphEngine,
+    GraphExecutionContext, GraphNode, GraphSpec, JoinMode, LatticeMemoryCheckpointStore,
+    NodeExecutor, NodeKind, RunOptions, RunStatus, WaitGate, WaitVerdict,
+};
 use aep_lattice_crypto::{
     generate_kem_keypair, generate_sign_keypair, open, seal, KemKeypair, PQEncryptedCapsule,
     SignKeypair,
 };
-use std::collections::BTreeSet;
+use aep_lattice_memory::MemoryBackend;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -711,6 +717,9 @@ fn run_main() -> Result<(), String> {
     // Live CAW layers.
     let (caw_refuse, caw_pass, caw_ok) = caw_layers(&caw)?;
 
+    // Graph Engine stage backed by aep-envelope Admit and aep-lattice-memory checkpoints.
+    let (graph_refuse, graph_pass, graph_ok) = graph_engine_stage(&ctx, &kernel, now_ms)?;
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -838,7 +847,8 @@ fn run_main() -> Result<(), String> {
     });
 
     refuse_steps.extend(caw_refuse);
-    ok &= caw_ok;
+    refuse_steps.push(graph_refuse);
+    ok &= caw_ok && graph_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -977,6 +987,7 @@ fn run_main() -> Result<(), String> {
     });
 
     pass_steps.extend(caw_pass);
+    pass_steps.push(graph_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -1075,6 +1086,213 @@ fn row_line(rows: &[serde_json::Value]) -> String {
 fn short_digest(digest: &str) -> String {
     let head: String = digest.chars().take(12).collect();
     format!("{head}...")
+}
+
+struct EnvelopeGraphAdmit<'a> {
+    snap: &'a Snapshot,
+    action_path: &'a str,
+    scene_id: &'a str,
+    ts_ms: i64,
+    sequence_number: i64,
+}
+
+impl<'a> AdmitGate for EnvelopeGraphAdmit<'a> {
+    fn admit(&self, node: &GraphNode, ctx: &GraphExecutionContext) -> Result<bool, String> {
+        let action = EnvelopeAction {
+            action_path: self.action_path.to_string(),
+            agent_id: ctx.agent_id.clone(),
+            payload: serde_json::json!({ "node_id": node.id }),
+            tool: String::new(),
+            dest_dock: String::from("inference_engine"),
+            scene_id: self.scene_id.to_string(),
+            agent_ts_ms: self.ts_ms,
+            sequence_number: self.sequence_number,
+            anomaly_score: 0.0,
+        };
+        Ok(admit(&action, self.snap).allow)
+    }
+}
+
+struct E2eGraphExecutor;
+impl NodeExecutor for E2eGraphExecutor {
+    fn execute(
+        &self,
+        node: &GraphNode,
+        _ctx: &GraphExecutionContext,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        let mut out = BTreeMap::new();
+        out.insert(format!("branch_{}", node.id), serde_json::json!(true));
+        Ok(out)
+    }
+}
+
+struct E2ePauseWaitGate;
+impl WaitGate for E2ePauseWaitGate {
+    fn check(
+        &self,
+        _node: &GraphNode,
+        _ctx: &GraphExecutionContext,
+    ) -> Result<WaitVerdict, String> {
+        Ok(WaitVerdict::Waiting)
+    }
+}
+
+fn e2e_parallel_graph_spec() -> GraphSpec {
+    let mut join = GraphNode::simple("join", NodeKind::Join, vec![String::from("finish")]);
+    join.join_mode = Some(JoinMode::All);
+    GraphSpec {
+        entry_node_id: Some(String::from("fan")),
+        nodes: vec![
+            GraphNode::simple(
+                "fan",
+                NodeKind::Parallel,
+                vec![String::from("branch_a"), String::from("branch_b")],
+            ),
+            GraphNode::simple(
+                "branch_a",
+                NodeKind::Action,
+                vec![String::from("gate_wait")],
+            ),
+            GraphNode::simple("gate_wait", NodeKind::Wait, vec![String::from("join")]),
+            GraphNode::simple("branch_b", NodeKind::Action, vec![String::from("join")]),
+            join,
+            GraphNode::simple("finish", NodeKind::Action, vec![]),
+        ],
+    }
+}
+
+/// Layer 9: Graph Engine refuse-then-pass multi-branch and checkpoint-resume verification
+/// backed by `aep-envelope::admit` and `aep-lattice-memory` domain `graph`.
+fn graph_engine_stage(
+    ctx: &Ctx,
+    kernel: &Kernel,
+    ts_ms: i64,
+) -> Result<(Step, Step, bool), String> {
+    const LABEL: &str = "9 graph engine";
+    let spec = e2e_parallel_graph_spec();
+    let mut ok = true;
+
+    let refuse_store =
+        LatticeMemoryCheckpointStore::in_memory().map_err(|e| format!("graph store: {e}"))?;
+    let refuse_gate = EnvelopeGraphAdmit {
+        snap: &kernel.snap,
+        action_path: &ctx.attach_action,
+        scene_id: "",
+        ts_ms: ts_ms + 500,
+        sequence_number: 0,
+    };
+    let mut refuse_engine = GraphEngine::with_components(spec.clone(), refuse_gate, refuse_store);
+    let mut refuse_opts = RunOptions::new("e2e-graph-refuse");
+    refuse_opts.now_ms = Some(ts_ms);
+    refuse_opts.executor = Some(&E2eGraphExecutor);
+    refuse_opts.wait_gate = Some(&E2ePauseWaitGate);
+    let refuse_res = refuse_engine
+        .execute(
+            GraphExecutionContext {
+                agent_id: ctx.refuse_agent.clone(),
+                session_id: String::from(SESSION_REFUSE),
+                variables: BTreeMap::new(),
+                trace_id: None,
+            },
+            refuse_opts,
+        )
+        .map_err(|e| format!("graph refuse execute: {e}"))?;
+    let refuse_saved = refuse_engine
+        .checkpoint_store()
+        .list("e2e-graph-refuse")
+        .map_err(|e| format!("graph refuse list: {e}"))?;
+    let refuse_step = if refuse_res.status == RunStatus::Failed
+        && refuse_res.vector_clock.is_empty()
+        && refuse_saved.is_empty()
+    {
+        Step::refuse(
+            LABEL,
+            String::from(
+                "unlisted agent is denied before the entry node executes, vector clock remains empty and zero checkpoints are written to Lattice Memory",
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "refuse graph run returned {:?} with {} checkpoints",
+                refuse_res.status,
+                refuse_saved.len()
+            ),
+        )
+    };
+
+    let pass_store =
+        LatticeMemoryCheckpointStore::in_memory().map_err(|e| format!("graph store: {e}"))?;
+    let pass_gate = EnvelopeGraphAdmit {
+        snap: &kernel.snap,
+        action_path: &ctx.attach_action,
+        scene_id: &ctx.attach_scene,
+        ts_ms,
+        sequence_number: 2,
+    };
+    let mut pass_engine = GraphEngine::with_components(spec, pass_gate, pass_store);
+    let mut pass_opts = RunOptions::new("e2e-graph-pass");
+    pass_opts.now_ms = Some(ts_ms);
+    pass_opts.executor = Some(&E2eGraphExecutor);
+    pass_opts.wait_gate = Some(&E2ePauseWaitGate);
+    let paused = pass_engine
+        .execute(
+            GraphExecutionContext {
+                agent_id: ctx.attach_agent.clone(),
+                session_id: String::from(SESSION_PASS),
+                variables: BTreeMap::new(),
+                trace_id: None,
+            },
+            pass_opts,
+        )
+        .map_err(|e| format!("graph pass execute: {e}"))?;
+
+    let mut approved = BTreeSet::new();
+    approved.insert(String::from("gate_wait"));
+    let mut resume_opts = RunOptions::new("e2e-graph-pass");
+    resume_opts.now_ms = Some(ts_ms + 100);
+    resume_opts.executor = Some(&E2eGraphExecutor);
+    resume_opts.wait_gate = Some(&E2ePauseWaitGate);
+    let resumed = pass_engine
+        .resume(resume_opts, &approved)
+        .map_err(|e| format!("graph pass resume: {e}"))?;
+
+    let chain_ok = verify_checkpoint_chain(&resumed.checkpoints, &resumed.graph_digest)
+        == ChainVerification::Valid;
+    let mem_verify = pass_engine
+        .checkpoint_store()
+        .backend()
+        .verify()
+        .map_err(|e| format!("lattice memory verify: {e}"))?;
+
+    let pass_step = if paused.status == RunStatus::Waiting
+        && resumed.status == RunStatus::Completed
+        && resumed.completed_nodes.contains(&String::from("join"))
+        && resumed.completed_nodes.contains(&String::from("finish"))
+        && chain_ok
+        && mem_verify.records as usize == resumed.checkpoints.len()
+    {
+        Step::pass(
+            LABEL,
+            format!(
+                "parallel fan-out paused at gate_wait, resumed from Lattice Memory domain graph, completed join and finish and verified {} hash-chained checkpoints",
+                resumed.checkpoints.len()
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "pass graph run paused={:?} resumed={:?} chain_ok={chain_ok} mem_records={}",
+                paused.status, resumed.status, mem_verify.records
+            ),
+        )
+    };
+
+    Ok((refuse_step, pass_step, ok))
 }
 
 #[cfg(test)]
@@ -1232,5 +1450,26 @@ mod tests {
         assert_eq!(with["task_manifest"]["agent_id"], "agent-a");
         let without = ingest_body(&ctx, "agent-b", SESSION_REFUSE, "digest-refuse", false).unwrap();
         assert!(without.get("task_manifest").is_none());
+    }
+
+    #[test]
+    fn graph_engine_stage_refuses_unlisted_agent_and_resumes_permitted_parallel_run() {
+        let ctx = test_ctx();
+        let kernel = build_kernel(&ctx, 1_700_000_000_000).unwrap();
+        let (refuse_step, pass_step, ok) =
+            graph_engine_stage(&ctx, &kernel, 1_700_000_000_000).unwrap();
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(refuse_step
+            .lines
+            .iter()
+            .any(|l| l.contains("zero checkpoints")));
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("hash-chained checkpoints")));
     }
 }

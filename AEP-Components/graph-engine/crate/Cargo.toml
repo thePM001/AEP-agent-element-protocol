@@ -1,0 +1,29 @@
+[package]
+name = "aep-graph-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "AEP 2.9 Component 05 Graph Engine: canonical validation, cycle analysis, parallel joins, hash-chained Lattice Memory checkpoints and DENY-on-miss execution."
+publish = false
+
+[lib]
+name = "aep_graph_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aep-graph-engine"
+path = "src/main.rs"
+
+[dependencies]
+aep-lattice-memory = { path = "../../lattice-memory/crate" }
+aep-lattice-memory-core = { path = "../../lattice-memory/core" }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

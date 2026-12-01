@@ -1,0 +1,76 @@
+{
+  "spec": {
+    "entryNodeId": "fan",
+    "nodes": [
+      {
+        "id": "fan",
+        "type": "parallel",
+        "next": [
+          "b1",
+          "b2"
+        ]
+      },
+      {
+        "id": "b1",
+        "type": "action",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "id": "b2",
+        "type": "action",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "id": "join",
+        "type": "join",
+        "next": [
+          "finish"
+        ],
+        "joinMode": "all",
+        "mergeStrategy": "strict_no_conflict"
+      },
+      {
+        "id": "finish",
+        "type": "action",
+        "next": []
+      }
+    ]
+  },
+  "expectedGraphDigest": "01fe1a123315464a5083e99c04cbb4bb626447c84658fb2a7960880d223029bd",
+  "checkpoint": {
+    "runId": "golden-run-1",
+    "stepIndex": 1,
+    "nodeId": "fan",
+    "timestamp": 1700000000000,
+    "graphDigest": "01fe1a123315464a5083e99c04cbb4bb626447c84658fb2a7960880d223029bd",
+    "context": {
+      "agentId": "agent-a",
+      "sessionId": "sess-golden",
+      "variables": {
+        "origin": "parity"
+      },
+      "traceId": "trace-golden"
+    },
+    "vectorClock": {
+      "fan": 1
+    },
+    "frontier": [
+      "b1",
+      "b2"
+    ],
+    "waitingNodes": [],
+    "completedNodes": [
+      "fan"
+    ],
+    "joinArrivals": {},
+    "loopCounters": {},
+    "branchDeltas": {},
+    "prevCheckpointDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "checkpointDigest": "1c9dbf4ba8363df082e9074b9788ec267be5cf414b24b3ac686b7a2d79fcc1dc"
+  },
+  "expectedCheckpointDigest": "1c9dbf4ba8363df082e9074b9788ec267be5cf414b24b3ac686b7a2d79fcc1dc"
+}

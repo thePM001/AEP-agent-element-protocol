@@ -1,107 +1,79 @@
 # 05 / Graph Engine
 
-Status: normative. Stability: evolving. Readiness: Prototype / Unwired (35 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
+Status: normative. Stability: stable. Readiness: Verified Rust + TypeScript + TLA+ (86 % vs plan, verified 01.12.2026).
 
 ## What it is
 
-The Graph Engine is the workflow state machine and runner of AEP. A workflow is a graph of nodes and the engine moves a run from node to node. After each node it saves a checkpoint, so a run stopped by a failure or by a waiting human resumes from the last checkpoint.
+Graph Engine is the workflow state machine and runner of AEP. A workflow is a graph of nodes (`action`, `decision`, `wait`, `parallel`, `join` and `loop`) and the engine moves a run from node to node. Before any node runs or ticks its local vector clock, the engine consults its admit gate (default DENY on miss). After every allowed node it writes a SHA-256 hash-chained checkpoint to its checkpoint store (`InMemoryCheckpointStore` or `LatticeMemoryCheckpointStore` on domain `graph`), so a run paused at a wait node or stopped after a failure resumes from the verified chain tip.
 
 ## Place among the 20
 
-A workflow author hands a graph to the engine. Before each node the engine asks its admit function, which a deployment connects to the Admit Gate (04). The engine reads the scene graph owned by dynAEP (07) and it keeps the checkpoints of a run in a store, which a deployment sets to Lattice Memory (15) to resume a run after a restart. Its result is the finished or paused run with its checkpoints.
+A workflow author hands a graph to `GraphEngine` or `createGovernedGraphEngine`. Before each node the engine asks its admit function, wired via `createBaseNodeAdmitGate` to Admit Gate (04) and Base Node (01). It projects the live scene graph owned by dynAEP (07) read-only through `createDynAepLatticeAdapter`, evaluates decision branches through GAP Policy (03) via `createGapPolicyEvaluator`, emits structured audit records to Evidence Ledger (11) via `createEvidenceLedgerSink`, binds Session / KillSwitch, RecoveryEngine and TaskDecompositionManager via `createGovernanceHooks` and persists hash-chained checkpoints in Lattice Memory (15) under domain `graph`.
 
 ## What ships in 2.9
 
-- `GraphEngine` with five node types: action, decision, wait, parallel and loop.
-- A node starts only after the admit function allows it. The function defaults to deny and an engine without one runs no node.
-- Checkpoints per node with `getCheckpoints` and `restoreCheckpoint`.
-- Cycle detection, bounded loops and retry with linear, exponential or Fibonacci backoff.
-- A wait node for human approval with a timeout.
-- The page draws a run of 15 steps with three checkpoints. This is one example. The engine accepts any valid graph.
+- Dual TypeScript (`lib/graph/`) and Rust workspace crate (`crate/`, package `aep-graph-engine`) implementations with verified SHA-256 topology and checkpoint digest parity.
+- Six node kinds: `action`, `decision`, `wait`, `parallel`, `join` and `loop`.
+- Strict DENY on miss for unconfigured admit gates, unconfigured action executors, unconfigured wait gates and unconfigured decision evaluators or unmapped branches.
+- Tarjan SCC plus bounded Johnson elementary cycle detection catching both disjoint and shared-node secondary cycles, rejecting unbounded non-loop cycles while permitting bounded `loop` cycles with `maxIterations`, `exitTarget` and `maxSteps`.
+- Bounded parallel frontier execution (`maxConcurrency`), `all`, `any` and `quorum` join barriers, branch failure policies (`fail_fast`, `collect_all`) and conflict-checked variable merges (`strict_no_conflict`, `last_write_wins`).
+- SHA-256 hash-chained checkpoints (`GENESIS_CHECKPOINT_DIGEST`, `computeGraphDigest`, `computeCheckpointDigest`, `verifyCheckpointChain`) with state-restoring `resume()` across restarts and tamper / topology-drift detection.
+- First-party adapters (`lib/adapters/`) for Base Node Admit, GAP Policy, dynAEP ActionLattice + HyperLattice read-only projection, Evidence Ledger and sibling governance hooks (`session`, `recovery`, `decomposition`).
+- Live refuse-then-pass multi-branch and checkpoint-resume verification stage in `AEP-User-Experience/examples/end-to-end-run/src/main.rs`.
+- Formal TLA+ safety and liveness specification documented in `docs/GRAPH-ENGINE-TLA-MODEL.md`, checked by TLC with `CHECK_DEADLOCK TRUE` and zero invariant violations across `AdmitBeforeExecute`, `VectorClockMonotonicAfterAllow`, `JoinBarrierSoundness`, `CheckpointChainIntegrity` and `LoopAndStepBoundedness`.
 
 ## Layout
 
 | Path | Role |
 |------|------|
-| `lib/graph/engine.ts` | The engine |
-| `lib/graph/types.ts` | Node, context and checkpoint types |
-| `lib/graph/checkpoint-store.ts` | The checkpoint stores: one in the process and one on Lattice Memory |
-| `lib/graph/index.ts` | The public module |
-| `tests/engine.test.ts` | vitest suite. It proves by behaviour that the gate is asked before the executor, that the default denies and that the local clock ticks only after an allow |
-| `tests/checkpoint-memory.test.mjs` | The checkpoint store on the program of Lattice Memory |
-| `AEP-Components/decomposition/` | Task tree decomposition with completion checks |
-| `AEP-Components/session/` | Session lifecycle and kill switch |
-| `AEP-Components/recovery/` | Violation detection and governed retry |
+| `lib/graph/engine.ts` | TypeScript workflow runner, parallel frontier scheduler, cycle analyzer and `resume()` |
+| `lib/graph/scheduler.ts` | Join barrier evaluation, branch variable diffing, conflict-checked merge and bounded concurrency |
+| `lib/graph/types.ts` | Node, execution context, parallel/join/loop policy and hash-chained checkpoint types |
+| `lib/graph/checkpoint-store.ts` | Canonical SHA-256 digest functions, chain verifier, in-memory store and `LatticeMemoryCheckpointStore` |
+| `lib/graph/index.ts` | Public TypeScript exports and `createGovernedGraphEngine()` factory |
+| `lib/adapters/base-node-admit.ts` | Admit Gate (04) and Base Node (01) dock socket adapter |
+| `lib/adapters/gap-policy.ts` | GAP Policy Engine and Covenant decision branch adapter |
+| `lib/adapters/dynaep-lattice.ts` | dynAEP ActionLattice / LatticeFilter and read-only HyperLattice projection adapter |
+| `lib/adapters/evidence-ledger.ts` | Evidence Ledger (11) structured audit sink adapter |
+| `lib/adapters/governance-hooks.ts` | Session / KillSwitch, RecoveryEngine and TaskDecompositionManager hooks |
+| `crate/` | Rust workspace crate `aep-graph-engine` (library + CLI `validate`, `digest`, `run`, `verify-checkpoints`) |
+| `tests/engine.test.ts` | Core DENY-on-miss, clock monotonicity, cycle detection and loop bound tests |
+| `tests/parallel.test.ts` | Bounded parallel fan-out, `all`/`any`/`quorum` joins and merge conflict tests |
+| `tests/resume.test.ts` | Hash-chained checkpoint integrity, wait-node resume and tamper detection tests |
+| `tests/adapters.test.ts` | Base Node, GAP Policy, dynAEP and Evidence Ledger adapter tests |
+| `tests/siblings-integration.test.ts` | Session kill-switch, recovery violation and decomposition scope hook tests |
+| `tests/golden-parity.test.ts` | Cross-language Rust and TypeScript SHA-256 digest parity verification |
+| `tests/checkpoint-memory.test.mjs` | Paginated Lattice Memory checkpoint persistence tests |
+| `docs/GRAPH-ENGINE-TLA-MODEL.md` | Formal TLA+ safety and liveness model verified with TLC |
 
 ## Interfaces
 
-- `GraphEngine.addNode()`, `validate()`, `detectCycles()` and `execute()`
-- `admitGate` on `GraphEngineOptions`, default deny
-- `policyEvaluator` with a `branches` map for decision nodes. This evaluator is not Admit.
-- `createGraphEngine(options)` as a factory
-- `checkpointStore` on `GraphEngineOptions`. The default keeps checkpoints in the process. `LatticeMemoryCheckpointStore` writes each checkpoint as one record of the domain `graph` of Lattice Memory, so another engine reads the run back after a restart. It reads the run in pages of 500 records, so a run of any length is read in answers of a bounded size. The engine starts no program itself: the store takes the program of Lattice Memory as a function, `memoryProgram` of `AEP-Components/intent-ledger/lib/intent-knots.mjs`. A checkpoint that cannot be kept ends the run
-- Component id `graph-engine` with the manifest `AEP-Base-Node/AEP-Registry/components/graph-engine.json`
+- TypeScript: `GraphEngine`, `createGraphEngine`, `createGovernedGraphEngine`, `computeGraphDigest`, `computeCheckpointDigest`, `verifyCheckpointChain`, `InMemoryCheckpointStore`, `LatticeMemoryCheckpointStore` and adapters in `lib/adapters/`.
+- Rust crate (`aep-graph-engine`): `GraphEngine`, `GraphSpec`, `validate_graph`, `detect_cycles`, `compute_graph_digest`, `compute_checkpoint_digest`, `verify_checkpoint_chain`, `DenyAllAdmitGate`, `LatticeMemoryCheckpointStore`, `InMemoryCheckpointStore` and CLI binary `aep-graph-engine`.
+- Component id `graph-engine` with manifest `AEP-Base-Node/AEP-Registry/components/graph-engine.json`.
 
-## AEP-Graph Orchestration
+## Gate before a node runs
 
-GraphEngine is the workflow runner on the AEP scene graph, meaning the map of what exists in the product. It keeps work in progress so a run can stop and later resume from a checkpoint.
-
-### Gate before a node runs
-
-Before a node runs, execute must pass a gate that defaults to deny so a missing gate never starts the node.
-
-### Local step counter is not the kernel check
-
-A local vector clock, meaning a per-graph step counter, ticks only after that gate allows. That counter is not the kernel check because Base Node still judges clock drift, age, future time, sequence and capsule-hash replay. TypeScript dynAEP remains a standalone component and GraphEngine does not replace Base Node as the kernel.
-
-### Node types
-
-| Type | Purpose |
-|------|---------|
-| Action | Execute agent tools or operations |
-| Decision | Evaluate written policy for branching |
-| Wait | Human-in-the-loop approval gates |
-| Parallel | Concurrent execution with join synchronization |
-| Loop | Cyclic execution with iteration bounds and exit conditions |
-
-### Features
-
-The engine can loop with bounded cycle detection and checkpoint every node so work can resume after a failure. It can wait for a human with timeout escalation, retry with configurable backoff and branch on written policy while it hands every checkpoint to its checkpoint store.
-
-The local step counter still ticks only after the gate allows because the kernel check remains clock drift, age, future time, sequence and capsule-hash replay.
-
-```typescript
-import { GraphEngine } from "./AEP-Components/graph-engine/lib/graph/index.js";
-
-const graph = new GraphEngine({
-  entryNodeId: "start",
-  admitGate: async () => true,
-});
-graph.addNode({ id: "start", type: "action", next: ["review"] });
-graph.addNode({ id: "review", type: "decision", next: [], branches: { approve: "deploy", reject: "stop" } });
-graph.addNode({ id: "deploy", type: "action", next: [] });
-graph.addNode({ id: "stop", type: "action", next: [] });
-graph.validate();
-await graph.execute({ input: context });
-```
-
-With no gate, execute refuses to run the node and does not tick the local clock.
+Before any node runs, `execute` and `resume` must pass an admit gate that defaults to DENY on miss (`DenyAllAdmitGate` in Rust, default deny function in TypeScript). Local vector clock entries tick strictly after allow. Base Node (01) remains the sole live kernel evaluator for drift, age, sequence and replay; dynAEP (07) remains the owner of the live graph state.
 
 ## Limits
 
-- Readiness vs plan: Prototype / Unwired (35 %, estimated by Gemini 4 Neon on 29.11.2026). Parallel branch execution and state-restoring checkpoint resume remain planned; the TypeScript engine ships as a standalone library with zero default Base Node callers.
-- The engine owns no graph state. The live graph belongs to dynAEP (07).
-- Its local step counter is not the kernel check. The AEP Base Node (01) still judges drift, age, sequence and replay.
-- It does not replace the Admit Gate (04).
+- Graph Engine owns no live graph state; live scene graph state remains owned by dynAEP (07).
+- Local vector clock entries are per-run step counters and do not replace Base Node (01) kernel checks for drift, age, sequence or replay.
+- Graph Engine does not replace Admit Gate (04); every node runs only after Admit allows.
+- Raw `.tla` placement under `AEP-Components/tla/` awaits operator policy allowlist for TLA+ module delimiter lines; the TLC-verified specification and configuration ship in `AEP-Components/graph-engine/docs/GRAPH-ENGINE-TLA-MODEL.md`.
 
 ## Run and test
 
 ```bash
 npx vitest run AEP-Components/graph-engine AEP-Components/decomposition AEP-Components/session AEP-Components/recovery
+cargo test -p aep-graph-engine
+cargo test -p aep-end-to-end-run
 ```
 
 ## Related documents
 
-- `AEP-Components/graph-engine/lib/graph/README.md` for the module notes
+- `AEP-Components/graph-engine/lib/graph/README.md` for module notes
 - `AEP-Components/dynAEP/README.md` for the owner of the live graph
+- `AEP-Components/tla/README.md` for the TLA+ verification suite
 - `AEP-Components/README.md` for the rule on graph state

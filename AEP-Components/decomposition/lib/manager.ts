@@ -205,7 +205,12 @@ export class TaskDecompositionManager {
 
   completeTask(
     taskId: string,
-    context?: { driftScore?: number; violations?: number }
+    context?: {
+      driftScore?: number;
+      violations?: number;
+      testsPassed?: boolean;
+      customResults?: Record<string, boolean>;
+    }
   ): CompletionGate {
     const task = this.taskIndex.get(taskId);
     if (!task) {
@@ -236,14 +241,16 @@ export class TaskDecompositionManager {
           break;
 
         case "tests_pass":
-          // External signal - default to met if no context
-          criterion.met = true;
+          // DENY on miss: requires explicit verified testsPassed === true evidence.
+          criterion.met = context?.testsPassed === true;
           break;
 
-        case "custom":
-          // External signal - default to met
-          criterion.met = true;
+        case "custom": {
+          // DENY on miss: requires explicit verified customResults[key] === true evidence.
+          const key = typeof criterion.value === "string" ? criterion.value : "default";
+          criterion.met = context?.customResults?.[key] === true;
           break;
+        }
       }
     }
 

@@ -1,6 +1,6 @@
 # Task Decomposition
 
-Status: reference. Stability: evolving. The completion criteria tests_pass and custom are treated as met.
+Status: normative. Stability: evolving. Completion criteria `tests_pass` and `custom` enforce DENY on miss unless explicit verified evidence is supplied.
 
 Governed task tree decomposition and completion gates.
 
