@@ -121,6 +121,7 @@ export interface GraphExecutionResult {
 export interface GraphExecuteParams {
   input?: Record<string, unknown>;
   startNodeId?: string;
+  context?: GraphContext;
   runId?: string;
   /** Pre-supplied approval decisions keyed by wait nodeId */
   approvalDecisions?: Record<string, boolean>;

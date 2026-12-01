@@ -8,7 +8,7 @@ Graph Engine is the workflow state machine and runner of AEP. A workflow is a gr
 
 ## Place among the 20
 
-A workflow author hands a graph to `GraphEngine` or `createGovernedGraphEngine`. Before each node the engine asks its admit function, wired via `createBaseNodeAdmitGate` to Admit Gate (04) and Base Node (01). It projects the live scene graph owned by dynAEP (07) read-only through `createDynAepLatticeAdapter`, evaluates decision branches through GAP Policy (03) via `createGapPolicyEvaluator`, emits structured audit records to Evidence Ledger (11) via `createEvidenceLedgerSink`, binds Session / KillSwitch, RecoveryEngine and TaskDecompositionManager via `createGovernanceHooks` and persists hash-chained checkpoints in Lattice Memory (15) under domain `graph`.
+A workflow author hands a graph to `GraphEngine` or `createGovernedGraphEngine`. Before each node the engine asks its admit function, wired via `createBaseNodeAdmitGate` to Admit Gate (04) and Base Node (01). It projects the live scene graph owned by dynAEP (07) read-only through `createDynAepLatticeAdapter`, evaluates decision branches through GAP (06) via `createGapPolicyEvaluator`, emits structured audit records to Evidence Ledger (09) via `createEvidenceLedgerSink`, binds Session / KillSwitch, RecoveryEngine and TaskDecompositionManager via `createGovernanceHooks` and persists hash-chained checkpoints in Lattice Memory (15) under domain `graph`.
 
 ## What ships in 2.9
 
@@ -16,7 +16,7 @@ A workflow author hands a graph to `GraphEngine` or `createGovernedGraphEngine`.
 - Six node kinds: `action`, `decision`, `wait`, `parallel`, `join` and `loop`.
 - Strict DENY on miss for unconfigured admit gates, unconfigured action executors, unconfigured wait gates and unconfigured decision evaluators or unmapped branches.
 - Tarjan SCC plus bounded Johnson elementary cycle detection catching both disjoint and shared-node secondary cycles, rejecting unbounded non-loop cycles while permitting bounded `loop` cycles with `maxIterations`, `exitTarget` and `maxSteps`.
-- Bounded parallel frontier execution (`maxConcurrency`), `all`, `any` and `quorum` join barriers, branch failure policies (`fail_fast`, `collect_all`) and conflict-checked variable merges (`strict_no_conflict`, `last_write_wins`).
+- Bounded parallel frontier execution (`maxConcurrency`), `all`, `any` and `quorum` join barriers, branch failure policies (`fail_fast`, `collect_all`) and conflict-checked variable merges (`strict_no_conflict`, `namespace_by_branch` and `last_write_deterministic_id`).
 - SHA-256 hash-chained checkpoints (`GENESIS_CHECKPOINT_DIGEST`, `computeGraphDigest`, `computeCheckpointDigest`, `verifyCheckpointChain`) with state-restoring `resume()` across restarts and tamper / topology-drift detection.
 - First-party adapters (`lib/adapters/`) for Base Node Admit, GAP Policy, dynAEP ActionLattice + HyperLattice read-only projection, Evidence Ledger and sibling governance hooks (`session`, `recovery`, `decomposition`).
 - Live refuse-then-pass multi-branch and checkpoint-resume verification stage in `AEP-User-Experience/examples/end-to-end-run/src/main.rs`.
@@ -34,7 +34,7 @@ A workflow author hands a graph to `GraphEngine` or `createGovernedGraphEngine`.
 | `lib/adapters/base-node-admit.ts` | Admit Gate (04) and Base Node (01) dock socket adapter |
 | `lib/adapters/gap-policy.ts` | GAP Policy Engine and Covenant decision branch adapter |
 | `lib/adapters/dynaep-lattice.ts` | dynAEP ActionLattice / LatticeFilter and read-only HyperLattice projection adapter |
-| `lib/adapters/evidence-ledger.ts` | Evidence Ledger (11) structured audit sink adapter |
+| `lib/adapters/evidence-ledger.ts` | Evidence Ledger (09) structured audit sink adapter |
 | `lib/adapters/governance-hooks.ts` | Session / KillSwitch, RecoveryEngine and TaskDecompositionManager hooks |
 | `crate/` | Rust workspace crate `aep-graph-engine` (library + CLI `validate`, `digest`, `run`, `verify-checkpoints`) |
 | `tests/engine.test.ts` | Core DENY-on-miss, clock monotonicity, cycle detection and loop bound tests |

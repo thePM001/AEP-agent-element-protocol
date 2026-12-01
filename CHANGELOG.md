@@ -2,6 +2,18 @@
 
 This file is the EXTERNAL changelog. Public product notes for the AEP 2.9 public tree live here. Internal ticket-close records stay on the INTERNAL changelog and do not ride this tree.
 
+## [2.9.0] - 2026-12-01 - Governed Graph Engine in Rust and TypeScript, core Workspaces and EDEs and runtime hardening
+Graph Engine moves from a single-branch prototype to a governed dual-language workflow runner with parallel joins, hash-chained Lattice Memory checkpoints, first-party AEP adapters and a TLC-verified TLA+ safety model. AEP Workspaces (19) and EDEs (20) join the core component set alongside runtime hardening across Base Node, Admit Gate, UCB, Lattice Memory, EDEs and Rust CAWs.
+
+- Graph Engine ships as both a Rust workspace crate (`aep-graph-engine` under `AEP-Components/graph-engine/crate/`) and TypeScript runner (`AEP-Components/graph-engine/lib/graph/`) with verified SHA-256 topology and checkpoint digest parity.
+- Unconfigured action executors, wait approval gates and decision evaluators refuse with DENY on miss. Retry attempts re-check the admit gate before running again. Wait nodes clear timers on early settlement and support `wait`, `fail` and `escalate` timeout policies. Decision nodes tick the local vector clock strictly after allow and before writing a checkpoint.
+- Cycle analysis uses Tarjan strongly connected components and bounded elementary cycle enumeration so secondary cycles sharing vertices are caught. Unbounded non-loop cycles are rejected when no explicit `maxSteps` cap is supplied, while loop nodes support `exitCondition`, `exitTarget` and `onBoundExceeded`.
+- Bounded parallel fan-out (`maxConcurrency`), `all`, `any` and `quorum` join barriers, branch failure policies (`fail_fast`, `collect_all`) and conflict-checked variable merges (`strict_no_conflict`, `namespace_by_branch` and `last_write_deterministic_id`) execute multi-branch graphs deterministically.
+- Checkpoints use `structuredClone` isolation, SHA-256 hash chaining bound to `graphDigest` and `GENESIS_CHECKPOINT_DIGEST` and full state-restoring `resume()` from `InMemoryCheckpointStore` or `LatticeMemoryCheckpointStore`.
+- First-party adapters wire Graph Engine to Base Node Admit (`base-node-admit.ts`), GAP Policy (`gap-policy.ts`), dynAEP ActionLattice and read-only HyperLattice projection (`dynaep-lattice.ts`), Evidence Ledger (`evidence-ledger.ts`) and sibling packages (`session`, `recovery` and `decomposition`). `TaskDecompositionManager` enforces DENY on miss on `tests_pass` and `custom` criteria.
+- `AEP-User-Experience/examples/end-to-end-run` adds a Layer 9 Graph Engine stage verifying refuse-then-pass multi-branch execution and checkpoint resume. `AEP-Components/graph-engine/docs/GRAPH-ENGINE-TLA-MODEL.md` records the TLC-verified formal safety and liveness specification.
+- AEP Workspaces (19) and EDEs (20) are promoted into the 20-component map, root README and `aep-check.mjs` readiness checks. Base Node, UCB, Potomitan, Admit Gate, Lattice Memory, EDE hoststage, verification handshakes and Rust CAWs receive security hardening and merged-`/usr` rootfs mount support.
+
 ## [2.9.0] - 2026-11-24 - Agent permission is the one grant
 Trust tiers, trust rings and trust floors are not concepts of AEP. Agent permission is the agent id plus the action, granted by `agent_permission` in the lattice and in GAP.
 

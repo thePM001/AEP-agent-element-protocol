@@ -79,3 +79,4 @@ AEP_TLA_PROFILE=strict ./rust/target/debug/aep-tla-verify AEP-Components/tla
 - `AEP-Components/tla/TLA-PLUS.md` for the kit
 - `AEP-Components/conformance/README.md` for the battery
 - `AEP-Components/verification/README.md` for the handshake proofs
+- `AEP-Components/graph-engine/docs/GRAPH-ENGINE-TLA-MODEL.md` for the TLC-verified Graph Engine safety and liveness model

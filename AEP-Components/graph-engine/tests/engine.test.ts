@@ -842,4 +842,68 @@ describe("AEP29-GE-001 DENY-on-miss guards, timeouts, loops, step bounds and Tar
       "Loop node l1 exitTarget references missing node missing_exit",
     ]);
   });
+
+  it("re-checks admitGate on retry and refuses when closed before attempt 2", async () => {
+    let gateCalls = 0;
+    let execCalls = 0;
+    const engine = engineWith(
+      [
+        {
+          id: "start",
+          type: "action",
+          next: [],
+          retry: { maxAttempts: 3, backoff: "linear", baseDelayMs: 1 },
+        },
+      ],
+      {
+        admitGate: async () => {
+          gateCalls++;
+          return gateCalls === 1;
+        },
+        nodeExecutor: async () => {
+          execCalls++;
+          throw new Error("transient_error");
+        },
+      },
+    );
+    const res = await engine.execute();
+    expect(res.status).toBe("failed");
+    expect(res.error).toBe("admit_denied");
+    expect(gateCalls).toBe(2);
+    expect(execCalls).toBe(1);
+  });
+
+  it("rejects unbounded non-loop cycles in validate when maxSteps is omitted", () => {
+    const engine = engineWith([
+      action("start", ["b"]),
+      action("b", ["start"]),
+    ]);
+    const errors = engine.validate();
+    expect(errors.some((e) => e.includes("Unbounded cycle without loop node"))).toBe(true);
+  });
+
+  it("preserves caller-supplied context without mutating the caller object", async () => {
+    const callerContext = {
+      input: { seed: 1 },
+      variables: { prior: "kept" },
+      history: ["prev"],
+    };
+    const engine = engineWith([action("start")], {
+      admitGate: allow,
+      nodeExecutor: async (_node, ctx) => {
+        ctx.variables.added = "next";
+        return ctx.variables.prior;
+      },
+    });
+    const res = await engine.execute({ context: callerContext, input: { extra: 2 } });
+    expect(res.status).toBe("completed");
+    expect(res.context.input).toEqual({ seed: 1, extra: 2 });
+    expect(res.context.variables).toEqual({ prior: "kept", added: "next" });
+    expect(res.context.history).toEqual(["prev", "start"]);
+    expect(callerContext).toEqual({
+      input: { seed: 1 },
+      variables: { prior: "kept" },
+      history: ["prev"],
+    });
+  });
 });

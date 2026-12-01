@@ -54,6 +54,8 @@ interface RunState {
   joinArrivals: Map<string, Set<string>>;
   branchDeltas: Map<string, Record<string, unknown>>;
   loopCounters: Map<string, number>;
+  nonLoopVisitsSinceLoop: Set<string>;
+  enforceUnboundedCycleGuard: boolean;
   stepIndex: number;
   headCheckpointDigest: string;
   approvalDecisions: Record<string, boolean>;
@@ -194,6 +196,15 @@ export class GraphEngine {
     const entry = this.resolveEntryNodeId();
     if (entry && !this.nodes.has(entry)) {
       errors.push(`Entry node '${entry}' does not exist`);
+    }
+
+    if (this.options.maxSteps === undefined) {
+      for (const cycle of this.detectCycles()) {
+        const hasLoop = cycle.some((nodeId) => this.nodes.get(nodeId)?.type === "loop");
+        if (!hasLoop) {
+          errors.push(`Unbounded cycle without loop node: ${cycle.join(" -> ")}`);
+        }
+      }
     }
 
     return errors;
@@ -409,15 +420,22 @@ export class GraphEngine {
 
     const runId = params.runId ?? `run-${randomUUID()}`;
     const graphDigest = this.getGraphDigest();
+    const initialContext: GraphContext = params.context
+      ? {
+          input: structuredClone({ ...params.context.input, ...(params.input ?? {}) }),
+          variables: structuredClone(params.context.variables),
+          history: [...params.context.history],
+        }
+      : {
+          input: structuredClone(params.input ?? {}),
+          variables: {},
+          history: [],
+        };
     const state: RunState = {
       runId,
       graphDigest,
       incoming: computeIncoming(this.nodes),
-      context: {
-        input: structuredClone(params.input ?? {}),
-        variables: {},
-        history: [],
-      },
+      context: initialContext,
       history: [],
       frontier: [entryId],
       waitingNodes: new Set<string>(),
@@ -425,6 +443,8 @@ export class GraphEngine {
       joinArrivals: new Map<string, Set<string>>(),
       branchDeltas: new Map<string, Record<string, unknown>>(),
       loopCounters: new Map<string, number>(),
+      nonLoopVisitsSinceLoop: new Set<string>(),
+      enforceUnboundedCycleGuard: params.maxSteps === undefined && this.options.maxSteps === undefined,
       stepIndex: 0,
       headCheckpointDigest: GENESIS_CHECKPOINT_DIGEST,
       approvalDecisions: { ...(params.approvalDecisions ?? {}) },
@@ -547,6 +567,8 @@ export class GraphEngine {
       joinArrivals,
       branchDeltas,
       loopCounters,
+      nonLoopVisitsSinceLoop: new Set<string>(),
+      enforceUnboundedCycleGuard: params.maxSteps === undefined && this.options.maxSteps === undefined,
       stepIndex: tip.stepIndex ?? scoped.length,
       headCheckpointDigest: tip.checkpointDigest ?? GENESIS_CHECKPOINT_DIGEST,
       approvalDecisions: { ...approvals },
@@ -614,6 +636,7 @@ export class GraphEngine {
         // Loop bound handling before step execution.
         let loopIteration = 0;
         if (node.type === "loop") {
+          state.nonLoopVisitsSinceLoop.clear();
           const count = (state.loopCounters.get(node.id) ?? 0) + 1;
           const max = node.loop?.maxIterations ?? 1;
           if (count > max) {
@@ -642,6 +665,11 @@ export class GraphEngine {
           }
           loopIteration = count;
           state.loopCounters.set(node.id, count);
+        } else if (state.enforceUnboundedCycleGuard) {
+          if (state.nonLoopVisitsSinceLoop.has(node.id)) {
+            return this.buildResult("failed", state, `Unbounded cycle detected at node ${node.id}`);
+          }
+          state.nonLoopVisitsSinceLoop.add(node.id);
         }
 
         // Merge accumulated branch variable deltas before executing a join node.
@@ -1068,6 +1096,18 @@ export class GraphEngine {
       }
 
       attempts++;
+      if (attempts > 1) {
+        const reAdmitted = await admitGate(node, context);
+        if (!reAdmitted) {
+          return {
+            nodeId: node.id,
+            type: node.type,
+            status: "failed",
+            attempts,
+            error: "admit_denied",
+          };
+        }
+      }
       try {
         if (node.type === "decision" && policyEvaluator) {
           const branch = await policyEvaluator(node, context);
