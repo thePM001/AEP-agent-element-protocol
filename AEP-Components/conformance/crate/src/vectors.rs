@@ -23,6 +23,7 @@ pub const FORMAT: &str = "aep-conformance-vectors";
 pub const FORMAT_VERSION: u64 = 1;
 /// Every suite of format version 1. The kernel implements all of them.
 pub const SUITES: &[&str] = &[
+    "agentmesh-identity",
     "dock-answer",
     "dock-deny",
     "dock-request",
@@ -293,9 +294,77 @@ fn writing(case: &Case) -> Result<Value, String> {
     }))
 }
 
+fn agentmesh_identity(case: &Case) -> Result<Value, String> {
+    let kind = case
+        .input
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("{}: missing kind", case.id))?;
+    match kind {
+        "spiffe" => {
+            let uri = case
+                .input
+                .get("uri")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("{}: missing uri", case.id))?;
+            let valid_label = |s: &str| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            };
+            if let Some(rest) = uri.strip_prefix("spiffe://") {
+                let parts: Vec<&str> = rest.split('/').collect();
+                if parts.len() == 3
+                    && valid_label(parts[0])
+                    && (parts[1] == "agent" || parts[1] == "dock")
+                    && valid_label(parts[2])
+                {
+                    let rebuilt =
+                        aep_agentmesh::expected_spiffe_uri(parts[0], parts[2], parts[1] == "dock");
+                    if rebuilt == uri {
+                        return Ok(serde_json::json!({
+                            "valid": true,
+                            "trust_domain": parts[0],
+                            "kind": parts[1],
+                            "name": parts[2],
+                        }));
+                    }
+                }
+            }
+            Ok(serde_json::json!({ "valid": false }))
+        }
+        "did_canonical" => {
+            let doc_val = case
+                .input
+                .get("document")
+                .ok_or_else(|| format!("{}: missing document", case.id))?;
+            let doc: aep_agentmesh::DidDocument = serde_json::from_value(doc_val.clone())
+                .map_err(|e| format!("{}: parse did document: {e}", case.id))?;
+            let canon = aep_agentmesh::did::canonical_did_signing_payload(&doc)
+                .map_err(|e| format!("{}: canonicalize did: {e}", case.id))?;
+            Ok(serde_json::json!({ "canonical_json": canon }))
+        }
+        "revocation_serial" => {
+            let raw = case
+                .input
+                .get("raw_serial")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("{}: missing raw_serial", case.id))?;
+            Ok(serde_json::json!({
+                "normalized": aep_agentmesh::revocation::RevocationStore::normalize_hex(raw)
+            }))
+        }
+        other => Err(format!(
+            "{}: unknown agentmesh-identity kind {other}",
+            case.id
+        )),
+    }
+}
+
 /// The kernel answer of one case.
 pub fn kernel_answer(case: &Case) -> Result<Value, String> {
     match case.suite.as_str() {
+        "agentmesh-identity" => agentmesh_identity(case),
         "dock-socket" => dock_socket(case),
         "dock-request" => dock_request(case),
         "dock-answer" => dock_answer(case),

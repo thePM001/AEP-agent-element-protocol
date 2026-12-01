@@ -724,6 +724,9 @@ fn run_main() -> Result<(), String> {
     // with redacted SHA-256 receipt and latency-routed healthy multi-provider fallback.
     let (mg_refuse, mg_pass, mg_ok) = model_gateway_stage();
 
+    // AgentMesh stage: local CA rotation, SPIFFE SAN mismatch, CRL revocation and signed did:aep.
+    let (mesh_refuse, mesh_pass, mesh_ok) = agentmesh_stage(&ctx)?;
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -853,7 +856,8 @@ fn run_main() -> Result<(), String> {
     refuse_steps.extend(caw_refuse);
     refuse_steps.push(graph_refuse);
     refuse_steps.push(mg_refuse);
-    ok &= caw_ok && graph_ok && mg_ok;
+    refuse_steps.push(mesh_refuse);
+    ok &= caw_ok && graph_ok && mg_ok && mesh_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -994,6 +998,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.extend(caw_pass);
     pass_steps.push(graph_pass);
     pass_steps.push(mg_pass);
+    pass_steps.push(mesh_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -1437,6 +1442,175 @@ fn model_gateway_stage() -> (Step, Step, bool) {
     (refuse_step, pass_step, ok)
 }
 
+/// Layer 11: AgentMesh refuse-then-pass identity verification proving reserved dock name
+/// denial, SPIFFE URI SAN mismatch denial, expiry denial, live CRL revocation denial and
+/// dual-root CA overlap + signed W3C `did:aep` admission.
+fn agentmesh_stage(ctx: &Ctx) -> Result<(Step, Step, bool), String> {
+    use rustls_pki_types::pem::PemObject;
+
+    const LABEL: &str = "11 agentmesh";
+    let mesh_dir = ctx.run_dir.join("agentmesh-stage");
+    fs::create_dir_all(&mesh_dir).map_err(|e| format!("create agentmesh stage dir: {e}"))?;
+    let now = aep_agentmesh::tls::now_unix();
+    let td = aep_agentmesh::configured_trust_domain();
+
+    let (ca1, ca1_key) =
+        aep_agentmesh::tls::ensure_mesh_ca(&mesh_dir, now).map_err(|e| format!("mesh ca: {e}"))?;
+    let reserved_denied = aep_agentmesh::tls::issue_client_identity(
+        &ca1,
+        &ca1_key,
+        aep_agentmesh::tls::DOCK_SERVER_NAME,
+        aep_agentmesh::Validity::starting(now, 3600),
+    )
+    .is_err();
+
+    let wrong_client = aep_agentmesh::tls::issue_client_identity(
+        &ca1,
+        &ca1_key,
+        "AG-WRONG",
+        aep_agentmesh::Validity::starting(now, 3600),
+    )
+    .map_err(|e| format!("issue wrong client: {e}"))?;
+    let expected_pass_spiffe = aep_agentmesh::expected_spiffe_uri(&td, &ctx.attach_agent, false);
+    let spiffe_mismatch_denied = aep_agentmesh::tls::verify_client_cert_pem(
+        &ca1,
+        &wrong_client.cert_pem,
+        None,
+        Some(&expected_pass_spiffe),
+        now,
+    )
+    .is_err();
+
+    let expired_client = aep_agentmesh::tls::issue_client_identity(
+        &ca1,
+        &ca1_key,
+        &ctx.attach_agent,
+        aep_agentmesh::Validity::starting(now.saturating_sub(7200), 3600),
+    )
+    .map_err(|e| format!("issue expired client: {e}"))?;
+    let expired_denied = aep_agentmesh::tls::verify_client_cert_pem(
+        &ca1,
+        &expired_client.cert_pem,
+        None,
+        Some(&expected_pass_spiffe),
+        now,
+    )
+    .is_err();
+
+    let rev_client = aep_agentmesh::tls::issue_client_identity(
+        &ca1,
+        &ca1_key,
+        &ctx.attach_agent,
+        aep_agentmesh::Validity::starting(now, 3600),
+    )
+    .map_err(|e| format!("issue rev client: {e}"))?;
+    let rev_der = rustls_pki_types::CertificateDer::from_pem_slice(rev_client.cert_pem.as_bytes())
+        .map_err(|e| format!("parse rev der: {e}"))?;
+    let rev_presented = aep_agentmesh::tls::presented_certificate(rev_der.as_ref())
+        .map_err(|e| format!("read rev cert: {e}"))?;
+    let rev_serial = rev_presented.serial_hex.as_deref().unwrap_or("");
+    let rev_store = aep_agentmesh::revocation::revoke_certificate(
+        &mesh_dir,
+        rev_serial,
+        &rev_client.cert_fingerprint,
+        &ctx.attach_agent,
+        "key_compromise",
+        now,
+    )
+    .map_err(|e| format!("revoke cert: {e}"))?;
+    let revoked_denied = aep_agentmesh::tls::verify_client_cert_pem(
+        &ca1,
+        &rev_client.cert_pem,
+        Some(&rev_store),
+        Some(&expected_pass_spiffe),
+        now,
+    )
+    .is_err();
+
+    let refuse_ok = reserved_denied && spiffe_mismatch_denied && expired_denied && revoked_denied;
+    let refuse_step = if refuse_ok {
+        Step::refuse(
+            LABEL,
+            String::from(
+                "reserved dock server issuance, SPIFFE SAN mismatch, expired cert and revoked cert all denied",
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            format!(
+                "AgentMesh refuse checks incomplete: reserved={reserved_denied} spiffe={spiffe_mismatch_denied} expired={expired_denied} revoked={revoked_denied}"
+            ),
+        )
+    };
+
+    // Pass path: valid client cert remains valid across dual-root CA rotation + signed W3C did:aep verifies.
+    let valid_client = aep_agentmesh::tls::issue_client_identity(
+        &ca1,
+        &ca1_key,
+        &ctx.attach_agent,
+        aep_agentmesh::Validity::starting(now, 3600),
+    )
+    .map_err(|e| format!("issue valid client: {e}"))?;
+    let (_ca2, _ca2_key, bundle_pem) = aep_agentmesh::tls::rotate_mesh_ca(&mesh_dir, now + 5)
+        .map_err(|e| format!("rotate mesh ca: {e}"))?;
+    let verified = aep_agentmesh::tls::verify_client_cert_pem(
+        &bundle_pem,
+        &valid_client.cert_pem,
+        Some(&rev_store),
+        Some(&expected_pass_spiffe),
+        now + 10,
+    );
+
+    let (sk, pk) =
+        aep_agentmesh::did::generate_ed25519_keypair().map_err(|e| format!("ed25519 kp: {e}"))?;
+    let mut did_doc = aep_agentmesh::did::build_did_document(
+        &ctx.attach_agent,
+        &pk,
+        "Ed25519VerificationKey2020",
+        vec!["dock.frame".into(), "lattice.channel".into()],
+        vec![],
+        Some(valid_client.cert_fingerprint.clone()),
+        now,
+    );
+    aep_agentmesh::did::sign_did_ed25519(&mut did_doc, &sk, None, now)
+        .map_err(|e| format!("sign did: {e}"))?;
+    let mut anchors = aep_agentmesh::DidTrustAnchors::new();
+    anchors.pin_key(&ctx.attach_agent, pk);
+    let did_ok = aep_agentmesh::did::verify_did_document(&did_doc, &anchors, now + 10).is_ok();
+
+    let (pass_step, pass_ok) = match verified {
+        Ok(presented) if did_ok => (
+            Step::pass(
+                LABEL,
+                format!(
+                    "dual-root CA overlap admitted {} ({}) and trust-anchored {} verified",
+                    presented.spiffe_uri.as_deref().unwrap_or("<none>"),
+                    &presented.cert_fingerprint[..16],
+                    did_doc.id
+                ),
+            ),
+            true,
+        ),
+        Ok(_) => (
+            Step::fail(
+                LABEL,
+                String::from("signed W3C did:aep verification failed"),
+            ),
+            false,
+        ),
+        Err(e) => (
+            Step::fail(
+                LABEL,
+                format!("valid client cert refused during overlap: {e}"),
+            ),
+            false,
+        ),
+    };
+
+    Ok((refuse_step, pass_step, refuse_ok && pass_ok))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1631,5 +1805,20 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("healthy anthropic fallback")));
+    }
+
+    #[test]
+    fn agentmesh_stage_refuses_mismatched_expired_revoked_and_admits_valid_client() {
+        let mut ctx = test_ctx();
+        let dir = std::env::temp_dir().join(format!("aep-e2e-agentmesh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ctx.run_dir = dir.clone();
+        let (refuse_step, pass_step, ok) = agentmesh_stage(&ctx).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
     }
 }

@@ -440,7 +440,9 @@ describe("AEP-SEC-020 WP5 security regressions", () => {
         },
         keys.privateKey,
       );
-      const v = new ProofBundleVerifier().verifyWithLedger(bundle, join(dir, "pb1.jsonl"));
+      const v = new ProofBundleVerifier({
+        trustAnchors: { pinnedAgentKeys: { a: keys.publicKey } },
+      }).verifyWithLedger(bundle, join(dir, "pb1.jsonl"));
       expect(v.valid).toBe(false);
       expect(v.covenantValid).toBe(false);
     } finally {

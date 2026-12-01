@@ -4,17 +4,88 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/agentmesh/",
-  "description": "SPIFFE/DID/mTLS identity layer for lattice channel transport.",
+  "description": "Hardened local issuance X.509 CA, CRL revocation, SPIFFE Workload API UDS client, signed W3C did:aep and mTLS identity layer for lattice channel transport.",
   "requires": [
-    "lattice-channels"
+    "lattice-channels",
+    "lattice-crypto"
   ],
   "capabilities": [
     "identity:spiffe",
+    "identity:spiffe-workload-api",
     "identity:did",
-    "identity:mtls"
+    "identity:mtls",
+    "identity:crl-revocation",
+    "identity:dual-root-rotation"
   ],
-  "actions": [],
-  "setup_hooks": [],
+  "actions": [
+    {
+      "id": "ca_init",
+      "description": "Initialize local Mesh CA and dual-root CA bundle",
+      "runtime": "cli",
+      "method": "aep-agentmesh ca init --data-dir <folder>"
+    },
+    {
+      "id": "ca_status",
+      "description": "Inspect Mesh CA fingerprint, trust domain and active CA bundle",
+      "runtime": "cli",
+      "method": "aep-agentmesh ca status --data-dir <folder>"
+    },
+    {
+      "id": "ca_rotate",
+      "description": "Rotate local Mesh CA while retaining dual-root overlap in ca-bundle.pem",
+      "runtime": "cli",
+      "method": "aep-agentmesh ca rotate --data-dir <folder>"
+    },
+    {
+      "id": "issue",
+      "description": "Issue a ClientAuth X.509 mTLS identity with mandatory SPIFFE URI SAN",
+      "runtime": "cli",
+      "method": "aep-agentmesh issue --data-dir <folder> --agent-id <id>"
+    },
+    {
+      "id": "revoke",
+      "description": "Revoke an issued certificate by serial or fingerprint and regenerate signed CRL",
+      "runtime": "cli",
+      "method": "aep-agentmesh revoke --data-dir <folder> --serial <hex> --fingerprint <sha256>"
+    },
+    {
+      "id": "crl_verify",
+      "description": "Verify the signed RFC 5280 CRL against the active Mesh CA bundle",
+      "runtime": "cli",
+      "method": "aep-agentmesh crl verify --data-dir <folder>"
+    },
+    {
+      "id": "did_create",
+      "description": "Create and sign a W3C did:aep document in the local DidRegistry",
+      "runtime": "cli",
+      "method": "aep-agentmesh did create --data-dir <folder> --agent-id <id>"
+    },
+    {
+      "id": "did_verify",
+      "description": "Verify a signed W3C did:aep document against trust anchors",
+      "runtime": "cli",
+      "method": "aep-agentmesh did verify --file <did.json>"
+    },
+    {
+      "id": "verify_cert",
+      "description": "Verify a client X.509 certificate against CA bundle, CRL and expected SPIFFE URI",
+      "runtime": "cli",
+      "method": "aep-agentmesh verify-cert --data-dir <folder> --cert <cert.pem>"
+    },
+    {
+      "id": "spiffe_probe",
+      "description": "Probe the configured SPIFFE Workload API Unix domain socket",
+      "runtime": "cli",
+      "method": "aep-agentmesh spiffe probe"
+    }
+  ],
+  "setup_hooks": [
+    {
+      "id": "init_mesh_ca",
+      "description": "Initialize local Mesh CA and dual-root CA bundle on first run",
+      "command": "aep-agentmesh ca init"
+    }
+  ],
   "resource_requirements": {
     "min_memory_mb": 64,
     "min_disk_mb": 10,
@@ -22,21 +93,27 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Agent identity and mTLS for mesh lattice channels.",
+    "summary": "Agent identity, CRL revocation, W3C did:aep and mTLS for mesh lattice channels.",
     "use_when": [
       "multi-agent mesh",
-      "cross-host lattice channels"
+      "cross-host lattice channels",
+      "revocation-enforced mTLS"
     ],
     "avoid_when": [
       "single-node local-only dev"
     ],
     "pairs_with": [
       "potomitan",
-      "lattice-channels"
+      "lattice-channels",
+      "identity",
+      "evidence-ledger",
+      "admit",
+      "ucb"
     ]
   },
   "implementation": {
-    "crate": "AEP-Components/agentmesh/crate"
+    "crate": "AEP-Components/agentmesh/crate",
+    "binary": "aep-agentmesh"
   },
   "role": "kernel"
 }

@@ -247,9 +247,9 @@ fn cc_lattice_channel_frame() -> Result<(), String> {
 
 fn cc_agentmesh_identity_binding() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let bundle =
-        aep_agentmesh::create_bundle_in(dir.path(), "AG-MESH-CONF", b"pk", vec![], 1_700_000_000)
-            .map_err(|e| e.to_string())?;
+    let now = 1_700_000_000u64;
+    let bundle = aep_agentmesh::create_bundle_in(dir.path(), "AG-MESH-CONF", b"pk", vec![], now)
+        .map_err(|e| e.to_string())?;
     if bundle.mtls.cert_fingerprint.len() != 64 {
         return Err("AgentMesh mTLS fingerprint is not a SHA-256 hex digest".into());
     }
@@ -258,6 +258,56 @@ fn cc_agentmesh_identity_binding() -> Result<(), String> {
     }
     if bundle.spiffe.expires_at_unix != bundle.mtls.not_after_unix {
         return Err("SPIFFE identity and mTLS certificate end at different times".into());
+    }
+    let (ca1, ca1_key) =
+        aep_agentmesh::tls::ensure_mesh_ca(dir.path(), now).map_err(|e| e.to_string())?;
+    if aep_agentmesh::tls::ca_path_len_constraint(&ca1).map_err(|e| e.to_string())? != Some(0) {
+        return Err("Mesh CA BasicConstraints path_len must be constrained to 0".into());
+    }
+    if aep_agentmesh::tls::issue_client_identity(
+        &ca1,
+        &ca1_key,
+        aep_agentmesh::tls::DOCK_SERVER_NAME,
+        aep_agentmesh::Validity::starting(now, 3600),
+    )
+    .is_ok()
+    {
+        return Err("issue_client_identity must refuse reserved dock server name".into());
+    }
+    // Dual-root rotation preserves existing leaf while CRL revocation immediately blocks it.
+    let (_ca2, _ca2_key, ca_bundle) =
+        aep_agentmesh::tls::rotate_mesh_ca(dir.path(), now + 10).map_err(|e| e.to_string())?;
+    let verified = aep_agentmesh::tls::verify_client_cert_pem(
+        &ca_bundle,
+        &bundle.mtls.cert_pem,
+        None,
+        Some(&bundle.spiffe.spiffe_id),
+        now + 15,
+    )
+    .map_err(|e| format!("dual-root overlap rejected valid cert: {e}"))?;
+    let serial = verified
+        .serial_hex
+        .as_deref()
+        .ok_or_else(|| String::from("verified cert missing serial_hex"))?;
+    let rev_store = aep_agentmesh::revocation::revoke_certificate(
+        dir.path(),
+        serial,
+        &bundle.mtls.cert_fingerprint,
+        "AG-MESH-CONF",
+        "key_compromise",
+        now + 20,
+    )
+    .map_err(|e| e.to_string())?;
+    if aep_agentmesh::tls::verify_client_cert_pem(
+        &ca_bundle,
+        &bundle.mtls.cert_pem,
+        Some(&rev_store),
+        Some(&bundle.spiffe.spiffe_id),
+        now + 25,
+    )
+    .is_ok()
+    {
+        return Err("revoked certificate was admitted".into());
     }
     Ok(())
 }

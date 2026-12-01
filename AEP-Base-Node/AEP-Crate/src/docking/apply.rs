@@ -122,46 +122,6 @@ fn signer_public_keys_equal(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-// DockFrameResponse is the reply the node sends as is, so the deny path returns it unboxed.
-#[allow(clippy::result_large_err)]
-pub(crate) fn resolve_agent_bundle(
-    runtime: &DockingRuntime,
-    agent_id: &str,
-    sign_public: &[u8],
-) -> Result<aep_agentmesh::AgentMeshBundle, DockFrameResponse> {
-    let mut bundles = lock_or_deny(&runtime.keys.agent_bundles, "agent_bundles")?;
-    let now = crate::now_unix();
-    let needs_issue = match bundles.get(agent_id) {
-        Some(existing) => {
-            now >= existing.mtls.not_after_unix
-                || now < existing.mtls.issued_at_unix
-                || now >= existing.spiffe.expires_at_unix
-        }
-        None => true,
-    };
-    if needs_issue {
-        let fresh = aep_agentmesh::create_bundle_in(
-            &runtime.keys.data_dir,
-            agent_id,
-            sign_public,
-            vec!["dock.frame".into(), "lattice.channel".into()],
-            now,
-        )
-        .map_err(|e| deny_closed(None, e.to_string(), "agentmesh.identity", CLASS_SECURITY))?;
-        bundles.insert(agent_id.to_string(), fresh.clone());
-        return Ok(fresh);
-    }
-    match bundles.get(agent_id) {
-        Some(existing) => Ok(existing.clone()),
-        None => Err(deny_closed(
-            None,
-            String::from("agentmesh bundle missing after lookup"),
-            "agentmesh.identity",
-            CLASS_SECURITY,
-        )),
-    }
-}
-
 /// Settles a held digest with a Deny when the apply step ends before it recorded an answer.
 ///
 /// The frame remains in the held map while Admit runs. If the step unwinds, this

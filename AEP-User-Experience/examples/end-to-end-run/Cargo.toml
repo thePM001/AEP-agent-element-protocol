@@ -7,6 +7,7 @@ description = "AEP 2.9 end to end run. One command walks every layer twice: the 
 publish = false
 
 [dependencies]
+aep-agentmesh = { path = "../../../AEP-Components/agentmesh/crate" }
 aep-base-node = { path = "../../../AEP-Base-Node/AEP-Crate" }
 aep-base-node-pulse = { path = "../../../AEP-Components/base-node-pulse/crate" }
 aep-caw-runtime = { path = "../../../AEP-CAWs-RustGvisor/aep-caw-runtime" }
@@ -19,6 +20,7 @@ aep-lattice-memory = { path = "../../../AEP-Components/lattice-memory/crate" }
 aep-ucb = { path = "../../../AEP-Base-Node/AEP-Docks/ucb/crate" }
 aep-ucb-perimeter-v1 = { path = "../../../AEP-Base-Node/AEP-Docks/ucb/perimeter-v1" }
 hex.workspace = true
+rustls-pki-types.workspace = true
 serde_json = "1"
 
 [lints]

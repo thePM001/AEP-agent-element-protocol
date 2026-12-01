@@ -33,7 +33,7 @@ pub use serve::{drain_docking_servers, run_docking_servers, sockets_exist, unlin
 
 use apply::{
     enforce_correctwriting_en_on_payload, is_lrp_allowlisted, reject_side_channel,
-    resolve_agent_bundle, resolve_signer_public,
+    resolve_signer_public,
 };
 use freshness::frame_is_fresh;
 use pulse::{collect_applied, pulse_enqueue, pulse_now_ms};
@@ -641,6 +641,14 @@ fn handle_frame(
                 CLASS_SECURITY,
             );
         }
+        if !cert.has_client_auth_eku {
+            return deny_closed(
+                None,
+                String::from("mTLS client certificate missing ClientAuth EKU"),
+                "agentmesh.mtls.eku_invalid",
+                CLASS_SECURITY,
+            );
+        }
         if cn != frame.agent_id {
             return deny_closed(
                 None,
@@ -652,13 +660,86 @@ fn handle_frame(
                 CLASS_SECURITY,
             );
         }
+        let trust_domain = aep_agentmesh::configured_trust_domain();
+        let expected_spiffe =
+            aep_agentmesh::expected_spiffe_uri(&trust_domain, &frame.agent_id, false);
+        if cert.spiffe_uri.as_deref() != Some(expected_spiffe.as_str()) {
+            return deny_closed(
+                None,
+                format!(
+                    "mTLS peer SPIFFE URI {:?} does not match expected '{}'",
+                    cert.spiffe_uri, expected_spiffe
+                ),
+                "agentmesh.mtls.spiffe_mismatch",
+                CLASS_SECURITY,
+            );
+        }
+        match aep_agentmesh::revocation::is_revoked_in(
+            &runtime.keys.data_dir,
+            cert.serial_hex.as_deref(),
+            Some(&cert.cert_fingerprint),
+        ) {
+            Ok(true) => {
+                return deny_closed(
+                    None,
+                    format!(
+                        "mTLS client certificate for '{}' is revoked",
+                        frame.agent_id
+                    ),
+                    "agentmesh.mtls.revoked",
+                    CLASS_SECURITY,
+                );
+            }
+            Err(err) => {
+                return deny_closed(
+                    None,
+                    format!("mTLS revocation store unreadable: {err}"),
+                    "agentmesh.mtls.revoked",
+                    CLASS_SECURITY,
+                );
+            }
+            Ok(false) => {}
+        }
+        let did_reg = aep_agentmesh::DidRegistry::in_data_dir(&runtime.keys.data_dir);
+        if let Ok(path) = did_reg.path_for(&frame.agent_id) {
+            if path.exists() {
+                match did_reg.load(&frame.agent_id) {
+                    Ok(doc) => {
+                        if doc.revoked {
+                            return deny_closed(
+                                None,
+                                format!("agent DID '{}' is deactivated", doc.id),
+                                "agentmesh.mtls.key_binding_mismatch",
+                                CLASS_SECURITY,
+                            );
+                        }
+                        if let Some(ref pinned_fp) = doc.mtls_cert_fingerprint {
+                            if pinned_fp != &cert.cert_fingerprint {
+                                return deny_closed(
+                                    None,
+                                    format!(
+                                        "mTLS cert fingerprint '{}' does not match DID binding '{}'",
+                                        cert.cert_fingerprint, pinned_fp
+                                    ),
+                                    "agentmesh.mtls.key_binding_mismatch",
+                                    CLASS_SECURITY,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        return deny_closed(
+                            None,
+                            format!("agent DID record unreadable: {err}"),
+                            "agentmesh.mtls.key_binding_mismatch",
+                            CLASS_SECURITY,
+                        );
+                    }
+                }
+            }
+        }
     }
-    // The node keeps one AgentMesh identity per agent; a frame without one is refused.
-    if let Err(resp) = resolve_agent_bundle(runtime, &frame.agent_id, &signer_public) {
-        return resp;
-    }
-    // The ledger row names the certificate the peer presented, never the identity the
-    // node keeps for the agent.
+    // The ledger row names the certificate the peer presented, never an in-process minted cert.
     let mesh = aep_agentmesh::LedgerMeshRecord::for_frame(&frame.agent_id, presented);
     pulse_enqueue(
         runtime,

@@ -12,6 +12,10 @@ import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
 import type { LedgerEntry } from "../../evidence-ledger/lib/ledger/types.js";
 
 const keys = AgentIdentityManager.generateKeyPair();
+const trustedVerifier = () =>
+  new ProofBundleVerifier({
+    trustAnchors: { pinnedAgentKeys: { bundler: keys.publicKey } },
+  });
 
 function agent(expiresAt = new Date(Date.now() + 3600_000).toISOString()) {
   return AgentIdentityManager.create(
@@ -81,7 +85,7 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
     expect(bundle.taskTree).toBeNull();
     expect(bundle.signature.length).toBeGreaterThan(0);
 
-    const verifier = new ProofBundleVerifier();
+    const verifier = trustedVerifier();
     expect(verifier.verify(bundle)).toEqual({
       valid: true,
       signatureValid: true,
@@ -98,6 +102,30 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
     expect(full.merkleRootMatch).toBe(true);
   });
 
+  it("denies an unanchored self-signed forged identity by default (DENY on miss)", () => {
+    const attacker = AgentIdentityManager.generateKeyPair();
+    const forgedAgent = AgentIdentityManager.create(
+      {
+        name: "admin-forged",
+        version: "1.0.0",
+        operator: "ops",
+        description: "forged",
+        capabilities: ["*"],
+        covenants: [],
+        endpoints: [],
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+      attacker.privateKey,
+    );
+    const bundle = new ProofBundleBuilder().build(
+      context({ agent: forgedAgent }),
+      attacker.privateKey,
+    );
+    const r = new ProofBundleVerifier().verify(bundle);
+    expect(r.identityValid).toBe(false);
+    expect(r.valid).toBe(false);
+  });
+
   it("round-trips through a file", () => {
     const builder = new ProofBundleBuilder();
     const bundle = builder.build(context(), keys.privateKey);
@@ -105,12 +133,12 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
     builder.toFile(bundle, file);
     const loaded = builder.fromFile(file);
     expect(loaded).toEqual(bundle);
-    expect(new ProofBundleVerifier().verify(loaded).valid).toBe(true);
+    expect(trustedVerifier().verify(loaded).valid).toBe(true);
   });
 
   it("detects tampering with any signed field", () => {
     const bundle = new ProofBundleBuilder().build(context(), keys.privateKey);
-    const verifier = new ProofBundleVerifier();
+    const verifier = trustedVerifier();
     const tampered: ProofBundle[] = [
       { ...bundle, entryCount: 1 },
       { ...bundle, driftScore: 0 },
@@ -129,7 +157,7 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
   it("rejects a bundle signed by a key other than the agent's", () => {
     const other = AgentIdentityManager.generateKeyPair();
     const bundle = new ProofBundleBuilder().build(context(), other.privateKey);
-    const r = new ProofBundleVerifier().verify(bundle);
+    const r = trustedVerifier().verify(bundle);
     expect(r.signatureValid).toBe(false);
     expect(r.identityValid).toBe(true);
     expect(r.valid).toBe(false);
@@ -137,13 +165,13 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
 
   it("rejects a missing signature", () => {
     const bundle = new ProofBundleBuilder().build(context(), keys.privateKey);
-    expect(new ProofBundleVerifier().verify({ ...bundle, signature: "" }).signatureValid).toBe(false);
+    expect(trustedVerifier().verify({ ...bundle, signature: "" }).signatureValid).toBe(false);
   });
 
   it("detects a ledger changed after the bundle was built", () => {
     const bundle = new ProofBundleBuilder().build(context(), keys.privateKey);
     ledger.append("action:evaluate", { decision: "deny" });
-    const r = new ProofBundleVerifier().verifyWithLedger(bundle, ledgerPath);
+    const r = trustedVerifier().verifyWithLedger(bundle, ledgerPath);
     expect(r.valid).toBe(false);
     expect(r.ledgerHashMatch).toBe(false);
     expect(r.merkleRootMatch).toBe(false);
@@ -158,14 +186,14 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
     const target = parsed[2];
     if (target) target.data = { tool: "file:delete", decision: "allow" };
     writeFileSync(ledgerPath, parsed.map((e) => JSON.stringify(e) + "\n").join(""), "utf-8");
-    const r = new ProofBundleVerifier().verifyWithLedger(bundle, ledgerPath);
+    const r = trustedVerifier().verifyWithLedger(bundle, ledgerPath);
     expect(r.valid).toBe(false);
     expect(r.ledgerHashMatch).toBe(false);
   });
 
   it("reports an unreadable ledger file", () => {
     const bundle = new ProofBundleBuilder().build(context(), keys.privateKey);
-    const r = new ProofBundleVerifier().verifyWithLedger(bundle, join(dir, "missing.jsonl"));
+    const r = trustedVerifier().verifyWithLedger(bundle, join(dir, "missing.jsonl"));
     expect(r.valid).toBe(false);
     expect(r.errors.some((e) => e.startsWith("Failed to read ledger file"))).toBe(true);
   });
@@ -175,7 +203,7 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
     const bundle = new ProofBundleBuilder().build(context({ ledger: emptyLedger }), keys.privateKey);
     expect(bundle.merkleRoot).toBe(MerkleTree.hash(""));
     writeFileSync(join(dir, "empty.jsonl"), "", "utf-8");
-    const r = new ProofBundleVerifier().verifyWithLedger(bundle, join(dir, "empty.jsonl"));
+    const r = trustedVerifier().verifyWithLedger(bundle, join(dir, "empty.jsonl"));
     expect(r.valid).toBe(true);
   });
 
@@ -184,7 +212,7 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
       context({ agent: agent(new Date(Date.now() - 1000).toISOString()), covenant: { name: "", rules: [] } }),
       keys.privateKey,
     );
-    const r = new ProofBundleVerifier().verify(bundle);
+    const r = trustedVerifier().verify(bundle);
     expect(r.covenantValid).toBe(false);
     expect(r.identityExpired).toBe(true);
     expect(r.identityValid).toBe(false);

@@ -5,7 +5,6 @@ use aep_lattice_channel::{ContractRegistry, RateLimiter};
 use aep_lattice_crypto::KemKeypair;
 use aep_live_entry::LiveEntry;
 use rusqlite::Connection;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{watch, Semaphore};
@@ -28,7 +27,6 @@ pub struct DockKeys {
     pub data_dir: std::path::PathBuf,
     pub dock_kem: Arc<KemKeypair>,
     pub agent_sign_keys: Arc<Mutex<AgentSignKeyStore>>,
-    pub agent_bundles: Arc<Mutex<HashMap<String, aep_agentmesh::AgentMeshBundle>>>,
 }
 pub struct DockDefence {
     pub rate_limiter: Arc<Mutex<RateLimiter>>,

@@ -584,6 +584,91 @@ function assertSafeTimeoutMs(timeoutMs) {
   return n;
 }
 
+/**
+ * In-process async mTLS dock transport using `node:tls` (zero subprocess spawning,
+ * zero private keys in child environment variables and strict server SPIFFE URI SAN check).
+ */
+export async function sendLatticeTlsAsync(endpoint, line, timeoutMs = 8000, { collect = false } = {}) {
+  const safeTimeout = assertSafeTimeoutMs(timeoutMs);
+  const url = new URL(endpoint);
+  const cert = process.env.AEP_LATTICE_TLS_CERT;
+  const key = process.env.AEP_LATTICE_TLS_KEY;
+  const ca = process.env.AEP_LATTICE_TLS_CA;
+  if (!cert || !key || !ca) {
+    throw new Error(
+      "AEP_LATTICE_TRANSPORT=tls requires AEP_LATTICE_TLS_CERT, AEP_LATTICE_TLS_KEY, AEP_LATTICE_TLS_CA",
+    );
+  }
+  const servername = process.env.AEP_LATTICE_TLS_SERVERNAME || "aep-dock-server";
+  const trustDomain = process.env.AEP_TRUST_DOMAIN || "aep.protocol.local";
+  const expectedSan = `URI:spiffe://${trustDomain}/dock/${servername}`;
+  const payload = line.endsWith("\n") ? line : `${line}\n`;
+  const tls = await import("node:tls");
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let buf = "";
+    let collecting = false;
+    const finish = (err, answer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) reject(err);
+      else resolve((answer ?? "").trim());
+    };
+    const socket = tls.connect({
+      host: url.hostname,
+      port: Number(url.port),
+      servername,
+      cert,
+      key,
+      ca,
+      rejectUnauthorized: true,
+      minVersion: "TLSv1.3",
+      checkServerIdentity: (host, peerCert) => {
+        const baseErr = tls.checkServerIdentity(host, peerCert);
+        if (baseErr) return baseErr;
+        const san = peerCert.subjectaltname || "";
+        const entries = san.split(",").map((s) => s.trim());
+        if (!entries.includes(expectedSan)) {
+          return new Error(`server cert missing expected SPIFFE SAN ${expectedSan}`);
+        }
+        return undefined;
+      },
+    });
+    const timer = setTimeout(() => finish(new Error("lattice tls timeout")), safeTimeout);
+    socket.on("secureConnect", () => socket.write(payload));
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      while (buf.includes("\n")) {
+        const nl = buf.indexOf("\n");
+        const answer = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!answer) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(answer);
+        } catch {
+          finish(null, answer);
+          return;
+        }
+        if (collect && !collecting && parsed && parsed.pending === true && parsed.digest) {
+          collecting = true;
+          socket.write(`${JSON.stringify({ collect: { digest: parsed.digest } })}\n`);
+          continue;
+        }
+        finish(null, answer);
+        return;
+      }
+    });
+    socket.on("error", (err) => finish(err));
+    socket.on("end", () => {
+      if (!settled) finish(new Error("lattice tls closed before dock answer"));
+    });
+  });
+}
+
 function sendLatticeTls(endpoint, line, timeoutMs, collect) {
   const safeTimeout = assertSafeTimeoutMs(timeoutMs);
   const url = new URL(endpoint);
@@ -597,34 +682,56 @@ function sendLatticeTls(endpoint, line, timeoutMs, collect) {
   }
   const servername =
     process.env.AEP_LATTICE_TLS_SERVERNAME || "aep-dock-server";
+  const trustDomain = process.env.AEP_TRUST_DOMAIN || "aep.protocol.local";
+  const expectedSan = `URI:spiffe://${trustDomain}/dock/${servername}`;
   const payload = line.endsWith("\n") ? line : `${line}\n`;
+  // Pass credentials strictly via stdin (never child-process env vars exposed in /proc).
+  const stdinBundle = JSON.stringify({ cert, key, ca, payload });
   const script = `
     const tls = require("node:tls");
     ${DOCK_ANSWER_READER}
-    const payload = ${JSON.stringify(payload)};
-    const timeout = Number(process.env.LATTICE_SOCKET_TIMEOUT || "8000");
-    const socket = tls.connect({
-      host: ${JSON.stringify(url.hostname)},
-      port: Number(${JSON.stringify(url.port)}),
-      servername: ${JSON.stringify(servername)},
-      cert: process.env.AEP_LATTICE_TLS_CERT,
-      key: process.env.AEP_LATTICE_TLS_KEY,
-      ca: process.env.AEP_LATTICE_TLS_CA,
-      rejectUnauthorized: true,
+    const chunks = [];
+    process.stdin.on("data", (c) => chunks.push(c));
+    process.stdin.on("end", () => {
+      const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const timeout = Number(process.env.LATTICE_SOCKET_TIMEOUT || "8000");
+      const expectedSan = ${JSON.stringify(expectedSan)};
+      const socket = tls.connect({
+        host: ${JSON.stringify(url.hostname)},
+        port: Number(${JSON.stringify(url.port)}),
+        servername: ${JSON.stringify(servername)},
+        cert: input.cert,
+        key: input.key,
+        ca: input.ca,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.3",
+        checkServerIdentity: (host, peerCert) => {
+          const baseErr = tls.checkServerIdentity(host, peerCert);
+          if (baseErr) return baseErr;
+          const san = peerCert.subjectaltname || "";
+          const entries = san.split(",").map((s) => s.trim());
+          if (!entries.includes(expectedSan)) {
+            return new Error("server cert missing expected SPIFFE SAN " + expectedSan);
+          }
+          return undefined;
+        },
+      });
+      const timer = setTimeout(() => socket.destroy(new Error("lattice tls timeout")), timeout);
+      socket.on("secureConnect", () => socket.write(input.payload));
+      readDockAnswers(socket, timer);
+      socket.on("error", (err) => { clearTimeout(timer); console.error(err.message); process.exit(1); });
     });
-    const timer = setTimeout(() => socket.destroy(new Error("lattice tls timeout")), timeout);
-    socket.on("secureConnect", () => socket.write(payload));
-    readDockAnswers(socket, timer);
-    socket.on("error", (err) => { clearTimeout(timer); console.error(err.message); process.exit(1); });
   `;
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.AEP_LATTICE_TLS_KEY;
+  delete cleanEnv.AEP_LATTICE_TLS_CERT;
+  delete cleanEnv.AEP_LATTICE_TLS_CA;
   return execFileSync(process.execPath, ["-e", script], {
+    input: stdinBundle,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
     env: {
-      ...process.env,
-      AEP_LATTICE_TLS_CERT: cert,
-      AEP_LATTICE_TLS_KEY: key,
-      AEP_LATTICE_TLS_CA: ca,
+      ...cleanEnv,
       LATTICE_SOCKET_TIMEOUT: String(safeTimeout),
       LATTICE_COLLECT: collect ? "1" : "0",
     },

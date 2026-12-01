@@ -115,7 +115,12 @@ export function verifyCounterparty(
   }
   const trustedKey = trust.key;
 
-  if (!AgentIdentityManager.verify(proof.identity)) {
+  if (
+    !AgentIdentityManager.verify(proof.identity, {
+      trustAnchors: { pinnedAgentKeys: { [proof.identity.agentId]: trustedKey } },
+      ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+    })
+  ) {
     return { verified: false, reasons: ["Identity signature verification failed."] };
   }
 

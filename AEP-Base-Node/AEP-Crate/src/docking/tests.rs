@@ -220,25 +220,19 @@ fn ledger_names_the_certificate_the_peer_presented() {
     );
     assert_eq!(mesh["presented_certificate"]["subject_cn"], "AG-MESH");
     assert_eq!(
+        mesh["presented_certificate"]["spiffe_uri"],
+        "spiffe://aep.protocol.local/agent/AG-MESH"
+    );
+    assert_eq!(mesh["presented_certificate"]["has_client_auth_eku"], true);
+    assert!(mesh["presented_certificate"]["serial_hex"].is_string());
+    assert!(mesh["presented_certificate"]["issuer_fingerprint"].is_string());
+    assert_eq!(
+        mesh["presented_certificate"]["not_before_unix"],
+        peer.validity.not_before_unix
+    );
+    assert_eq!(
         mesh["presented_certificate"]["not_after_unix"],
         peer.validity.not_after_unix
-    );
-    // The identity the node keeps for the agent is a different certificate and is not
-    // what the ledger names.
-    let kept = rt
-        .keys
-        .agent_bundles
-        .lock()
-        .expect("bundles")
-        .get("AG-MESH")
-        .expect("bundle")
-        .mtls
-        .cert_fingerprint
-        .clone();
-    assert_ne!(kept, peer.cert_fingerprint);
-    assert!(
-        !mesh.to_string().contains(&kept),
-        "ledger names the kept cert"
     );
 }
 
@@ -334,19 +328,18 @@ fn plain_register_lrp_is_rejected() {
 
 #[test]
 fn later_frames_keep_the_agentmesh_identity_of_the_agent() {
+    use rustls::pki_types::pem::PemObject;
     let (_dir, rt) = temp_runtime();
     install_agent_manifest(&rt, "AG-KEEP", "sess-1");
-    let fingerprint = |rt: &DockingRuntime| {
-        rt.keys
-            .agent_bundles
-            .lock()
-            .expect("lock")
-            .get("AG-KEEP")
-            .expect("bundle")
-            .mtls
-            .cert_fingerprint
-            .clone()
-    };
+    let now = aep_agentmesh::tls::now_unix();
+    let peer = aep_agentmesh::tls::issue_workload_identity(
+        "AG-KEEP",
+        aep_agentmesh::Validity::starting(now, 3600),
+    )
+    .expect("peer");
+    let der =
+        rustls::pki_types::CertificateDer::from_pem_slice(peer.cert_pem.as_bytes()).expect("der");
+    let presented = aep_agentmesh::tls::presented_certificate(der.as_ref()).expect("read");
     let (_frame, first) = build_test_frame(
         &rt,
         "ch-keep",
@@ -354,13 +347,16 @@ fn later_frames_keep_the_agentmesh_identity_of_the_agent() {
         "sess-1",
         DockingPort::ValidationEngine,
         "dynaep-action-lattice",
-        br#"{"note":"first","type":"PING","action_path":"root:ping","payload":{"ok":true}}"#,
+        admit_ok_payload(),
         1,
     );
-    let resp1 = process_request(&rt, &DockingPort::ValidationEngine, &first);
-    assert!(!resp1.ok);
-    assert_eq!(resp1.pending, Some(true));
-    let fp1 = fingerprint(&rt);
+    let resp1 = through_pulse_presented(
+        &rt,
+        &DockingPort::ValidationEngine,
+        &first,
+        Some(&presented),
+    );
+    assert!(resp1.ok, "{:?}", resp1.error);
 
     let (_frame2, second) = build_test_frame(
         &rt,
@@ -369,13 +365,135 @@ fn later_frames_keep_the_agentmesh_identity_of_the_agent() {
         "sess-1",
         DockingPort::ValidationEngine,
         "dynaep-action-lattice",
-        br#"{"note":"second","type":"PING","action_path":"root:ping","payload":{"ok":true}}"#,
+        admit_ok_payload(),
         2,
     );
-    let resp2 = process_request(&rt, &DockingPort::ValidationEngine, &second);
-    assert!(!resp2.ok);
-    assert_eq!(resp2.pending, Some(true));
-    assert_eq!(fp1, fingerprint(&rt));
+    let resp2 = through_pulse_presented(
+        &rt,
+        &DockingPort::ValidationEngine,
+        &second,
+        Some(&presented),
+    );
+    assert!(resp2.ok, "{:?}", resp2.error);
+
+    let db = rt.record.db.lock().expect("db");
+    let exported = crate::export_dynaep_events(&db, Some(2)).expect("export");
+    assert_eq!(exported.len(), 2);
+    assert_eq!(
+        exported[0].agentmesh["presented_certificate"]["cert_fingerprint"],
+        exported[1].agentmesh["presented_certificate"]["cert_fingerprint"]
+    );
+}
+
+#[test]
+fn poisoned_agent_bundles_lock_returns_ok_false_without_abort() {
+    let (_dir, rt) = temp_runtime();
+    poisoned_ok_false_on_frame(&rt, "AG-POISON-BUN", "agent_sign_keys", |rt| {
+        poison_std_mutex(&rt.keys.agent_sign_keys);
+    });
+}
+
+#[test]
+fn mtls_rejects_spiffe_mismatch_revoked_cert_and_did_binding_mismatch() {
+    use rustls::pki_types::pem::PemObject;
+    let (_dir, rt) = temp_runtime();
+    install_agent_manifest(&rt, "AG-BIND", "sess-1");
+    let make_line = |seq: u64| {
+        build_test_frame(
+            &rt,
+            "ch-bind",
+            "AG-BIND",
+            "sess-1",
+            DockingPort::ValidationEngine,
+            "dynaep-action-lattice",
+            admit_ok_payload(),
+            seq,
+        )
+        .1
+    };
+    let now = aep_agentmesh::tls::now_unix();
+    let peer = aep_agentmesh::tls::issue_workload_identity(
+        "AG-BIND",
+        aep_agentmesh::Validity::starting(now, 3600),
+    )
+    .expect("peer");
+    let der =
+        rustls::pki_types::CertificateDer::from_pem_slice(peer.cert_pem.as_bytes()).expect("der");
+    let presented = aep_agentmesh::tls::presented_certificate(der.as_ref()).expect("read");
+
+    // 1. Mismatched SPIFFE URI SAN is denied.
+    let mut bad_spiffe = presented.clone();
+    bad_spiffe.spiffe_uri = Some("spiffe://evil.local/agent/AG-BIND".into());
+    let resp = process_request_presented(
+        &rt,
+        &DockingPort::ValidationEngine,
+        &make_line(1),
+        Some(&bad_spiffe),
+    );
+    assert!(!resp.ok);
+    assert!(resp.error.as_deref().unwrap_or("").contains("SPIFFE URI"));
+
+    // 2. Missing ClientAuth EKU is denied.
+    let mut bad_eku = presented.clone();
+    bad_eku.has_client_auth_eku = false;
+    let resp = process_request_presented(
+        &rt,
+        &DockingPort::ValidationEngine,
+        &make_line(2),
+        Some(&bad_eku),
+    );
+    assert!(!resp.ok);
+    assert!(resp
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("ClientAuth EKU"));
+
+    // 3. DID pinned to a different mTLS fingerprint is denied.
+    let did_reg = aep_agentmesh::DidRegistry::in_data_dir(&rt.keys.data_dir);
+    let (sk, pk) = aep_agentmesh::did::generate_ed25519_keypair().expect("kp");
+    let mut doc = aep_agentmesh::did::build_did_document(
+        "AG-BIND",
+        &pk,
+        "Ed25519VerificationKey2020",
+        vec!["dock.frame".into()],
+        vec![],
+        Some("f".repeat(64)),
+        now,
+    );
+    aep_agentmesh::did::sign_did_ed25519(&mut doc, &sk, None, now).expect("sign");
+    did_reg.save(&doc).expect("save did");
+    let resp = process_request_presented(
+        &rt,
+        &DockingPort::ValidationEngine,
+        &make_line(3),
+        Some(&presented),
+    );
+    assert!(!resp.ok);
+    assert!(resp.error.as_deref().unwrap_or("").contains("DID binding"));
+
+    // 4. Fix DID binding to match peer fingerprint, then revoke peer cert and prove denial.
+    doc.mtls_cert_fingerprint = Some(presented.cert_fingerprint.clone());
+    aep_agentmesh::did::sign_did_ed25519(&mut doc, &sk, None, now).expect("resign");
+    did_reg.save(&doc).expect("save did");
+    let serial = presented.serial_hex.as_deref().expect("serial");
+    aep_agentmesh::revocation::revoke_certificate(
+        &rt.keys.data_dir,
+        serial,
+        &presented.cert_fingerprint,
+        "AG-BIND",
+        "key_compromise",
+        now,
+    )
+    .expect("revoke");
+    let resp = process_request_presented(
+        &rt,
+        &DockingPort::ValidationEngine,
+        &make_line(4),
+        Some(&presented),
+    );
+    assert!(!resp.ok);
+    assert!(resp.error.as_deref().unwrap_or("").contains("revoked"));
 }
 
 #[test]
@@ -915,14 +1033,6 @@ fn poisoned_replay_lock_returns_ok_false_without_abort() {
     let (_dir, rt) = temp_runtime();
     poisoned_ok_false_on_frame(&rt, "AG-POISON-REPLAY", "replay", |rt| {
         poison_std_mutex(&rt.defence.replay_guard);
-    });
-}
-
-#[test]
-fn poisoned_agent_bundles_lock_returns_ok_false_without_abort() {
-    let (_dir, rt) = temp_runtime();
-    poisoned_ok_false_on_frame(&rt, "AG-POISON-BUN", "agent_bundles", |rt| {
-        poison_std_mutex(&rt.keys.agent_bundles);
     });
 }
 

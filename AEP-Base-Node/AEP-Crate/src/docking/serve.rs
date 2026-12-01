@@ -476,8 +476,9 @@ pub async fn run_docking_servers(
             .map_err(std::io::Error::other)?;
         let (ca_pem, ca_key_pem) =
             aep_agentmesh::tls::ensure_mesh_ca(data_path, now).map_err(std::io::Error::other)?;
-        let server_cfg = aep_agentmesh::tls::build_server_config(&ca_pem, &ca_key_pem, &server)
-            .map_err(std::io::Error::other)?;
+        let server_cfg =
+            aep_agentmesh::tls::build_server_config_in(data_path, &ca_pem, &ca_key_pem, &server)
+                .map_err(std::io::Error::other)?;
         let acceptor = TlsAcceptor::from(server_cfg);
         let host = std::env::var("AEP_LATTICE_TLS_BIND").unwrap_or_else(|_| "127.0.0.1".into());
         let mut tls_bound = Vec::new();

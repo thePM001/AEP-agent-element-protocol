@@ -1,41 +1,173 @@
-//! AgentMesh identity binding for UCB ingress.
+//! Cryptographic AgentMesh identity binding for UCB ingress.
+//!
+//! Replaces dummy `agent_id.as_bytes()` public keys and throwaway per-call X.509 minting
+//! with verified signed W3C `did:aep` records backed by real cryptographic public keys.
 
-use aep_agentmesh::{create_bundle, AgentMeshBundle, AgentMeshError};
+use aep_agentmesh::did::{
+    build_did_document, sign_did_ed25519, verify_did_document, DidDocument, DidRegistry,
+    DidTrustAnchors,
+};
+use aep_agentmesh::tls::now_unix;
+use aep_agentmesh::{create_bundle_in, AgentMeshBundle, AgentMeshError};
 use serde_json::Value;
+use std::path::Path;
 
-pub fn bundle_for_agent(agent_id: &str) -> Result<AgentMeshBundle, AgentMeshError> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    create_bundle(
+/// Minimum length of a real cryptographic public key (32 bytes for Ed25519).
+const MIN_CRYPTO_PUBLIC_KEY_BYTES: usize = 32;
+
+/// Validate that `public_key` is real cryptographic key material rather than a placeholder
+/// or the raw bytes of `agent_id`.
+fn validate_real_public_key(agent_id: &str, public_key: &[u8]) -> Result<(), AgentMeshError> {
+    if agent_id.trim().is_empty() {
+        return Err(AgentMeshError::Identity("agent_id required".into()));
+    }
+    if public_key.len() < MIN_CRYPTO_PUBLIC_KEY_BYTES || public_key == agent_id.as_bytes() {
+        return Err(AgentMeshError::Identity(
+            "real cryptographic public key (>= 32 bytes, distinct from agent_id) required".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Issue an AgentMesh bundle in `data_dir` bound to a real cryptographic `public_key`.
+pub fn bundle_for_agent_with_key(
+    data_dir: &Path,
+    agent_id: &str,
+    public_key: &[u8],
+) -> Result<AgentMeshBundle, AgentMeshError> {
+    validate_real_public_key(agent_id, public_key)?;
+    create_bundle_in(
+        data_dir,
         agent_id,
-        agent_id.as_bytes(),
+        public_key,
         vec![
             "lattice.channel".into(),
             "ucb.ingress".into(),
             "task.manifest".into(),
         ],
-        now,
+        now_unix(),
     )
 }
 
-pub fn agentmesh_json(agent_id: &str) -> Result<Value, AgentMeshError> {
-    let b = bundle_for_agent(agent_id)?;
-    let mut m = serde_json::Map::new();
-    m.insert(String::from("agent_id"), Value::String(b.agent_id));
-    m.insert(String::from("spiffe_id"), Value::String(b.spiffe.spiffe_id));
-    m.insert(String::from("did"), Value::String(b.did.id));
-    m.insert(
-        String::from("mtls_fingerprint"),
-        Value::String(b.mtls.cert_fingerprint),
+/// Register a signed W3C `did:aep` identity for a UCB agent backed by its Ed25519 keypair
+/// and optional mTLS certificate DER SHA-256 fingerprint.
+pub fn register_agent_did(
+    data_dir: &Path,
+    agent_id: &str,
+    ed25519_pkcs8_der: &[u8],
+    ed25519_public: &[u8],
+    mtls_cert_fingerprint: Option<String>,
+) -> Result<DidDocument, AgentMeshError> {
+    validate_real_public_key(agent_id, ed25519_public)?;
+    let now = now_unix();
+    let mut doc = build_did_document(
+        agent_id,
+        ed25519_public,
+        "Ed25519VerificationKey2020",
+        vec![
+            "lattice.channel".into(),
+            "ucb.ingress".into(),
+            "task.manifest".into(),
+        ],
+        vec![],
+        mtls_cert_fingerprint,
+        now,
     );
+    sign_did_ed25519(&mut doc, ed25519_pkcs8_der, None, now)
+        .map_err(|e| AgentMeshError::Identity(e.to_string()))?;
+    let reg = DidRegistry::in_data_dir(data_dir);
+    reg.save(&doc)
+        .map_err(|e| AgentMeshError::Identity(e.to_string()))?;
+    Ok(doc)
+}
+
+/// Resolve and cryptographically verify an agent's persisted `did:aep` record against
+/// explicit `anchors` without minting ephemeral throwaway certificates.
+pub fn agentmesh_json_verified(
+    data_dir: &Path,
+    agent_id: &str,
+    anchors: &DidTrustAnchors,
+) -> Result<Value, AgentMeshError> {
+    if agent_id.trim().is_empty() {
+        return Err(AgentMeshError::Identity(
+            "agent_id required for AgentMesh binding".into(),
+        ));
+    }
+    let reg = DidRegistry::in_data_dir(data_dir);
+    let doc = reg
+        .resolve_verified(agent_id, anchors, now_unix())
+        .map_err(|e| AgentMeshError::Identity(e.to_string()))?;
+    let spiffe_id = doc.also_known_as.first().cloned().unwrap_or_default();
+    let mut m = serde_json::Map::new();
+    m.insert(
+        String::from("agent_id"),
+        Value::String(agent_id.to_string()),
+    );
+    m.insert(String::from("spiffe_id"), Value::String(spiffe_id));
+    m.insert(String::from("did"), Value::String(doc.id));
+    m.insert(
+        String::from("verification_key_hex"),
+        Value::String(doc.verification_key_hex),
+    );
+    if let Some(fp) = doc.mtls_cert_fingerprint {
+        m.insert(String::from("mtls_fingerprint"), Value::String(fp));
+    }
     Ok(Value::Object(m))
 }
 
-pub fn validate_bundle_present(agent_id: &str) -> Result<(), String> {
+/// Verify that `agent_id` has a valid, non-revoked, trust-anchored `did:aep` record in `data_dir`.
+pub fn validate_bundle_present_in(
+    data_dir: &Path,
+    agent_id: &str,
+    anchors: &DidTrustAnchors,
+) -> Result<(), String> {
     if agent_id.trim().is_empty() {
         return Err("agent_id required for AgentMesh binding".into());
     }
+    let reg = DidRegistry::in_data_dir(data_dir);
+    let doc = reg.load(agent_id).map_err(|e| e.to_string())?;
+    verify_did_document(&doc, anchors, now_unix()).map_err(|e| e.to_string())
+}
+
+pub fn validate_bundle_present(agent_id: &str) -> Result<(), String> {
+    if agent_id.trim().is_empty() || agent_id == aep_agentmesh::tls::DOCK_SERVER_NAME {
+        return Err("valid non-reserved agent_id required for AgentMesh binding".into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use aep_agentmesh::did::generate_ed25519_keypair;
+
+    #[test]
+    fn ucb_identity_refuses_dummy_key_and_verifies_signed_did() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Dummy agent_id bytes are refused.
+        let err = bundle_for_agent_with_key(dir.path(), "AG-UCB-1", b"AG-UCB-1")
+            .expect_err("dummy key must fail");
+        assert!(err.to_string().contains("real cryptographic public key"));
+
+        // Real Ed25519 key registers and verifies without minting ephemeral certs.
+        let (sk, pk) = generate_ed25519_keypair().expect("kp");
+        let fp = "b".repeat(64);
+        let doc = register_agent_did(dir.path(), "AG-UCB-1", &sk, &pk, Some(fp.clone()))
+            .expect("register");
+        assert_eq!(doc.id, "did:aep:AG-UCB-1");
+
+        // Untrusted anchors DENY on miss.
+        let empty = DidTrustAnchors::new();
+        assert!(validate_bundle_present_in(dir.path(), "AG-UCB-1", &empty).is_err());
+
+        // Pinned key verifies cleanly.
+        let mut anchors = DidTrustAnchors::new();
+        anchors.pin_key("AG-UCB-1", pk.clone());
+        validate_bundle_present_in(dir.path(), "AG-UCB-1", &anchors).expect("valid");
+        let json = agentmesh_json_verified(dir.path(), "AG-UCB-1", &anchors).expect("json");
+        assert_eq!(json["did"], "did:aep:AG-UCB-1");
+        assert_eq!(json["verification_key_hex"], hex::encode(&pk));
+        assert_eq!(json["mtls_fingerprint"], fp);
+    }
 }

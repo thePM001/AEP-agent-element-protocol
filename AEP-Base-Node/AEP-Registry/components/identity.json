@@ -4,14 +4,46 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/identity/",
-  "description": "Agent identity manager and compact identity types.",
-  "requires": [],
+  "description": "Trust-anchored TypeScript agent identity manager, verifiable CompactIdentity and pure-TypeScript AgentMesh X.509/SPIFFE/DID/CRL SDK.",
+  "requires": [
+    "agentmesh"
+  ],
   "capabilities": [
     "identity:create",
     "identity:compact",
-    "identity:attest"
+    "identity:attest",
+    "identity:trust-anchor",
+    "identity:x509",
+    "identity:spiffe",
+    "identity:did",
+    "identity:crl"
   ],
-  "actions": [],
+  "actions": [
+    {
+      "id": "identity_verify",
+      "description": "Verify an AgentIdentity against trust anchors, issuer attestation, clock skew and revocation",
+      "runtime": "ts",
+      "method": "AgentIdentityManager.verify(identity, options)"
+    },
+    {
+      "id": "identity_verify_compact",
+      "description": "Verify a CompactIdentity signature, expiry and trust anchor",
+      "runtime": "ts",
+      "method": "AgentIdentityManager.verifyCompact(compact, options)"
+    },
+    {
+      "id": "identity_verify_did",
+      "description": "Verify a signed W3C did:aep document in pure TypeScript",
+      "runtime": "ts",
+      "method": "verifyDidDocument(doc, anchors)"
+    },
+    {
+      "id": "identity_verify_x509",
+      "description": "Verify a peer X.509 certificate against CA bundle, CRL and SPIFFE URI SAN",
+      "runtime": "ts",
+      "method": "verifyX509Peer(certPem, caBundlePem, options)"
+    }
+  ],
   "setup_hooks": [],
   "resource_requirements": {
     "min_memory_mb": 32,
@@ -20,16 +52,21 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Cryptographic agent identity for proof bundles.",
+    "summary": "Trust-anchored cryptographic agent identity and AgentMesh SDK for TypeScript runtimes and proof bundles.",
     "use_when": [
       "attested agents",
-      "cross-agent handshake"
+      "cross-agent handshake",
+      "proof bundle verification"
     ],
     "avoid_when": [],
-    "pairs_with": []
+    "pairs_with": [
+      "agentmesh",
+      "proof-bundle",
+      "lattice-channels"
+    ]
   },
   "implementation": {
-    "module": "AEP-Components/identity/lib/manager.ts"
+    "module": "AEP-Components/identity/lib/index.ts"
   },
   "role": "companion"
 }

@@ -1,6 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { AgentIdentityManager, type CreateIdentityInput } from "../lib/manager.js";
+import {
+  buildDidDocument,
+  ed25519RawPublicHexFromPem,
+  parseSpiffeUri,
+  signDidDocumentEd25519,
+  verifyDidDocument,
+} from "../lib/agentmesh.js";
 import type { AgentIdentity } from "../lib/types.js";
 
 const FUTURE = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
@@ -27,7 +34,6 @@ describe("AgentIdentityManager key generation", () => {
     // The PEM label is joined at runtime so no key header sits in this file.
     expect(privateKey.startsWith("-----BEGIN " + "PRIV" + "ATE KEY-----")).toBe(true);
     expect(createPublicKey(publicKey).asymmetricKeyType).toBe("ed25519");
-    // public key derives from the private key
     expect(createPublicKey(privateKey).export({ type: "spki", format: "pem" })).toBe(publicKey);
   });
 
@@ -88,10 +94,8 @@ describe("AgentIdentityManager sign and verify payloads", () => {
     const challenge = randomBytes(32).toString("hex");
     const response = AgentIdentityManager.signPayload(challenge, privateKey);
     expect(AgentIdentityManager.verifyPayload(challenge, response, publicKey)).toBe(true);
-    // A response to one challenge does not answer another
     const next = randomBytes(32).toString("hex");
     expect(AgentIdentityManager.verifyPayload(next, response, publicKey)).toBe(false);
-    // An impostor with another key cannot answer
     const impostor = AgentIdentityManager.generateKeyPair();
     const forged = AgentIdentityManager.signPayload(challenge, impostor.privateKey);
     expect(AgentIdentityManager.verifyPayload(challenge, forged, publicKey)).toBe(false);
@@ -100,6 +104,10 @@ describe("AgentIdentityManager sign and verify payloads", () => {
 
 describe("AgentIdentityManager identities", () => {
   const { publicKey, privateKey } = AgentIdentityManager.generateKeyPair();
+  const issuer = AgentIdentityManager.generateKeyPair();
+  const pinnedFor = (id: AgentIdentity) => ({
+    trustAnchors: { pinnedAgentKeys: { [id.agentId]: publicKey } },
+  });
 
   it("creates a signed identity carrying the derived public key", () => {
     const id = AgentIdentityManager.create(input(), privateKey);
@@ -108,15 +116,18 @@ describe("AgentIdentityManager identities", () => {
     expect(id.capabilities).toEqual(["file:read", "file:write"]);
     expect(Number.isNaN(Date.parse(id.createdAt))).toBe(false);
     expect(id.signature.length).toBeGreaterThan(0);
-    expect(AgentIdentityManager.verify(id)).toBe(true);
+    expect(AgentIdentityManager.verify(id, pinnedFor(id))).toBe(true);
   });
 
   it("fails create with a cause for an invalid private key", () => {
-    expect(() => AgentIdentityManager.create(input(), "not a pem")).toThrow(/Failed to derive public key/);
+    expect(() => AgentIdentityManager.create(input(), "not a pem")).toThrow(
+      /Failed to derive public key/,
+    );
   });
 
   it("rejects tampered fields", () => {
     const id = AgentIdentityManager.create(input(), privateKey);
+    const opts = pinnedFor(id);
     const tampered: AgentIdentity[] = [
       { ...id, capabilities: [...id.capabilities, "command:run"] },
       { ...id, covenants: [...id.covenants, "Other"] },
@@ -124,36 +135,42 @@ describe("AgentIdentityManager identities", () => {
       { ...id, name: "other" },
       { ...id, expiresAt: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString() },
     ];
-    for (const t of tampered) expect(AgentIdentityManager.verify(t)).toBe(false);
+    for (const t of tampered) expect(AgentIdentityManager.verify(t, opts)).toBe(false);
   });
 
   it("rejects an identity whose public key was swapped", () => {
     const id = AgentIdentityManager.create(input(), privateKey);
     const other = AgentIdentityManager.generateKeyPair();
-    expect(AgentIdentityManager.verify({ ...id, publicKey: other.publicKey })).toBe(false);
+    expect(AgentIdentityManager.verify({ ...id, publicKey: other.publicKey }, pinnedFor(id))).toBe(
+      false,
+    );
   });
 
   it("rejects an identity re-signed by a different key but claiming the original key", () => {
     const id = AgentIdentityManager.create(input(), privateKey);
     const attacker = AgentIdentityManager.generateKeyPair();
-    const forgedSig = AgentIdentityManager.signPayload(AgentIdentityManager.serializeForSigning(id), attacker.privateKey);
-    expect(AgentIdentityManager.verify({ ...id, signature: forgedSig })).toBe(false);
+    const forgedSig = AgentIdentityManager.signPayload(
+      AgentIdentityManager.serializeForSigning(id),
+      attacker.privateKey,
+    );
+    expect(AgentIdentityManager.verify({ ...id, signature: forgedSig }, pinnedFor(id))).toBe(false);
   });
 
   it("rejects missing signature or key", () => {
     const id = AgentIdentityManager.create(input(), privateKey);
-    expect(AgentIdentityManager.verify({ ...id, signature: "" })).toBe(false);
-    expect(AgentIdentityManager.verify({ ...id, publicKey: "" })).toBe(false);
+    const opts = pinnedFor(id);
+    expect(AgentIdentityManager.verify({ ...id, signature: "" }, opts)).toBe(false);
+    expect(AgentIdentityManager.verify({ ...id, publicKey: "" }, opts)).toBe(false);
   });
 
   it("treats expired and unparseable expiry as expired and invalid", () => {
     const expired = AgentIdentityManager.create(input({ expiresAt: PAST }), privateKey);
     expect(AgentIdentityManager.isExpired(expired)).toBe(true);
-    expect(AgentIdentityManager.verify(expired)).toBe(false);
+    expect(AgentIdentityManager.verify(expired, { allowSelfSigned: true })).toBe(false);
 
     const garbage = AgentIdentityManager.create(input({ expiresAt: "someday" }), privateKey);
     expect(AgentIdentityManager.isExpired(garbage)).toBe(true);
-    expect(AgentIdentityManager.verify(garbage)).toBe(false);
+    expect(AgentIdentityManager.verify(garbage, { allowSelfSigned: true })).toBe(false);
   });
 
   it("serializes canonically without the signature", () => {
@@ -162,7 +179,6 @@ describe("AgentIdentityManager identities", () => {
     expect(s).not.toContain(id.signature);
     const keys = Object.keys(JSON.parse(s) as Record<string, unknown>);
     expect(keys).toEqual([...keys].sort());
-    // Field order of the input object does not change the payload
     const { signature, publicKey: pub, expiresAt, ...rest } = id;
     const reordered: AgentIdentity = { signature, publicKey: pub, expiresAt, ...rest };
     expect(Object.keys(reordered)[0]).toBe("signature");
@@ -179,5 +195,96 @@ describe("AgentIdentityManager identities", () => {
       expiresAt: id.expiresAt,
       signature: id.signature,
     });
+  });
+
+  it("denies untrusted self-signed identities by default and verifies issuer-attested identities", () => {
+    const id = AgentIdentityManager.create(input(), privateKey);
+    expect(AgentIdentityManager.verify(id)).toBe(false);
+
+    const attested = AgentIdentityManager.create(input(), privateKey, {
+      issuerId: "mesh-ca-root",
+      issuerPrivateKey: issuer.privateKey,
+    });
+    expect(
+      AgentIdentityManager.verify(attested, {
+        trustAnchors: { trustedIssuers: { "mesh-ca-root": issuer.publicKey } },
+      }),
+    ).toBe(true);
+    expect(
+      AgentIdentityManager.verify(attested, {
+        trustAnchors: {
+          trustedIssuers: { "mesh-ca-root": issuer.publicKey },
+          revokedAgentIds: [attested.agentId],
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects future-skewed createdAt and excessive TTL bounds", () => {
+    const futureCreated = AgentIdentityManager.create(
+      input({
+        createdAt: new Date(Date.now() + 600_000).toISOString(),
+        expiresAt: new Date(Date.now() + 7200_000).toISOString(),
+      }),
+      privateKey,
+    );
+    expect(AgentIdentityManager.verify(futureCreated, pinnedFor(futureCreated))).toBe(false);
+
+    const id = AgentIdentityManager.create(input(), privateKey);
+    expect(AgentIdentityManager.verify(id, { ...pinnedFor(id), maxTtlSeconds: 60 })).toBe(false);
+  });
+
+  it("verifies CompactIdentity standalone with compactSignature and trust anchor", () => {
+    const id = AgentIdentityManager.create(input(), privateKey);
+    const compact = AgentIdentityManager.toCompact(id, privateKey, {
+      issuerId: "mesh-ca-root",
+      issuerPrivateKey: issuer.privateKey,
+    });
+    expect(AgentIdentityManager.verifyCompact(compact)).toBe(false);
+    expect(
+      AgentIdentityManager.verifyCompact(compact, {
+        trustAnchors: { trustedIssuers: { "mesh-ca-root": issuer.publicKey } },
+      }),
+    ).toBe(true);
+    expect(
+      AgentIdentityManager.verifyCompact(
+        { ...compact, capabilities: [...compact.capabilities, "admin"] },
+        { trustAnchors: { trustedIssuers: { "mesh-ca-root": issuer.publicKey } } },
+      ),
+    ).toBe(false);
+  });
+
+  it("parses valid SPIFFE agent/dock URIs and rejects malformed ones", () => {
+    expect(parseSpiffeUri("spiffe://aep.protocol.local/agent/AG-1")).toEqual({
+      raw: "spiffe://aep.protocol.local/agent/AG-1",
+      trustDomain: "aep.protocol.local",
+      kind: "agent",
+      name: "AG-1",
+    });
+    expect(parseSpiffeUri("spiffe://aep.protocol.local/dock/aep-dock-server")?.kind).toBe("dock");
+    expect(parseSpiffeUri("https://aep.protocol.local/agent/AG-1")).toBeNull();
+    expect(parseSpiffeUri("spiffe://aep.protocol.local/evil/AG-1")).toBeNull();
+  });
+
+  it("builds, signs and verifies W3C did:aep documents with trust anchors", () => {
+    const rawAgentHex = ed25519RawPublicHexFromPem(publicKey);
+    const rawIssuerHex = ed25519RawPublicHexFromPem(issuer.publicKey);
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = buildDidDocument({
+      agentId: "AG-TS-DID",
+      publicKeyHex: rawAgentHex,
+      capabilities: ["dock.frame"],
+      nowUnix: now,
+    });
+    const signed = signDidDocumentEd25519(
+      unsigned,
+      privateKey,
+      { issuerId: "mesh-ca", issuerPrivateKeyPem: issuer.privateKey },
+      now,
+    );
+    expect(verifyDidDocument(signed, {}, now).valid).toBe(false);
+    expect(
+      verifyDidDocument(signed, { trustedIssuers: { "mesh-ca": rawIssuerHex } }, now).valid,
+    ).toBe(true);
   });
 });

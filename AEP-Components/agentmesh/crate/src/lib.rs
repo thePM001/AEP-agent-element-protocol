@@ -1,11 +1,22 @@
-//! AgentMesh provides local issuance identity for Lattice Channel transport in AEP 2.8.6.
-//! Local X.509 issuance is not mesh attestation.
+//! AgentMesh provides local issuance identity for Lattice Channel transport in AEP 2.9.
+//! Local X.509 issuance is not mesh attestation; SPIFFE Workload API enforcement requires
+//! an explicit opt-in (`AEP_AGENTMESH_SPIFFE_WORKLOAD_API=1`) backed by a live reachable
+//! `SPIFFE_ENDPOINT_SOCKET` (DENY on miss).
 
+pub mod did;
 pub mod handshake;
+pub mod revocation;
+pub mod spiffe_workload;
 pub mod tls;
 
+pub use did::{DidDocument, DidProof, DidRegistry, DidTrustAnchors, VerificationMethod};
 use serde::{Deserialize, Serialize};
-pub use tls::{PresentedCertificate, Validity};
+use std::fmt;
+pub use tls::{
+    configured_trust_domain, expected_spiffe_uri, issue_workload_identity, PresentedCertificate,
+    Validity,
+};
+use zeroize::Zeroize;
 
 pub const TRUST_DOMAIN: &str = "aep.protocol.local";
 pub const DID_METHOD: &str = "aep";
@@ -58,32 +69,45 @@ impl LedgerMeshRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpiffeIdentity {
     pub spiffe_id: String,
     pub svid: String,
     pub expires_at_unix: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DidDocument {
-    pub id: String,
-    pub verification_key_hex: String,
-    pub capabilities: Vec<String>,
-    pub service_endpoints: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MtlsCertState {
     pub agent_id: String,
     pub cert_fingerprint: String,
     pub issued_at_unix: u64,
     pub not_after_unix: u64,
     pub cert_pem: String,
-    /// Workload private key (never serialize into logs/API dumps).
+    /// Workload private key (never serialize into logs/API dumps; zeroized on drop).
     #[serde(skip_serializing, default, skip_deserializing)]
     pub key_pem: Option<String>,
     pub subject: String,
+}
+
+impl fmt::Debug for MtlsCertState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MtlsCertState")
+            .field("agent_id", &self.agent_id)
+            .field("cert_fingerprint", &self.cert_fingerprint)
+            .field("issued_at_unix", &self.issued_at_unix)
+            .field("not_after_unix", &self.not_after_unix)
+            .field("subject", &self.subject)
+            .field("key_pem", &self.key_pem.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl Drop for MtlsCertState {
+    fn drop(&mut self) {
+        if let Some(ref mut k) = self.key_pem {
+            k.zeroize();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,21 +118,28 @@ pub struct AgentMeshBundle {
     pub mtls: MtlsCertState,
 }
 
-/// Build SPIFFE identity bound to a real X.509 workload cert with SPIFFE URI SAN.
-///
-/// Fail closed: cert issuance errors are not soft-failed into placeholder SVIDs.
+/// Derive a `SpiffeIdentity` directly from an issued, held `MtlsIdentity` without
+/// minting an unheld throwaway certificate.
+pub fn spiffe_from_identity(agent_id: &str, identity: &tls::MtlsIdentity) -> SpiffeIdentity {
+    let trust_domain = configured_trust_domain();
+    let spiffe_id = expected_spiffe_uri(&trust_domain, agent_id, false);
+    SpiffeIdentity {
+        svid: format!("x509-svid:{spiffe_id}:sha256:{}", identity.cert_fingerprint),
+        spiffe_id,
+        expires_at_unix: identity.validity.not_after_unix,
+    }
+}
+
+/// Build SPIFFE identity bound to an X.509 workload cert with SPIFFE URI SAN.
+/// Prefer [`spiffe_from_identity`] or [`create_bundle_in`] so the caller retains the
+/// certificate and private key rather than discarding them.
 pub fn create_spiffe(
     agent_id: &str,
     ttl_secs: u64,
     now_unix: u64,
 ) -> Result<SpiffeIdentity, String> {
-    let spiffe_id = format!("spiffe://{TRUST_DOMAIN}/agent/{agent_id}");
     let id = issue_agent_identity(agent_id, Validity::starting(now_unix, ttl_secs))?;
-    Ok(SpiffeIdentity {
-        svid: format!("x509-svid:{spiffe_id}:sha256:{}", id.cert_fingerprint),
-        spiffe_id,
-        expires_at_unix: id.validity.not_after_unix,
-    })
+    Ok(spiffe_from_identity(agent_id, &id))
 }
 
 /// Issue an agent identity signed by the mesh CA in `data_dir`.
@@ -128,13 +159,32 @@ fn issue_agent_identity_in(
     tls::issue_client_identity(&ca_pem, &ca_key, agent_id, validity).map_err(|e| e.to_string())
 }
 
-/// Issue an agent identity valid for `validity`. Requires AEP_DATA to point to a valid
-/// mesh CA directory; silent self-signed fallback is disabled.
+/// Issue an agent identity valid for `validity`.
+///
+/// When `AEP_AGENTMESH_SPIFFE_WORKLOAD_API=1` is enabled, fetches a verified X.509-SVID
+/// from `SPIFFE_ENDPOINT_SOCKET` (DENY on miss; zero fallback to local X.509).
+/// Otherwise requires `AEP_DATA` pointing to a valid mesh CA directory (DENY on miss;
+/// self-signed fallback bypass is removed).
 fn issue_agent_identity(agent_id: &str, validity: Validity) -> Result<tls::MtlsIdentity, String> {
     if agent_id.trim().is_empty() || agent_id == tls::DOCK_SERVER_NAME {
         return Err(format!(
             "refusing agent identity for reserved or empty name '{agent_id}'"
         ));
+    }
+    if spiffe_workload::workload_api_env_enabled() {
+        let resp = spiffe_workload::fetch_from_env(validity.not_before_unix)
+            .map_err(|e| format!("SPIFFE Workload API enforcement failed: {e}"))?;
+        let svid = resp
+            .svids
+            .into_iter()
+            .next()
+            .ok_or_else(|| String::from("SPIFFE Workload API returned no SVID"))?;
+        return Ok(tls::MtlsIdentity {
+            cert_pem: svid.cert_pem(),
+            key_pem: svid.key_pem(),
+            cert_fingerprint: svid.cert_fingerprint.clone(),
+            validity: svid.validity,
+        });
     }
     if let Ok(data) = std::env::var("AEP_DATA") {
         let path = std::path::Path::new(data.trim());
@@ -146,23 +196,16 @@ fn issue_agent_identity(agent_id: &str, validity: Validity) -> Result<tls::MtlsI
             data.trim()
         ));
     }
-    if std::env::var("AEP_AGENTMESH_ALLOW_SELF_SIGNED")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-    {
-        return tls::issue_workload_identity(agent_id, validity).map_err(|e| e.to_string());
-    }
     Err(String::from(
         "AEP_DATA is unset: mesh CA required (self-signed fallback refused)",
     ))
 }
 
-/// Honest capability flag: full SPIFFE Workload API attestation is opt-in infra.
+/// Capability check: returns true only when SPIFFE Workload API attestation is opted in
+/// AND actively backed by a verified SVID fetched from `SPIFFE_ENDPOINT_SOCKET`.
 /// Local X.509 issuance alone does not claim Workload API enforcement.
 pub fn spiffe_cryptographically_enforced() -> bool {
-    std::env::var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    spiffe_workload::is_workload_api_actively_enforced()
 }
 
 /// Issuance kind for AgentMesh identity.
@@ -173,7 +216,7 @@ pub enum IssuanceKind {
     SpiffeWorkloadApi,
 }
 
-/// Default issuance is local X.509 unless Workload API enforcement is opted in.
+/// Default issuance is local X.509 unless a verified SPIFFE Workload API SVID is active.
 pub fn issuance_kind() -> IssuanceKind {
     if spiffe_cryptographically_enforced() {
         IssuanceKind::SpiffeWorkloadApi
@@ -182,33 +225,38 @@ pub fn issuance_kind() -> IssuanceKind {
     }
 }
 
+/// Build an unsigned W3C `did:aep` document for `agent_id`. Sign it via
+/// [`did::sign_did_ed25519`] or [`did::sign_did_mldsa65`] before verification.
 pub fn create_did(agent_id: &str, public_key: &[u8], capabilities: Vec<String>) -> DidDocument {
-    DidDocument {
-        id: format!("did:{DID_METHOD}:{agent_id}"),
-        verification_key_hex: hex::encode(public_key),
+    did::build_did_document(
+        agent_id,
+        public_key,
+        "Ed25519VerificationKey2020",
         capabilities,
-        service_endpoints: vec![],
-    }
+        vec![],
+        None,
+        tls::now_unix(),
+    )
 }
 
 /// mTLS state of an issued identity. The stated window is the window of the certificate.
-fn mtls_from_identity(agent_id: &str, identity: tls::MtlsIdentity) -> MtlsCertState {
+fn mtls_from_identity(agent_id: &str, identity: &tls::MtlsIdentity) -> MtlsCertState {
     MtlsCertState {
         agent_id: agent_id.into(),
-        cert_fingerprint: identity.cert_fingerprint,
+        cert_fingerprint: identity.cert_fingerprint.clone(),
         issued_at_unix: identity.validity.not_before_unix,
         not_after_unix: identity.validity.not_after_unix,
-        cert_pem: identity.cert_pem,
-        key_pem: Some(identity.key_pem),
+        cert_pem: identity.cert_pem.clone(),
+        key_pem: Some(identity.key_pem.clone()),
         subject: format!("CN={agent_id},O=AEP AgentMesh"),
     }
 }
 
-/// Failure to build an AgentMesh identity. Issuance fails closed, so the caller
+/// Failure to build an AgentMesh identity. Issuance enforces DENY on miss, so the caller
 /// gets this error and no bundle, never a placeholder identity.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AgentMeshError {
-    #[error("workload identity required (fail closed): {0}")]
+    #[error("workload identity required (DENY on miss): {0}")]
     Identity(String),
 }
 
@@ -216,7 +264,7 @@ pub enum AgentMeshError {
 pub fn create_mtls(agent_id: &str, now_unix: u64) -> Result<MtlsCertState, AgentMeshError> {
     let identity = issue_agent_identity(agent_id, Validity::starting(now_unix, MTLS_TTL_SECS))
         .map_err(AgentMeshError::Identity)?;
-    Ok(mtls_from_identity(agent_id, identity))
+    Ok(mtls_from_identity(agent_id, &identity))
 }
 
 /// Issue one EE identity signed under the mesh CA in `data_dir`.
@@ -233,17 +281,22 @@ pub fn create_bundle_in(
         Validity::starting(now_unix, MTLS_TTL_SECS),
     )
     .map_err(AgentMeshError::Identity)?;
-    let spiffe_id = format!("spiffe://{TRUST_DOMAIN}/agent/{agent_id}");
-    let spiffe = SpiffeIdentity {
-        svid: format!("x509-svid:{spiffe_id}:sha256:{}", identity.cert_fingerprint),
-        spiffe_id,
-        expires_at_unix: identity.validity.not_after_unix,
-    };
-    let mtls = mtls_from_identity(agent_id, identity);
+    let spiffe = spiffe_from_identity(agent_id, &identity);
+    let mtls = mtls_from_identity(agent_id, &identity);
+    let mut doc = did::build_did_document(
+        agent_id,
+        public_key,
+        "Ed25519VerificationKey2020",
+        capabilities,
+        vec![],
+        Some(identity.cert_fingerprint.clone()),
+        now_unix,
+    );
+    doc.also_known_as = vec![spiffe.spiffe_id.clone()];
     Ok(AgentMeshBundle {
         agent_id: agent_id.into(),
         spiffe,
-        did: create_did(agent_id, public_key, capabilities),
+        did: doc,
         mtls,
     })
 }
@@ -257,22 +310,28 @@ pub fn create_bundle(
 ) -> Result<AgentMeshBundle, AgentMeshError> {
     let identity = issue_agent_identity(agent_id, Validity::starting(now_unix, MTLS_TTL_SECS))
         .map_err(AgentMeshError::Identity)?;
-    let spiffe_id = format!("spiffe://{TRUST_DOMAIN}/agent/{agent_id}");
-    let spiffe = SpiffeIdentity {
-        svid: format!("x509-svid:{spiffe_id}:sha256:{}", identity.cert_fingerprint),
-        spiffe_id,
-        expires_at_unix: identity.validity.not_after_unix,
-    };
-    let mtls = mtls_from_identity(agent_id, identity);
+    let spiffe = spiffe_from_identity(agent_id, &identity);
+    let mtls = mtls_from_identity(agent_id, &identity);
+    let mut doc = did::build_did_document(
+        agent_id,
+        public_key,
+        "Ed25519VerificationKey2020",
+        capabilities,
+        vec![],
+        Some(identity.cert_fingerprint.clone()),
+        now_unix,
+    );
+    doc.also_known_as = vec![spiffe.spiffe_id.clone()];
     Ok(AgentMeshBundle {
         agent_id: agent_id.into(),
         spiffe,
-        did: create_did(agent_id, public_key, capabilities),
+        did: doc,
         mtls,
     })
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -283,7 +342,7 @@ mod tests {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
         std::env::set_var("AEP_DATA", dir.path());
-        std::env::remove_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED");
+        std::env::remove_var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API");
         let mtls = create_mtls("AG-TEST", 1_700_000_000).unwrap();
         std::env::remove_var("AEP_DATA");
         assert!(mtls.cert_pem.starts_with("-----BEGIN CERTIFICATE-----"));
@@ -311,6 +370,10 @@ mod tests {
             bundle.spiffe.svid.contains(&bundle.mtls.cert_fingerprint),
             "SPIFFE svid must reference mtls cert fingerprint"
         );
+        assert_eq!(
+            bundle.did.mtls_cert_fingerprint.as_deref(),
+            Some(bundle.mtls.cert_fingerprint.as_str())
+        );
         assert!(bundle.mtls.key_pem.is_some());
         let json = serde_json::to_string(&bundle).expect("serialize");
         assert!(
@@ -319,13 +382,9 @@ mod tests {
         );
     }
 
-    /// Validity window written into an issued certificate, in unix seconds.
     fn x509_validity(cert_pem: &str) -> (i64, i64) {
-        let params = rcgen::CertificateParams::from_ca_cert_pem(cert_pem).expect("parse cert");
-        (
-            params.not_before.unix_timestamp(),
-            params.not_after.unix_timestamp(),
-        )
+        let v = tls::certificate_validity(cert_pem).expect("parse cert");
+        (v.not_before_unix as i64, v.not_after_unix as i64)
     }
 
     #[test]
@@ -333,7 +392,7 @@ mod tests {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
         std::env::set_var("AEP_DATA", dir.path());
-        std::env::remove_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED");
+        std::env::remove_var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API");
         let now = 1_900_000_000u64;
         let mtls = create_mtls("AG-LIFETIME", now).unwrap();
         std::env::remove_var("AEP_DATA");
@@ -353,18 +412,31 @@ mod tests {
     #[test]
     fn default_issuance_is_local_x509() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        spiffe_workload::clear_active_verified_svid();
         std::env::remove_var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API");
+        std::env::remove_var("SPIFFE_ENDPOINT_SOCKET");
         assert_eq!(issuance_kind(), IssuanceKind::LocalX509);
         assert!(!spiffe_cryptographically_enforced());
+
+        // Setting the env flag WITHOUT a reachable SPIFFE_ENDPOINT_SOCKET must NOT claim enforced.
+        std::env::set_var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API", "1");
+        assert!(!spiffe_cryptographically_enforced());
+        assert_eq!(issuance_kind(), IssuanceKind::LocalX509);
+        let err = create_mtls("AG-SPIFFE-FAIL", tls::now_unix()).unwrap_err();
+        assert!(err.to_string().contains("SPIFFE Workload API"), "{err}");
+        std::env::remove_var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API");
     }
 
     #[test]
     fn unset_aep_data_refuses_silent_self_signed_fallback_and_blocks_server_name() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AEP_DATA");
-        std::env::remove_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED");
+        std::env::remove_var("AEP_AGENTMESH_SPIFFE_WORKLOAD_API");
+        std::env::set_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED", "1");
         let err = create_mtls("AG-NO-CA", tls::now_unix()).unwrap_err();
+        std::env::remove_var("AEP_AGENTMESH_ALLOW_SELF_SIGNED");
         assert!(err.to_string().contains("AEP_DATA is unset"), "{err}");
+
         let dir = tempfile::tempdir().expect("tempdir");
         let reserved = create_bundle_in(
             dir.path(),

@@ -83,9 +83,13 @@ name = "aep-agentmesh"
 version = "2.9.0"
 dependencies = [
  "aep-lattice-crypto",
+ "base64",
+ "clap",
  "hex",
+ "proptest",
  "rand 0.8.7",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -93,6 +97,9 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
+ "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
@@ -299,6 +306,7 @@ dependencies = [
 name = "aep-end-to-end-run"
 version = "2.9.0"
 dependencies = [
+ "aep-agentmesh",
  "aep-base-node",
  "aep-base-node-pulse",
  "aep-caw-runtime",
@@ -310,6 +318,7 @@ dependencies = [
  "aep-ucb",
  "aep-ucb-perimeter-v1",
  "hex",
+ "rustls-pki-types",
  "serde_json",
 ]
 

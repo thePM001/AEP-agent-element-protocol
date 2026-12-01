@@ -4,7 +4,6 @@
 # The check passes only when the file holds exactly that number. Remove a row when the file changes.
 
 AEP-Base-Node/AEP-Docks/docs/AEP-PORT-POLICY.md	3	the node scan law refuses this file because a prohibited port number holds a banned digit pair
-AEP-Components/agentmesh/crate/src/lib.rs	1	the node scan law refuses this file because of a test fixture
 AEP-Components/envelope/lib/admit.mjs	1	the node scan law refuses a new landing of this file because it spawns a process
 AEP-Components/lattice-channels/lib/lattice-transport.mjs	1	the node scan law refuses a new landing of this file because it spawns a process
 AEP-User-Experience/harness/protocols/AEP-2.6-Anti-Stub-Protocol.md	5	the node scan law refuses this file for banned words

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type { ProofBundle, BundleVerification } from "./types.js";
 import { DEFAULT_RELIABILITY_WEIGHTS } from "./types.js";
 import { AgentIdentityManager } from "../../identity/lib/manager.js";
+import type { IdentityVerifyOptions } from "../../identity/lib/types.js";
 import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
 import { ProofBundleBuilder } from "./builder.js";
 import { verifyCovenantSignature } from "../../covenant/lib/evaluator.js";
@@ -34,8 +35,19 @@ function computeLedgerEntryHash(
 }
 
 export class ProofBundleVerifier {
-  verify(bundle: ProofBundle): BundleVerification {
+  private readonly defaultOptions: IdentityVerifyOptions | undefined;
+
+  constructor(options?: IdentityVerifyOptions) {
+    this.defaultOptions = options;
+  }
+
+  verify(bundle: ProofBundle, options?: IdentityVerifyOptions): BundleVerification {
     const errors: string[] = [];
+    const mergedOptions: IdentityVerifyOptions = {
+      ...this.defaultOptions,
+      ...options,
+      allowSelfSigned: options?.allowSelfSigned ?? this.defaultOptions?.allowSelfSigned ?? false,
+    };
 
     // 1. Verify bundle signature
     const signatureValid = this.verifySignature(bundle);
@@ -43,10 +55,10 @@ export class ProofBundleVerifier {
       errors.push("Bundle signature verification failed.");
     }
 
-    // 2. Verify agent identity signature
-    const identityValid = AgentIdentityManager.verify(bundle.agent);
+    // 2. Verify agent identity signature and trust anchor (DENY on miss)
+    const identityValid = AgentIdentityManager.verify(bundle.agent, mergedOptions);
     if (!identityValid) {
-      errors.push("Agent identity signature verification failed.");
+      errors.push("Agent identity signature or trust-anchor verification failed.");
     }
 
     // 3. Verify covenant integrity and signature (if present)
@@ -92,10 +104,11 @@ export class ProofBundleVerifier {
 
   verifyWithLedger(
     bundle: ProofBundle,
-    ledgerPath: string
+    ledgerPath: string,
+    options?: IdentityVerifyOptions,
   ): BundleVerification {
     // Run all standard checks first
-    const baseResult = this.verify(bundle);
+    const baseResult = this.verify(bundle, options);
 
     // 5. Hash the ledger file, compare to bundle.ledgerHash
     // L-27: one read for hash and merkle

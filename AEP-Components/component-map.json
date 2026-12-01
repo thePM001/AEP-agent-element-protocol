@@ -223,11 +223,11 @@
         "AEP-Components/agentmesh-local-issuance",
         "AEP-Components/identity"
       ],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 65,
-      "readiness_note": "Local CA, X.509 expiry/reissue and Rustls mTLS are live in Base Node; mTLS peer-to-frame agent binding, EKU/KeyUsage separation, revocation, SPIFFE Workload API and trusted TypeScript identity verification remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 92,
+      "readiness_note": "Zero-unsafe Rust CA with pathlen=0, dual-root rotation, atomic 0600 storage, Zeroize keys, live hot-reloading CRL revocation, strict SPIFFE SAN/EKU/DID mTLS binding, real Rust SPIFFE Workload API UDS client, signed W3C did:aep wired to real UCB keys, trust-anchored TypeScript @aep/identity plus AgentMesh SDK, in-process node:tls transport, standalone aep-agentmesh CLI, cross-language golden conformance, Rust proptest state-machine proofs and live end-to-end-run stage.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "01.12.2026"
     },
     {
       "number": "14",

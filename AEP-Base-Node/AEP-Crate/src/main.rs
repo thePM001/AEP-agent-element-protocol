@@ -10,6 +10,7 @@ use aep_base_node::{
 };
 use aep_lattice_channel::{build_frame_for_dock, frame_digest, DockingPort};
 use clap::Parser;
+use rustls::pki_types::pem::PemObject;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing::info;
@@ -100,6 +101,9 @@ struct Cli {
     /// Issue an AgentMesh client identity for an agent. Missing material DENY on miss.
     #[arg(long, default_value_t = false)]
     issue_mesh_identity: bool,
+    /// Include private key PEM in --issue-mesh-identity stdout JSON (file-only by default).
+    #[arg(long, default_value_t = false)]
+    include_key_stdout: bool,
 }
 
 struct ResolvedConfig {
@@ -508,7 +512,7 @@ async fn run() -> Result<u8, Box<dyn std::error::Error>> {
     if cli.issue_mesh_identity {
         let agent_id = cli.agent_id.as_deref().unwrap_or("").trim();
         let data_dir = data_dir_for(&lattice_db);
-        match issue_mesh_identity(&data_dir, agent_id) {
+        match issue_mesh_identity(&data_dir, agent_id, cli.include_key_stdout) {
             Ok(()) => return Ok(0),
             Err(text) => return Err(text.into()),
         }
@@ -587,9 +591,16 @@ fn verify_memory(lattice_db: &Path) -> u8 {
     }
 }
 
-fn issue_mesh_identity(data_dir: &std::path::Path, agent_id: &str) -> Result<(), String> {
-    if agent_id.is_empty() {
-        return Err(String::from("missing agent id DENY on miss"));
+fn issue_mesh_identity(
+    data_dir: &std::path::Path,
+    agent_id: &str,
+    include_key_stdout: bool,
+) -> Result<(), String> {
+    if agent_id.is_empty() || agent_id == aep_agentmesh::tls::DOCK_SERVER_NAME {
+        return Err(String::from("invalid or reserved agent id DENY on miss"));
+    }
+    if aep_base_node::dock_keys::validate_agent_id_path_component(agent_id).is_err() {
+        return Err(String::from("invalid agent_id path component DENY on miss"));
     }
     let now = aep_agentmesh::tls::now_unix();
     let (ca_pem, ca_key_pem) = match aep_agentmesh::tls::ensure_mesh_ca(data_dir, now) {
@@ -599,17 +610,15 @@ fn issue_mesh_identity(data_dir: &std::path::Path, agent_id: &str) -> Result<(),
     let validity =
         aep_agentmesh::Validity::starting(now, aep_agentmesh::tls::CLIENT_IDENTITY_LIFETIME_SECS);
     let identity =
-        match aep_agentmesh::tls::issue_signed_identity(&ca_pem, &ca_key_pem, agent_id, validity) {
+        match aep_agentmesh::tls::issue_client_identity(&ca_pem, &ca_key_pem, agent_id, validity) {
             Ok(value) => value,
             Err(_) => return Err(String::from("missing mesh identity DENY on miss")),
         };
-    if aep_base_node::dock_keys::validate_agent_id_path_component(agent_id).is_err() {
-        return Err(String::from("invalid agent_id path component DENY on miss"));
-    }
     let dir = data_dir.join("agentmesh").join("clients");
     let cert_path = dir.join(format!("{agent_id}.cert.pem"));
     let key_path = dir.join(format!("{agent_id}.key.pem"));
     let ca_path = data_dir.join("agentmesh").join("tls").join("ca.pem");
+    let bundle_path = aep_agentmesh::tls::ca_bundle_path(data_dir);
     if aep_base_node::dock_keys::write_secret_file_atomic(&cert_path, identity.cert_pem.as_bytes())
         .is_err()
     {
@@ -620,18 +629,32 @@ fn issue_mesh_identity(data_dir: &std::path::Path, agent_id: &str) -> Result<(),
     {
         return Err(String::from("missing mesh identity DENY on miss"));
     }
-    let out = serde_json::json!({
+    let presented = rustls::pki_types::CertificateDer::pem_slice_iter(identity.cert_pem.as_bytes())
+        .next()
+        .and_then(Result::ok)
+        .and_then(|der| aep_agentmesh::tls::presented_certificate(der.as_ref()).ok());
+    let mut out = serde_json::json!({
         "agent_id": agent_id,
         "ca_pem": ca_pem,
         "cert_pem": identity.cert_pem,
-        "key_pem": identity.key_pem,
         "ca_path": ca_path.to_string_lossy(),
+        "ca_bundle_path": bundle_path.to_string_lossy(),
         "cert_path": cert_path.to_string_lossy(),
         "key_path": key_path.to_string_lossy(),
         "cert_fingerprint": identity.cert_fingerprint,
+        "serial_hex": presented.as_ref().and_then(|p| p.serial_hex.clone()),
+        "spiffe_uri": presented.as_ref().and_then(|p| p.spiffe_uri.clone()),
         "not_before_unix": identity.validity.not_before_unix,
         "not_after_unix": identity.validity.not_after_unix,
     });
+    if include_key_stdout {
+        if let Some(map) = out.as_object_mut() {
+            map.insert(
+                String::from("key_pem"),
+                serde_json::Value::String(identity.key_pem.clone()),
+            );
+        }
+    }
     match serde_json::to_string(&out) {
         Ok(text) => {
             println!("{text}");
