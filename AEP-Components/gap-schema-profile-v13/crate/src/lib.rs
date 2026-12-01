@@ -1,7 +1,7 @@
 // crate: gap-schema-profile-v13
-// GAP-285-P1 classic GAP v1.3 live Admit profile. GAP-285-P8 one-law: presence of trust_ring is Deny.
+// Classic GAP v1.3 live Admit profile. Agent permission is agent_permission.
 // GAP-OPEN-SOURCE is the one source of this crate. AEP holds a byte pinned copy of src.
-// This file depends on serde_json only so the pinned copy builds in any workspace.
+// This file depends on serde_json and yaml_rust2 only so the pinned copy builds in any workspace.
 use serde_json::{Map, Number, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -9,17 +9,12 @@ pub const TICKET: &str = "GAP-285-P1";
 pub const PROFILE: &str = "v1.3";
 /// This crate version. VERSIONING.md in GAP-OPEN-SOURCE links it to the schema and AEP versions.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const WALL_LEFTOVER_RANK_FIELD: &str = "gap:leftover_rank_field";
 pub const WALL_AGENT_PERMISSION: &str = "gap:agent_permission";
 /// Exact Deny text when the agent permission wall closes.
 pub const DENY_NO_PERMISSION: &str = "this agent does not have permission for this action";
 pub const WALL_WRAP_BIND: &str = "gap:wrap:bind";
 pub const WALL_PATTERN_GUARD: &str = "gap:pattern:guard";
-pub const RANK_SANDBOX: &str = "sandbox";
-pub const RANK_USER: &str = "user";
-pub const RANK_SYSTEM: &str = "system";
-pub const RANK_ENTERPRISE: &str = "enterprise";
-pub const SCHEMA_V13_CONTRACT: &str = "GAP Instruction Meta-Schema v1.3\nagent_permission\nwrap\naction_path_prefix\noneOf\nload-time\nPresence of trust_ring is Deny.\nPresence of rank is Deny.\nEvery non-empty rank value is Deny.\nLeftover rank wall id is gap:leftover_rank_field.\ncovenants\nscanners\n";
+pub const SCHEMA_V13_CONTRACT: &str = "GAP Instruction Meta-Schema v1.3\nagent_permission\nwrap\naction_path_prefix\noneOf\nload-time\ncovenants\nscanners\n";
 /// The canonical GAP meta schema v1.3 JSON. Byte copy of schemas/gap-meta-schema-v1.3.json.
 pub const SCHEMA_V13_JSON: &str = include_str!("schema_v13.body");
 
@@ -67,7 +62,7 @@ impl AdmitResult {
     }
 }
 
-/// One agent permission record. Agent A may X. Not a rank.
+/// One agent permission record. Agent A may X.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentPermission {
     pub agent_id: String,
@@ -135,99 +130,8 @@ pub fn enabled_skips_admit(_doc: &Value, out: &mut bool) {
     *out = false;
 }
 
-fn is_rank_name(name: &str, out: &mut bool) {
-    *out =
-        name == RANK_SANDBOX || name == RANK_USER || name == RANK_SYSTEM || name == RANK_ENTERPRISE;
-}
-
 fn field_present(v: &Value, key: &str, out: &mut bool) {
     *out = v.get(key).is_some();
-}
-
-fn value_is_non_empty(v: &Value, out: &mut bool) {
-    *out = false;
-    match v {
-        Value::Null => {}
-        Value::Bool(_) => {
-            *out = true;
-        }
-        Value::Number(_) => {
-            *out = true;
-        }
-        Value::String(s) => {
-            *out = !s.trim().is_empty();
-        }
-        Value::Array(a) => {
-            *out = !a.is_empty();
-        }
-        Value::Object(o) => {
-            *out = !o.is_empty();
-        }
-    }
-}
-
-pub fn compile_leftover_rank_field_wall(doc: &Value, wall: &mut AdmitWall) {
-    let meta = meta_of(doc);
-    let mut present = false;
-    field_present(meta, "trust_ring", &mut present);
-    let mut score_present = false;
-    field_present(meta, "trust_score", &mut score_present);
-    let mut tier_present = false;
-    field_present(meta, "trust_tier", &mut tier_present);
-    if score_present {
-        present = true;
-    }
-    if tier_present {
-        present = true;
-    }
-    let mut rank_key = false;
-    field_present(meta, "rank", &mut rank_key);
-    let mut ring = String::new();
-    json_str(meta, "trust_ring", &mut ring);
-    let mut rank_val = String::new();
-    json_str(meta, "rank", &mut rank_val);
-    let mut is_rank = false;
-    is_rank_name(&ring, &mut is_rank);
-    if !is_rank {
-        is_rank_name(&rank_val, &mut is_rank);
-    }
-    let mut nonempty = false;
-    if let Some(x) = meta.get("trust_ring") {
-        value_is_non_empty(x, &mut nonempty);
-    }
-    if !nonempty {
-        if let Some(x) = meta.get("rank") {
-            value_is_non_empty(x, &mut nonempty);
-        }
-    }
-    if let Some(fleet) = meta.get("fleet") {
-        if let Some(spawn) = fleet.get("spawn") {
-            let mut ceiling_present = false;
-            field_present(spawn, "ring_ceiling", &mut ceiling_present);
-            if ceiling_present {
-                present = true;
-            }
-            if !nonempty {
-                if let Some(x) = spawn.get("ring_ceiling") {
-                    value_is_non_empty(x, &mut nonempty);
-                }
-            }
-            let mut ceiling = String::new();
-            json_str(spawn, "ring_ceiling", &mut ceiling);
-            if !is_rank {
-                is_rank_name(&ceiling, &mut is_rank);
-            }
-        }
-    }
-    if present || rank_key || nonempty || is_rank {
-        close_into(
-            WALL_LEFTOVER_RANK_FIELD,
-            "leftover rank field is Deny; agent permission is agent_permission",
-            wall,
-        );
-        return;
-    }
-    open_into(WALL_LEFTOVER_RANK_FIELD, wall);
 }
 
 fn permission_from_value(v: &Value, out: &mut AgentPermission, ok: &mut bool) {
@@ -608,115 +512,21 @@ pub fn live_admit_gap_profile(
         return;
     }
     let mut walls: Vec<AdmitWall> = Vec::new();
-    // the wall row is the public AdmitWall row.
     let mut w1 = AdmitWall::open("");
     let mut w2 = w1.clone();
     let mut w3 = w1.clone();
-    let mut w4 = w1.clone();
-    compile_leftover_rank_field_wall(&doc, &mut w1);
-    compile_agent_permission_profile_wall(&doc, req, &mut w2);
-    compile_wrap_prefix_bind(&doc, req, &mut w3);
-    compile_guard_wall(&doc, &mut w4);
+    compile_agent_permission_profile_wall(&doc, req, &mut w1);
+    compile_wrap_prefix_bind(&doc, req, &mut w2);
+    compile_guard_wall(&doc, &mut w3);
     walls.push(w1);
     walls.push(w2);
     walls.push(w3);
-    walls.push(w4);
     admit_collect_all(&walls, out);
-}
-
-pub mod parse_gap_source {
-    use super::Value;
-    pub struct ParseGapSource {
-        pub source: String,
-        pub result: Value,
-        pub err: String,
-    }
-    impl Default for ParseGapSource {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl ParseGapSource {
-        pub fn new() -> Self {
-            Self {
-                source: String::new(),
-                result: Value::Null,
-                err: String::new(),
-            }
-        }
-        pub fn process(&mut self) {
-            super::parse_gap_source(&self.source, &mut self.result, &mut self.err);
-        }
-    }
-}
-
-pub mod live_admit_gap_profile {
-    use super::{AdmitResult, LiveAdmitRequest};
-    pub struct LiveAdmitGapProfile {
-        pub source: String,
-        pub request: LiveAdmitRequest,
-        pub result: AdmitResult,
-        pub err: String,
-    }
-    impl Default for LiveAdmitGapProfile {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl LiveAdmitGapProfile {
-        pub fn new() -> Self {
-            Self {
-                source: String::new(),
-                request: LiveAdmitRequest::default(),
-                result: AdmitResult::new(Vec::new(), Vec::new()),
-                err: String::new(),
-            }
-        }
-        pub fn process(&mut self) {
-            super::live_admit_gap_profile(
-                &self.source,
-                &self.request,
-                &mut self.result,
-                &mut self.err,
-            );
-        }
-    }
-}
-
-pub mod enabled_is_load_time {
-    pub struct EnabledIsLoadTime {
-        pub source: String,
-        pub result: bool,
-    }
-    impl Default for EnabledIsLoadTime {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl EnabledIsLoadTime {
-        pub fn new() -> Self {
-            Self {
-                source: String::new(),
-                result: true,
-            }
-        }
-        pub fn process(&mut self) {
-            let _ = &self.source;
-            super::enabled_is_load_time(&mut self.result);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_yaml_rank() -> String {
-        String::from("address:\n  domain: com.example.old\n  id: rank-doc\npattern: old pattern\naction:\n  type: template\n  content: hello\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  trust_ring: user\n")
-    }
 
     fn sample_yaml_profile() -> String {
         String::from("address:\n  domain: com.example.live\n  id: profile-doc\npattern:\n  guard:\n    expr: wrap == finance\n    lang: gapdsl\naction:\n  type: template\n  content: hello\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  agent_permission:\n    - agent_id: agent-a\n      action: write\n  wrap: finance\n  action_path_prefix: finance\nenabled: false\n")
@@ -760,45 +570,6 @@ mod tests {
     }
 
     #[test]
-    fn old_v12_rank_doc_still_parses() {
-        let mut doc = Value::Null;
-        let mut err = String::new();
-        parse_gap_source(&sample_yaml_rank(), &mut doc, &mut err);
-        assert_eq!(err.as_str(), "");
-        let mut ring = String::new();
-        json_str(meta_of(&doc), "trust_ring", &mut ring);
-        assert_eq!(ring.as_str(), "user");
-    }
-
-    #[test]
-    fn trust_ring_user_fails_live_admit() {
-        let req = LiveAdmitRequest::default();
-        let mut result = AdmitResult::new(Vec::new(), Vec::new());
-        let mut err = String::new();
-        live_admit_gap_profile(&sample_yaml_rank(), &req, &mut result, &mut err);
-        assert_eq!(err.as_str(), "");
-        assert!(!result.allow);
-        let mut hit = false;
-        let mut i = 0usize;
-        while i < result.closed.len() {
-            if result.closed[i].id == WALL_LEFTOVER_RANK_FIELD {
-                hit = true;
-            }
-            i += 1;
-        }
-        assert!(hit);
-    }
-}
-
-#[cfg(test)]
-mod tests_more {
-    use super::*;
-
-    fn profile() -> String {
-        String::from("address:\n  domain: com.example.live\n  id: profile-doc\npattern:\n  guard:\n    expr: wrap == finance\n    lang: gapdsl\naction:\n  type: template\n  content: hello\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  agent_permission:\n    - agent_id: agent-a\n      action: write\n  wrap: finance\n  action_path_prefix: finance\nenabled: false\n")
-    }
-
-    #[test]
     fn enabled_false_still_evaluates_agent_permission() {
         let req = LiveAdmitRequest {
             agent_id: String::from("agent-b"),
@@ -808,20 +579,12 @@ mod tests_more {
         };
         let mut result = AdmitResult::new(Vec::new(), Vec::new());
         let mut err = String::new();
-        live_admit_gap_profile(&profile(), &req, &mut result, &mut err);
+        live_admit_gap_profile(&sample_yaml_profile(), &req, &mut result, &mut err);
         assert_eq!(err.as_str(), "");
         assert!(!result.allow);
         let mut may_id = String::new();
         agent_permission_wall_id("agent-b", "write", &mut may_id);
-        let mut hit = false;
-        let mut i = 0usize;
-        while i < result.closed.len() {
-            if result.closed[i].id == may_id {
-                hit = true;
-            }
-            i += 1;
-        }
-        assert!(hit);
+        assert!(result.closed.iter().any(|w| w.id == may_id));
         let mut skip = true;
         enabled_skips_admit(&Value::Bool(false), &mut skip);
         assert!(!skip);
@@ -834,7 +597,7 @@ mod tests_more {
     fn agent_a_may_write_not_agent_b() {
         let mut doc = Value::Null;
         let mut err = String::new();
-        parse_gap_source(&profile(), &mut doc, &mut err);
+        parse_gap_source(&sample_yaml_profile(), &mut doc, &mut err);
         assert_eq!(err.as_str(), "");
         let mut a = AdmitWall::open("");
         let mut b = a.clone();
@@ -866,7 +629,7 @@ mod tests_more {
     fn wrap_finance_not_inventory() {
         let mut doc = Value::Null;
         let mut err = String::new();
-        parse_gap_source(&profile(), &mut doc, &mut err);
+        parse_gap_source(&sample_yaml_profile(), &mut doc, &mut err);
         assert_eq!(err.as_str(), "");
         let mut okw = AdmitWall::open("");
         let mut bad = okw.clone();
@@ -903,10 +666,6 @@ mod tests_more {
         assert!(body.contains("wrap"));
         assert!(body.contains("oneOf"));
         assert!(body.contains("load-time"));
-        assert!(body.contains("Presence of trust_ring is Deny"));
-        assert!(body.contains("Presence of rank is Deny"));
-        assert!(body.contains("Every non-empty rank value is Deny"));
-        assert!(body.contains("Leftover rank wall id is gap:leftover_rank_field"));
         assert!(body.contains("covenants"));
         assert!(body.contains("scanners"));
         assert!(body.contains("v1.3"));
@@ -925,18 +684,13 @@ mod tests_more {
         assert_eq!(meta["additionalProperties"], Value::Bool(false));
         assert!(meta["properties"].get("agent_permission").is_some());
         assert!(meta["properties"].get("aep_version").is_some());
-        assert!(meta["properties"].get("trust_ring").is_none());
         assert!(meta["properties"].get("rank").is_none());
     }
 
     #[test]
-    fn schema_v13_json_presence_is_deny() {
+    fn schema_v13_json_matches_embedded_body() {
         let body = include_str!("schema_v13.body");
-        assert!(body.contains("Presence of trust_ring is Deny"));
-        assert!(body.contains("Presence of rank is Deny"));
-        assert!(body.contains("Every non-empty rank value is Deny"));
         assert!(!body.contains("\"rank\":"));
-        assert!(!body.contains("\"trust_ring\":"));
         assert!(!body.contains("subprotocol"));
         assert_eq!(body, SCHEMA_V13_JSON);
         assert!(!body.contains("documentary"));
@@ -944,96 +698,6 @@ mod tests_more {
         assert!(!body.contains("unused at Admit"));
         assert!(!body.contains("\"enum\": [\"sandbox\", \"user\", \"system\", \"enterprise\"]"));
         assert!(body.contains("agent_permission"));
-    }
-
-    fn yaml_trust_ring(value: &str) -> String {
-        let mut s = String::from("address:\n  domain: com.example.old\n  id: rank-doc\npattern: old pattern\naction:\n  type: template\n  content: hello\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  trust_ring: ");
-        s.push_str(value);
-        s.push('\n');
-        s
-    }
-
-    fn json_meta_extra(extra: &str) -> String {
-        let mut s = String::from("{\"address\":{\"domain\":\"com.example.old\",\"id\":\"rank-doc\"},\"pattern\":\"p\",\"action\":{\"type\":\"template\",\"content\":\"c\"},\"weight\":1.0,\"composition\":{\"type\":\"atomic\"},\"metadata\":{\"provenance\":\"system.seed\",\"version\":\"1.0.0\",\"stability\":\"experimental\"");
-        s.push_str(extra);
-        s.push_str("}}");
-        s
-    }
-
-    fn assert_rank_wall_closed(src: &str) {
-        let mut doc = Value::Null;
-        let mut err = String::new();
-        parse_gap_source(src, &mut doc, &mut err);
-        assert_eq!(err.as_str(), "");
-        let mut wall = AdmitWall::open("");
-        compile_leftover_rank_field_wall(&doc, &mut wall);
-        assert!(wall.closed);
-        assert_eq!(wall.id.as_str(), WALL_LEFTOVER_RANK_FIELD);
-        let mut result = AdmitResult::new(Vec::new(), Vec::new());
-        live_admit_gap_profile(src, &LiveAdmitRequest::default(), &mut result, &mut err);
-        assert_eq!(err.as_str(), "");
-        assert!(!result.allow);
-        let mut hit = false;
-        let mut i = 0usize;
-        while i < result.closed.len() {
-            if result.closed[i].id == WALL_LEFTOVER_RANK_FIELD && result.closed[i].closed {
-                hit = true;
-            }
-            i += 1;
-        }
-        assert!(hit);
-    }
-
-    fn yaml_rank_field(value: &str) -> String {
-        let mut s = String::from("address:\n  domain: com.example.old\n  id: rank-doc\npattern: old pattern\naction:\n  type: template\n  content: hello\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  rank: ");
-        s.push_str(value);
-        s.push('\n');
-        s
-    }
-
-    #[test]
-    fn document_that_sets_leftover_rank_field_closes() {
-        assert_rank_wall_closed(&yaml_rank_field(RANK_USER));
-        assert_rank_wall_closed(&json_meta_extra(",\"rank\":\"user\""));
-        assert_rank_wall_closed(&json_meta_extra(",\"trust_ring\":\"user\""));
-    }
-
-    #[test]
-    fn every_non_empty_rank_value_keeps_compiled_wall_deny() {
-        assert_rank_wall_closed(&yaml_trust_ring(RANK_SANDBOX));
-        assert_rank_wall_closed(&yaml_trust_ring(RANK_USER));
-        assert_rank_wall_closed(&yaml_trust_ring(RANK_SYSTEM));
-        assert_rank_wall_closed(&yaml_trust_ring(RANK_ENTERPRISE));
-        assert_rank_wall_closed(&yaml_trust_ring("other"));
-        assert_rank_wall_closed(&yaml_rank_field(RANK_SANDBOX));
-        assert_rank_wall_closed(&yaml_rank_field(RANK_USER));
-        assert_rank_wall_closed(&yaml_rank_field(RANK_SYSTEM));
-        assert_rank_wall_closed(&yaml_rank_field(RANK_ENTERPRISE));
-        assert_rank_wall_closed(&yaml_rank_field("other"));
-    }
-
-    #[test]
-    fn presence_of_trust_ring_on_live_document_is_deny() {
-        assert_rank_wall_closed(&json_meta_extra(",\"trust_ring\":\"\""));
-        assert_rank_wall_closed(&json_meta_extra(",\"trust_ring\":null"));
-        assert_rank_wall_closed(&json_meta_extra(",\"trust_ring\":1"));
-        assert_rank_wall_closed(&json_meta_extra(",\"rank\":\"user\""));
-        assert_rank_wall_closed(&json_meta_extra(",\"rank\":\"\""));
-        assert_rank_wall_closed(&json_meta_extra(",\"rank\":null"));
-        assert_rank_wall_closed(&json_meta_extra(",\"rank\":1"));
-    }
-
-    #[test]
-    fn leftover_score_and_tier_fields_close() {
-        assert_rank_wall_closed(&json_meta_extra(",\"trust_score\":1"));
-        assert_rank_wall_closed(&json_meta_extra(",\"trust_tier\":\"high\""));
-    }
-
-    #[test]
-    fn presence_of_ring_ceiling_rank_keeps_compiled_wall_deny() {
-        let src = String::from("address:\n  domain: com.example.old\n  id: rank-doc\npattern: old pattern\naction:\n  type: template\n  content: hello\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  fleet:\n    spawn:\n      ring_ceiling: user\n");
-        assert_rank_wall_closed(&src);
-        assert_rank_wall_closed(&yaml_trust_ring(RANK_SANDBOX));
     }
 
     #[test]
@@ -1056,51 +720,10 @@ mod tests_more {
         );
         assert_eq!(err.as_str(), "");
         assert!(!result.allow);
-        let mut hit = false;
-        let mut i = 0usize;
-        while i < result.closed.len() {
-            if result.closed[i].id.starts_with(WALL_AGENT_PERMISSION) {
-                hit = true;
-            }
-            i += 1;
-        }
-        assert!(hit);
-    }
-
-    #[test]
-    fn leftover_rank_wall_id_is_gap_leftover_rank_field() {
-        assert_eq!(WALL_LEFTOVER_RANK_FIELD, "gap:leftover_rank_field");
-        assert!(!WALL_LEFTOVER_RANK_FIELD.contains("trust_ring:rank"));
-    }
-
-    #[test]
-    fn document_that_omits_leftover_rank_field_does_not_close_on_that_wall() {
-        let src = profile();
-        let mut doc = Value::Null;
-        let mut err = String::new();
-        parse_gap_source(&src, &mut doc, &mut err);
-        assert_eq!(err.as_str(), "");
-        let mut wall = AdmitWall::close("", "unset");
-        compile_leftover_rank_field_wall(&doc, &mut wall);
-        assert!(!wall.closed);
-        assert_eq!(wall.id.as_str(), WALL_LEFTOVER_RANK_FIELD);
-        let mut result = AdmitResult::new(Vec::new(), Vec::new());
-        live_admit_gap_profile(
-            &src,
-            &LiveAdmitRequest {
-                agent_id: String::from("agent-a"),
-                action: String::from("write"),
-                wrap: String::from("finance"),
-                action_path: String::from("finance/pay"),
-            },
-            &mut result,
-            &mut err,
-        );
-        assert_eq!(err.as_str(), "");
-        assert!(!result
+        assert!(result
             .closed
             .iter()
-            .any(|w| w.id == WALL_LEFTOVER_RANK_FIELD));
+            .any(|w| w.id.starts_with(WALL_AGENT_PERMISSION)));
     }
 
     #[test]
@@ -1140,9 +763,8 @@ mod tests_more {
 
     #[test]
     fn block_scalar_does_not_hide_the_metadata_below_it() {
-        // A block scalar above metadata once stopped the reader, so trust_ring below it
-        // never reached the leftover rank wall and the document passed Admit.
-        let src = "address:\n  domain: com.example.old\n  id: hidden-rank\npattern: |\n  Review pull requests.\n  Name file and line.\naction:\n  type: template\n  content: >\n    folded\n    text\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  trust_ring: user\n  agent_permission: [agent-a/write]\n";
+        // A block scalar above metadata must not truncate parsing of agent_permission below it.
+        let src = "address:\n  domain: com.example.live\n  id: below-block\npattern: |\n  Review pull requests.\n  Name file and line.\naction:\n  type: template\n  content: >\n    folded\n    text\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  agent_permission: [agent-a/write]\n";
         let mut doc = Value::Null;
         let mut err = String::new();
         parse_gap_source(src, &mut doc, &mut err);
@@ -1156,14 +778,40 @@ mod tests_more {
         permissions_from_doc(&doc, &mut records);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].agent_id.as_str(), "agent-a");
-        let mut result = AdmitResult::new(Vec::new(), Vec::new());
-        live_admit_gap_profile(src, &LiveAdmitRequest::default(), &mut result, &mut err);
+
+        let mut denied = AdmitResult::new(Vec::new(), Vec::new());
+        live_admit_gap_profile(
+            src,
+            &LiveAdmitRequest {
+                agent_id: String::from("agent-b"),
+                action: String::from("write"),
+                wrap: String::new(),
+                action_path: String::new(),
+            },
+            &mut denied,
+            &mut err,
+        );
         assert_eq!(err.as_str(), "");
-        assert!(!result.allow);
-        assert!(result
+        assert!(!denied.allow);
+        assert!(denied
             .closed
             .iter()
-            .any(|w| w.id == WALL_LEFTOVER_RANK_FIELD));
+            .any(|w| w.id.starts_with(WALL_AGENT_PERMISSION)));
+
+        let mut allowed = AdmitResult::new(Vec::new(), Vec::new());
+        live_admit_gap_profile(
+            src,
+            &LiveAdmitRequest {
+                agent_id: String::from("agent-a"),
+                action: String::from("write"),
+                wrap: String::new(),
+                action_path: String::new(),
+            },
+            &mut allowed,
+            &mut err,
+        );
+        assert_eq!(err.as_str(), "");
+        assert!(allowed.allow);
     }
 
     #[test]
@@ -1187,16 +835,18 @@ mod tests_more {
     }
 
     #[test]
-    fn hvvc_as_process_live_admit() {
-        let mut svc = live_admit_gap_profile::LiveAdmitGapProfile::new();
-        svc.source = profile();
-        svc.request.agent_id = String::from("agent-a");
-        svc.request.action = String::from("write");
-        svc.request.wrap = String::from("finance");
-        svc.request.action_path = String::from("finance/pay");
-        svc.process();
-        assert_eq!(svc.err.as_str(), "");
-        assert!(svc.result.allow);
+    fn direct_live_admit_allows_matching_request() {
+        let req = LiveAdmitRequest {
+            agent_id: String::from("agent-a"),
+            action: String::from("write"),
+            wrap: String::from("finance"),
+            action_path: String::from("finance/pay"),
+        };
+        let mut result = AdmitResult::new(Vec::new(), Vec::new());
+        let mut err = String::new();
+        live_admit_gap_profile(&sample_yaml_profile(), &req, &mut result, &mut err);
+        assert_eq!(err.as_str(), "");
+        assert!(result.allow);
         let mut load = false;
         enabled_is_load_time(&mut load);
         assert!(load);
