@@ -1,9 +1,11 @@
 // AEP 2.9 - OpenTelemetry Exporter
-// Exports evidence ledger entries as OpenTelemetry spans.
-// Uses a lightweight built-in implementation that does not require
-// @opentelemetry/api at runtime. Produces OTLP-compatible JSON.
+// Exports Evidence Ledger entries and Strand B Verification DAG rungs as OTLP-compatible
+// spans with SHA-256 128-bit trace IDs, SHA-256 64-bit span IDs and SSRF-checked OTLP HTTP export.
 
+import { createHash } from "node:crypto";
+import { checkUrl, egressPolicyFromEnv } from "../../egress-address/lib/egress-address.mjs";
 import type { LedgerEntry } from "../../evidence-ledger/lib/ledger/types.js";
+import type { VerificationVertex } from "../../evidence-ledger/lib/ledger/helix.js";
 
 export interface OTELSpan {
   traceId: string;
@@ -24,43 +26,38 @@ export interface OTELEvent {
   attributes: Record<string, string | number | boolean>;
 }
 
+export type OtlpFetch = (url: string, init: RequestInit) => Promise<Response>;
+
 export interface OTELExporterOptions {
   endpoint: string;
   serviceName: string;
   enabled?: boolean;
+  /** When true, exports every `LedgerEntryType` variant instead of the core span subset. */
+  exportAllTypes?: boolean;
+  /** When `"otlp-http"`, `flush()` validates `endpoint` against SSRF policy and POSTs OTLP JSON. */
+  transport?: "memory" | "otlp-http";
+  /** Optional custom HTTP headers (for example collector auth token). */
+  headers?: Record<string, string>;
+  /** Injectable fetch implementation for OTLP HTTP export tests. */
+  fetchImpl?: OtlpFetch;
+  /** HTTP timeout in milliseconds for OTLP POST (defaults to 10000 ms). */
+  timeoutMs?: number;
 }
 
-/**
- * Generates a 32-hex-char trace ID from a session ID.
- */
+/** Deterministic 128-bit (32 lowercase hex chars) OTLP trace ID via SHA-256. */
 function traceIdFromSession(sessionId: string): string {
-  // L-26: 128-bit hex via dual FNV-style hashes (lower collision than 32-bit djb2)
-  let h1 = 0x811c9dc5 >>> 0;
-  let h2 = 0x01000193 >>> 0;
-  for (let i = 0; i < sessionId.length; i++) {
-    const c = sessionId.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
-    h2 = Math.imul(h2 ^ (c + i), 2166136261) >>> 0;
-  }
-  return (
-    h1.toString(16).padStart(8, "0") +
-    h2.toString(16).padStart(8, "0") +
-    // XOR and Math.imul yield signed 32-bit ints; >>> 0 keeps them unsigned so
-    // the id never carries a "-" sign and is valid OTLP hex.
-    ((h1 ^ h2) >>> 0).toString(16).padStart(8, "0") +
-    (Math.imul(h1 || 1, h2 || 1) >>> 0).toString(16).padStart(8, "0")
-  ).slice(0, 32);
+  return createHash("sha256")
+    .update(`aep-trace-v1:${sessionId}`)
+    .digest("hex")
+    .slice(0, 32);
 }
 
-/**
- * Generates a 16-hex-char span ID from a sequence number.
- */
+/** Deterministic 64-bit (16 lowercase hex chars) OTLP span ID via SHA-256. */
 function spanIdFromSeq(seq: number, salt: string): string {
-  let hash = seq;
-  for (let i = 0; i < salt.length; i++) {
-    hash = ((hash << 5) - hash + salt.charCodeAt(i)) | 0;
-  }
-  return Math.abs(hash).toString(16).padStart(16, "0").slice(0, 16);
+  return createHash("sha256")
+    .update(`aep-span-v1:${seq}:${salt}`)
+    .digest("hex")
+    .slice(0, 16);
 }
 
 function isoToNano(iso: string): string {
@@ -74,11 +71,6 @@ type OtlpAnyValue =
   | { doubleValue: number }
   | { boolValue: boolean };
 
-/**
- * Encode span or event attributes as OTLP key/value pairs. OTLP intValue must be
- * an integer, so fractional numbers (for example a latency of 12.5 ms) are sent
- * as doubleValue.
- */
 function toOtlpAttributes(
   attributes: Record<string, string | number | boolean>,
 ): Array<{ key: string; value: OtlpAnyValue }> {
@@ -101,6 +93,8 @@ export class AEPTelemetryExporter {
   constructor(options: OTELExporterOptions) {
     this.options = {
       enabled: true,
+      exportAllTypes: false,
+      transport: "memory",
       ...options,
     };
   }
@@ -125,9 +119,41 @@ export class AEPTelemetryExporter {
     return { sessionId, traceId, rootSpanId };
   }
 
-  /**
-   * Export a single ledger entry as an OTEL span or span event.
-   */
+  /** Export a Strand B Verification DAG rung vertex as an OTLP governance span. */
+  exportVerificationRung(verif: VerificationVertex): void {
+    if (!this.enabled) return;
+    const sessionId = verif.session_id;
+    let traceId = this.sessionTraces.get(sessionId);
+    if (!traceId) {
+      traceId = traceIdFromSession(sessionId);
+      this.sessionTraces.set(sessionId, traceId);
+    }
+    const rootSpanId = this.sessionRoots.get(sessionId) ?? null;
+    const spanId = spanIdFromSeq(verif.rung_seq, `helix:${sessionId}:${verif.verif_id}`);
+    this.spans.push({
+      traceId,
+      spanId,
+      parentSpanId: rootSpanId,
+      name: `aep.helix.rung.${verif.kind}`,
+      kind: "INTERNAL",
+      startTimeUnixNano: isoToNano(verif.ts),
+      endTimeUnixNano: isoToNano(verif.ts),
+      attributes: {
+        "aep.helix.verif_id": verif.verif_id,
+        "aep.helix.kind": verif.kind,
+        "aep.helix.rung_seq": verif.rung_seq,
+        "aep.helix.turn": verif.helical_turn,
+        "aep.helix.covered_count": verif.covered_count,
+        "aep.helix.merkle_root": verif.merkle_root,
+        "aep.helix.witness_id": verif.witness_id,
+        "aep.helix.signature_count": verif.signatures.length,
+      },
+      events: [],
+      status: { code: "OK" },
+    });
+  }
+
+  /** Export a single ledger entry as an OTEL span or span event. */
   exportEntry(entry: LedgerEntry): void {
     if (!this.enabled) return;
 
@@ -144,11 +170,13 @@ export class AEPTelemetryExporter {
           name: "aep.session",
           kind: "INTERNAL",
           startTimeUnixNano: isoToNano(entry.ts),
-          endTimeUnixNano: isoToNano(entry.ts), // Updated on session:terminate
+          endTimeUnixNano: isoToNano(entry.ts),
           attributes: {
             "aep.service_name": this.options.serviceName,
             "aep.session_id": sessionId,
-            "aep.policy_name": (entry.data as Record<string, unknown>).policyName as string ?? "",
+            ...((entry.data as Record<string, unknown>).policyName
+              ? { "aep.policy_name": String((entry.data as Record<string, unknown>).policyName) }
+              : {}),
           },
           events: [],
           status: { code: "OK" },
@@ -157,8 +185,9 @@ export class AEPTelemetryExporter {
       }
 
       case "session:terminate": {
-        // Update this session's root span end time
-        const root = rootSpanId ? this.spans.find((s) => s.spanId === rootSpanId && s.traceId === traceId) : undefined;
+        const root = rootSpanId
+          ? this.spans.find((s) => s.spanId === rootSpanId && s.traceId === traceId)
+          : undefined;
         if (root) {
           root.endTimeUnixNano = isoToNano(entry.ts);
           const reason = (entry.data as Record<string, unknown>).reason as string ?? "";
@@ -172,16 +201,13 @@ export class AEPTelemetryExporter {
       case "action:evaluate": {
         const data = entry.data as Record<string, unknown>;
         const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
-
-        // Build attributes, including chain stats if present
+        const decision = data.decision as string ?? "";
         const attrs: Record<string, string | number | boolean> = {
           "aep.action_id": data.actionId as string ?? "",
           "aep.tool": data.tool as string ?? "",
-          "aep.decision": data.decision as string ?? "",
+          "aep.decision": decision,
           "aep.trust_change": 0,
         };
-
-        // Short-circuit chain attributes (added by v2.75 chain runner)
         if (data.steps_total !== undefined) {
           attrs["aep.chain.steps_total"] = data.steps_total as number;
           attrs["aep.chain.steps_evaluated"] = data.steps_evaluated as number ?? 0;
@@ -189,7 +215,6 @@ export class AEPTelemetryExporter {
           attrs["aep.chain.steps_aborted"] = data.steps_aborted as number ?? 0;
           attrs["aep.chain.force_all_preconditions"] = data.force_all_preconditions as boolean ?? false;
         }
-
         this.spans.push({
           traceId,
           spanId,
@@ -201,8 +226,8 @@ export class AEPTelemetryExporter {
           attributes: attrs,
           events: [],
           status: {
-            code: data.decision === "deny" ? "ERROR" : "OK",
-            ...(data.decision === "deny" ? { message: ((data.reasons as string[]) ?? []).join("; ") } : {}),
+            code: decision === "deny" ? "ERROR" : "OK",
+            ...(decision === "deny" ? { message: ((data.reasons as string[]) ?? []).join("; ") } : {}),
           },
         });
         break;
@@ -233,6 +258,29 @@ export class AEPTelemetryExporter {
         break;
       }
 
+      case "action:gate": {
+        const data = entry.data as Record<string, unknown>;
+        const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
+        const approved = data.approved as boolean ?? false;
+        this.spans.push({
+          traceId,
+          spanId,
+          parentSpanId: rootSpanId,
+          name: `aep.gate.${data.tool as string ?? "unknown"}`,
+          kind: "INTERNAL",
+          startTimeUnixNano: isoToNano(entry.ts),
+          endTimeUnixNano: isoToNano(entry.ts),
+          attributes: {
+            "aep.action_id": data.actionId as string ?? "",
+            "aep.tool": data.tool as string ?? "",
+            "aep.approved": approved,
+          },
+          events: [],
+          status: { code: approved ? "OK" : "ERROR" },
+        });
+        break;
+      }
+
       case "recovery:attempt": {
         const data = entry.data as Record<string, unknown>;
         const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
@@ -255,9 +303,10 @@ export class AEPTelemetryExporter {
       }
 
       case "scanner:finding": {
-        // Add as an event on this session's root span
         const data = entry.data as Record<string, unknown>;
-        const root = rootSpanId ? this.spans.find((s) => s.spanId === rootSpanId && s.traceId === traceId) : undefined;
+        const root = rootSpanId
+          ? this.spans.find((s) => s.spanId === rootSpanId && s.traceId === traceId)
+          : undefined;
         root?.events.push({
           name: `scanner.${data.scanner as string ?? "unknown"}`,
           timeUnixNano: isoToNano(entry.ts),
@@ -321,54 +370,106 @@ export class AEPTelemetryExporter {
         break;
       }
 
-      default:
-        // Other entry types are not exported as spans
+      default: {
+        if (!this.options.exportAllTypes) break;
+        const spanId = spanIdFromSeq(entry.seq, `${sessionId}:${entry.hash}`);
+        const isError =
+          entry.type.endsWith(":fail") ||
+          entry.type.endsWith(":reject") ||
+          entry.type.endsWith(":abort") ||
+          entry.type.endsWith(":error") ||
+          entry.type.endsWith(":exhausted") ||
+          entry.type.endsWith(":kill");
+        this.spans.push({
+          traceId,
+          spanId,
+          parentSpanId: rootSpanId,
+          name: `aep.event.${entry.type.replace(/:/g, ".")}`,
+          kind: "INTERNAL",
+          startTimeUnixNano: isoToNano(entry.ts),
+          endTimeUnixNano: isoToNano(entry.ts),
+          attributes: {
+            "aep.entry_type": entry.type,
+            "aep.entry_seq": entry.seq,
+            "aep.entry_hash": entry.hash,
+          },
+          events: [],
+          status: { code: isError ? "ERROR" : "OK" },
+        });
         break;
+      }
     }
   }
 
   /**
-   * Flush all collected spans. Returns the OTLP JSON payload.
-   * In a production integration this would POST to the endpoint.
+   * Flush all collected spans and produce the OTLP JSON payload.
+   * When `transport === "otlp-http"`, validates `endpoint` against SSRF policy via
+   * `egress-address` and POSTs the payload before returning.
    */
-  async flush(): Promise<{ spans: OTELSpan[]; payload: string }> {
+  async flush(): Promise<{ spans: OTELSpan[]; payload: string; httpStatus?: number }> {
     const payload = JSON.stringify({
-      resourceSpans: [{
-        resource: {
-          attributes: [
-            { key: "service.name", value: { stringValue: this.options.serviceName } },
+      resourceSpans: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: this.options.serviceName } },
+            ],
+          },
+          scopeSpans: [
+            {
+              scope: { name: "aep-governance" },
+              spans: this.spans.map((s) => ({
+                traceId: s.traceId,
+                spanId: s.spanId,
+                parentSpanId: s.parentSpanId ?? undefined,
+                name: s.name,
+                kind: s.kind === "INTERNAL" ? 1 : s.kind === "CLIENT" ? 3 : 2,
+                startTimeUnixNano: s.startTimeUnixNano,
+                endTimeUnixNano: s.endTimeUnixNano,
+                attributes: toOtlpAttributes(s.attributes),
+                events: s.events.map((e) => ({
+                  name: e.name,
+                  timeUnixNano: e.timeUnixNano,
+                  attributes: toOtlpAttributes(e.attributes),
+                })),
+                status: { code: s.status.code === "OK" ? 1 : 2, message: s.status.message },
+              })),
+            },
           ],
         },
-        scopeSpans: [{
-          scope: { name: "aep-governance" },
-          spans: this.spans.map((s) => ({
-            traceId: s.traceId,
-            spanId: s.spanId,
-            parentSpanId: s.parentSpanId ?? undefined,
-            name: s.name,
-            kind: s.kind === "INTERNAL" ? 1 : s.kind === "CLIENT" ? 3 : 2,
-            startTimeUnixNano: s.startTimeUnixNano,
-            endTimeUnixNano: s.endTimeUnixNano,
-            attributes: toOtlpAttributes(s.attributes),
-            events: s.events.map((e) => ({
-              name: e.name,
-              timeUnixNano: e.timeUnixNano,
-              attributes: toOtlpAttributes(e.attributes),
-            })),
-            status: { code: s.status.code === "OK" ? 1 : 2, message: s.status.message },
-          })),
-        }],
-      }],
+      ],
     });
 
-    const result = { spans: [...this.spans], payload };
+    const collected = [...this.spans];
+    let httpStatus: number | undefined;
+
+    if (this.options.transport === "otlp-http" && collected.length > 0) {
+      checkUrl(this.options.endpoint, egressPolicyFromEnv());
+      const fetchFn = this.options.fetchImpl ?? ((url, init) => fetch(url, init));
+      const res = await fetchFn(this.options.endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(this.options.headers ?? {}),
+        },
+        body: payload,
+        redirect: "error",
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 10_000),
+      });
+      if (!res.ok) {
+        throw new Error(`OTLP HTTP export failed: HTTP ${res.status}`);
+      }
+      httpStatus = res.status;
+    }
+
     this.spans = [];
-    return result;
+    return {
+      spans: collected,
+      payload,
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+    };
   }
 
-  /**
-   * Get collected spans without flushing.
-   */
   getSpans(): readonly OTELSpan[] {
     return this.spans;
   }

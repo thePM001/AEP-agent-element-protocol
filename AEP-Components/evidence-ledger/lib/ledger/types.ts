@@ -43,7 +43,9 @@ export type LedgerEntryType =
   | "fleet:kill"
   | "chain:evaluate"
   | "schema:validate"
-  | "policy:validate";
+  | "policy:validate"
+  | "offline:merge"
+  | "kernel:bridge";
 
 export interface TokenUsage {
   input: number;
@@ -68,6 +70,8 @@ export interface LedgerEntry {
   stateRef?: string;
   tokens?: TokenUsage;
   cost?: CostRecord;
+  /** Full-field canonical SHA-256 seal covering sessionId, seq, ts, prev, type, data, stateRef, tokens and cost. */
+  entrySeal?: string;
 }
 
 export interface LedgerReport {

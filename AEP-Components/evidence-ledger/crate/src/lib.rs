@@ -1,0 +1,45 @@
+//! AEP 2.9 Component 09 (Evidence Ledger) - Pure-Rust Coupled Double-Helix Dual-DAG Engine.
+//!
+//! 100 % public clean-room discrete mathematics with zero `unsafe_code`:
+//! - Strand A (`EntryDAG`, G_E): content-addressed multi-parent causal evidence vertices.
+//! - Strand B (`VerificationDAG`, G_V): independent attestation vertices with RFC 6962
+//!   Merkle roots, append-only consistency proofs and native ML-DSA-65 / Ed25519 signatures.
+//! - 5-axis finite product-poset coordinates (`causal_depth`, `helical_turn`, `verif_quorum`,
+//!   `actor_vector` and `policy_scope_hash`).
+//! - Read-only Base Node SQLite `lattice_log` anchor bridge, durable rollback journal,
+//!   persistent offline branch merge and verified TSA witness sealing.
+
+pub mod bridge;
+pub mod canonical;
+pub mod crypto;
+pub mod helix;
+pub mod merkle;
+pub mod offline;
+pub mod rollback;
+pub mod store;
+pub mod tsa;
+
+pub use bridge::{
+    anchor_ledger_to_base_node, read_base_node_rows, BaseNodeAnchorOptions, BaseNodeAnchorSummary,
+};
+pub use canonical::{canonical_json_string, deep_canonicalize, sha256_hex, sha256_prefixed};
+pub use crypto::{
+    verify_witness_signature, Ed25519WitnessKey, MlDsaWitnessKey, WitnessSignature, ALG_ED25519,
+    ALG_ML_DSA_65,
+};
+pub use helix::{
+    compute_entry_vertex_id, compute_verif_vertex_id, validate_session_id, CostRecord,
+    EntryAppendInput, EntryVertex, HelicalLedger, HelixCoords, HelixError, HelixVerifyOptions,
+    HelixVerifyReport, TokenUsage, VerificationKind, VerificationRungInput, VerificationVertex,
+    DEFAULT_POLICY_SCOPE_HASH, ENTRY_SCHEMA_V1, VERIF_SCHEMA_V1,
+};
+pub use merkle::{
+    compute_root as rfc6962_compute_root, generate_consistency_proof, generate_inclusion_proof,
+    verify_consistency_proof, verify_inclusion_proof,
+};
+pub use offline::{OfflineBranchEntry, OfflineMergeReport, PersistentOfflineBranch};
+pub use rollback::{
+    CompensationPlan, DurableRollbackJournal, RollbackExecutionOptions, RollbackReceipt,
+};
+pub use store::{resolve_contained_path, HelicalLedgerStore, HelixRecord, StoreError};
+pub use tsa::{seal_tsa_witness, verify_tsa_receipt, SignedTsaReceipt};

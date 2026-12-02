@@ -4,17 +4,43 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/evidence-ledger/",
-  "description": "Merkle evidence ledger, rollback, and quantum timestamps.",
+  "description": "Coupled Double-Helix Dual-DAG evidence ledger (EntryDAG + VerificationDAG), 5-axis product-poset coordinates, RFC 6962 Merkle inclusion and consistency proofs, native ML-DSA-65 + Ed25519 attestations, Base Node lattice_log anchor bridge and durable rollback.",
   "requires": [
     "policy-engine"
   ],
   "capabilities": [
     "ledger:append",
-    "ledger:merkle",
+    "ledger:helix-dual-dag",
+    "ledger:merkle-rfc6962",
+    "ledger:consistency-proof",
+    "ledger:pq-attestation",
+    "ledger:base-node-anchor",
     "ledger:rollback",
+    "ledger:offline-merge",
     "ledger:quantum-ts"
   ],
-  "actions": [],
+  "actions": [
+    {
+      "id": "evidence-ledger:append",
+      "description": "Append a Strand A entry vertex to the Coupled Double-Helix Dual-DAG."
+    },
+    {
+      "id": "evidence-ledger:seal-rung",
+      "description": "Seal a Strand B verification rung with RFC 6962 Merkle root, consistency proof and ML-DSA-65/Ed25519 signature."
+    },
+    {
+      "id": "evidence-ledger:verify-helix",
+      "description": "Verify double-helix acyclicity, product-poset coordinates, RFC 6962 consistency, equivocation freedom and witness quorum."
+    },
+    {
+      "id": "evidence-ledger:anchor-base-node",
+      "description": "Anchor a session evidence frontier to Base Node SQLite action_lattice_events in read-only mode."
+    },
+    {
+      "id": "evidence-ledger:offline-merge",
+      "description": "Merge a verified offline branch into Strand A and seal a Strand B reconciliation rung."
+    }
+  ],
   "setup_hooks": [],
   "resource_requirements": {
     "min_memory_mb": 128,
@@ -23,16 +49,27 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Tamper-evident evidence ledger for agent actions.",
+    "summary": "Coupled Double-Helix Dual-DAG tamper-evident evidence ledger and verification strand for agent sessions.",
     "use_when": [
       "audit trail required",
+      "RFC 6962 append-only consistency proofs",
+      "post-quantum ML-DSA-65 witness attestation",
       "rollback compensation"
     ],
     "avoid_when": [],
-    "pairs_with": []
+    "pairs_with": [
+      "proof-bundle",
+      "telemetry",
+      "intent-ledger",
+      "graph-engine",
+      "model-gateway"
+    ]
   },
   "implementation": {
-    "module": "AEP-Components/evidence-ledger/lib/ledger/ledger.ts"
+    "module": "AEP-Components/evidence-ledger/lib/ledger/helix.ts",
+    "legacy_module": "AEP-Components/evidence-ledger/lib/ledger/ledger.ts",
+    "rust_crate": "AEP-Components/evidence-ledger/crate",
+    "cli": "aep-evidence-ledger"
   },
   "role": "companion"
 }

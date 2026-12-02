@@ -1,26 +1,30 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type { LedgerEntry, LedgerEntryType, LedgerReport, TokenUsage, CostRecord } from "./types.js";
+import { deepCanonicalize } from "./helix.js";
 
 const ZERO_HASH =
   "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-/** BL-01: recursive key-sorted canonicalize for ledger hash chain. */
-function deepCanonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(deepCanonicalize);
-  if (value !== null && typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    const ordered: Record<string, unknown> = {};
-    for (const key of Object.keys(obj).sort()) {
-      ordered[key] = deepCanonicalize(obj[key]);
-    }
-    return ordered;
-  }
-  return value;
-}
-
 const SAFE_SESSION_ID = /^[A-Za-z0-9._-]+$/;
+
+/** Compute full-field canonical seal binding seq, ts, sessionId, prev, type, data, stateRef, tokens and cost. */
+export function computeEntrySeal(sessionId: string, entry: LedgerEntry): string {
+  const payload = deepCanonicalize({
+    sessionId,
+    seq: entry.seq,
+    ts: entry.ts,
+    prev: entry.prev,
+    hash: entry.hash,
+    type: entry.type,
+    data: entry.data,
+    ...(entry.stateRef !== undefined ? { stateRef: entry.stateRef } : {}),
+    ...(entry.tokens !== undefined ? { tokens: entry.tokens } : {}),
+    ...(entry.cost !== undefined ? { cost: entry.cost } : {}),
+  });
+  return `sha256:${createHash("sha256").update(JSON.stringify(payload)).digest("hex")}`;
+}
 
 export class EvidenceLedger {
   private dir: string;
@@ -39,19 +43,32 @@ export class EvidenceLedger {
     clock?: () => Date;
   }) {
     this.dir = options.dir;
-    if (!SAFE_SESSION_ID.test(options.sessionId)) {
+    if (
+      !options.sessionId ||
+      options.sessionId === "." ||
+      options.sessionId === ".." ||
+      !SAFE_SESSION_ID.test(options.sessionId)
+    ) {
       throw new Error("invalid sessionId: must match [A-Za-z0-9._-]+");
     }
     this.sessionId = options.sessionId;
     this.stateProvider = options.stateProvider;
     this.clock = options.clock ?? (() => new Date());
-    this.filePath = join(this.dir, `${this.sessionId}.jsonl`);
 
     if (!existsSync(this.dir)) {
       mkdirSync(this.dir, { recursive: true });
     }
 
-    // If file already exists, load the chain state
+    const resolvedDir = resolve(this.dir);
+    const candidate = resolve(join(resolvedDir, `${this.sessionId}.jsonl`));
+    if (candidate !== resolvedDir && !candidate.startsWith(resolvedDir + sep)) {
+      throw new Error("invalid sessionId: path escapes ledger directory");
+    }
+    if (existsSync(candidate) && lstatSync(candidate).isSymbolicLink()) {
+      throw new Error("symlink ledger file refused (DENY on miss)");
+    }
+    this.filePath = candidate;
+
     if (existsSync(this.filePath)) {
       try {
         const last = this.entries().at(-1);
@@ -60,7 +77,6 @@ export class EvidenceLedger {
           this.prevHash = last.hash;
         }
       } catch (e) {
-        // HIGH: do not silently reset tip over a non-empty corrupt file
         throw new Error(
           `evidence ledger load failed for session ${this.sessionId}: ${e instanceof Error ? e.message : String(e)}`,
           { cause: e },
@@ -72,7 +88,7 @@ export class EvidenceLedger {
   append(
     type: LedgerEntryType,
     data: Record<string, unknown>,
-    options?: { tokens?: TokenUsage; cost?: CostRecord }
+    options?: { tokens?: TokenUsage; cost?: CostRecord },
   ): LedgerEntry {
     this.seq++;
     const ts = this.clock().toISOString();
@@ -81,7 +97,7 @@ export class EvidenceLedger {
     let stateRef: string | undefined;
     if (this.stateProvider) {
       const state = this.stateProvider();
-      stateRef = `sha256:${createHash("sha256").update(JSON.stringify(state)).digest("hex")}`;
+      stateRef = `sha256:${createHash("sha256").update(JSON.stringify(deepCanonicalize(state))).digest("hex")}`;
     }
 
     const entry: LedgerEntry = {
@@ -91,39 +107,84 @@ export class EvidenceLedger {
       prev: this.prevHash,
       type,
       data,
-      ...(stateRef ? { stateRef } : {}),
-      ...(options?.tokens ? { tokens: options.tokens } : {}),
-      ...(options?.cost ? { cost: options.cost } : {}),
+      ...(stateRef !== undefined ? { stateRef } : {}),
+      ...(options?.tokens !== undefined ? { tokens: options.tokens } : {}),
+      ...(options?.cost !== undefined ? { cost: options.cost } : {}),
     };
+    entry.entrySeal = computeEntrySeal(this.sessionId, entry);
 
     appendFileSync(this.filePath, JSON.stringify(entry) + "\n", "utf-8");
     this.prevHash = hash;
     return entry;
   }
 
+  /**
+   * Strictly verify the ledger file: DENY on miss for corrupt JSONL lines, sequence gaps,
+   * broken prev links, payload hash mismatches or full-field `entrySeal` tampering.
+   */
   verify(): { valid: boolean; brokenAt?: number } {
-    const allEntries = this.entries();
-    if (allEntries.length === 0) {
+    if (!existsSync(this.filePath)) {
+      return { valid: true };
+    }
+    const raw = readFileSync(this.filePath, "utf-8");
+    const nonEmptyLines = raw
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (nonEmptyLines.length === 0) {
       return { valid: true };
     }
 
     let expectedPrev = ZERO_HASH;
-    for (const entry of allEntries) {
+    for (let idx = 0; idx < nonEmptyLines.length; idx++) {
+      const line = nonEmptyLines[idx] ?? "";
+      let entry: LedgerEntry;
+      try {
+        entry = JSON.parse(line) as LedgerEntry;
+      } catch {
+        return { valid: false, brokenAt: idx + 1 };
+      }
+
       if (entry.prev !== expectedPrev) {
         return { valid: false, brokenAt: entry.seq };
       }
-      const expectedHash = this.computeHash(
-        entry.prev,
-        entry.type,
-        entry.data
-      );
+      const expectedHash = this.computeHash(entry.prev, entry.type, entry.data);
       if (entry.hash !== expectedHash) {
         return { valid: false, brokenAt: entry.seq };
+      }
+      if (entry.entrySeal !== undefined) {
+        const expectedSeal = computeEntrySeal(this.sessionId, entry);
+        if (entry.entrySeal !== expectedSeal) {
+          return { valid: false, brokenAt: entry.seq };
+        }
       }
       expectedPrev = entry.hash;
     }
 
     return { valid: true };
+  }
+
+  /** Strict reader that throws on any corrupt JSONL line (DENY on miss). */
+  entriesStrict(): LedgerEntry[] {
+    if (!existsSync(this.filePath)) {
+      return [];
+    }
+    const raw = readFileSync(this.filePath, "utf-8");
+    const out: LedgerEntry[] = [];
+    const lines = raw.split("\n");
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx]?.trim() ?? "";
+      if (!line) continue;
+      try {
+        out.push(JSON.parse(line) as LedgerEntry);
+      } catch (err) {
+        throw new Error(
+          `corrupt JSONL line ${idx + 1} in ${this.filePath} (DENY on miss)`,
+          { cause: err },
+        );
+      }
+    }
+    return out;
   }
 
   entries(): LedgerEntry[] {
@@ -135,7 +196,11 @@ export class EvidenceLedger {
     const out: LedgerEntry[] = [];
     for (const line of content.split("\n")) {
       if (!line.trim()) continue;
-      try { out.push(JSON.parse(line) as LedgerEntry); } catch { /* H-20 skip bad line */ }
+      try {
+        out.push(JSON.parse(line) as LedgerEntry);
+      } catch {
+        /* Legacy forgiving reader; use verify() or entriesStrict() for DENY-on-miss integrity. */
+      }
     }
     return out;
   }
@@ -163,9 +228,8 @@ export class EvidenceLedger {
   private computeHash(
     prevHash: string,
     type: string,
-    data: Record<string, unknown>
+    data: Record<string, unknown>,
   ): string {
-    // BL-01: deep-canonical JSON for hash chain stability
     const payload = prevHash + type + JSON.stringify(deepCanonicalize(data));
     const sha = createHash("sha256").update(payload).digest("hex");
     return `sha256:${sha}`;

@@ -163,11 +163,11 @@
         "AEP-Components/proof-bundle",
         "AEP-Components/telemetry"
       ],
-      "readiness_level": "Standalone / Early",
-      "readiness_percent": 40,
-      "readiness_note": "Base Node uses its own SQLite runtime ledger; TypeScript Evidence Ledger is optional and proof-bundle, rollback, offline sync, timestamp queue and telemetry remain standalone modules needing integrity hardening.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 92,
+      "readiness_note": "Pure-Rust aep-evidence-ledger crate and CLI plus TypeScript parity ship Coupled Double-Helix Dual-DAG (EntryDAG + VerificationDAG), 5-axis product-poset coordinates, RFC 6962 Merkle inclusion and consistency proofs, native ML-DSA-65 + Ed25519 attestations, read-only Base Node SQLite anchor bridge, durable rollback and offline merge, hardened ProofBundle and SSRF-checked OTLP exporter, cross-language golden conformance, proptest proofs, TLC-verified TLA+ safety model and Layer 16 E2E proof.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "02.12.2026"
     },
     {
       "number": "10",

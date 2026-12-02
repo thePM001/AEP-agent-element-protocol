@@ -1,4 +1,11 @@
 import { checkUrl, egressPolicyFromEnv } from "../../../egress-address/lib/egress-address.mjs";
+import {
+  canonicalJsonString,
+  verifyWitnessSignature,
+  type HelicalEvidenceLedger,
+  type VerificationVertex,
+  type WitnessSignature,
+} from "./helix.js";
 
 export interface TimestampRequest {
   entryHash: string;
@@ -10,6 +17,96 @@ export interface TimestampQueueOptions {
   tsaUrl?: string;
   batchSize?: number;
   flushIntervalMs?: number;
+  /** When true, refuses local/offline simulated tokens if TSA URL is unset or fails (DENY on miss). */
+  strictTsa?: boolean;
+}
+
+export interface SignedTsaReceipt {
+  tsa_id: string;
+  target_hash: string;
+  issued_at: string;
+  serial: string;
+  token: string;
+  signature: WitnessSignature;
+}
+
+/** Canonical signing payload matching Rust `tsa_signing_payload` byte-for-byte. */
+export function tsaSigningPayload(
+  tsaId: string,
+  targetHash: string,
+  issuedAt: string,
+  serial: string,
+): string {
+  return canonicalJsonString({
+    issued_at: issuedAt,
+    serial,
+    target_hash: targetHash,
+    tsa_id: tsaId,
+  });
+}
+
+/** Strictly verify a signed TSA receipt against pinned authority keys (DENY on miss). */
+export function verifySignedTsaReceipt(
+  receipt: SignedTsaReceipt,
+  expectedTargetHash: string,
+  trustedTsaKeys: Record<string, string>,
+): { valid: boolean; reason?: string } {
+  const tok = receipt.token.trim();
+  if (
+    !tok ||
+    tok.startsWith("local:") ||
+    tok.startsWith("offline:") ||
+    tok.startsWith("tsa-failed:")
+  ) {
+    return { valid: false, reason: `simulated or failed TSA token refused: ${tok}` };
+  }
+  if (receipt.target_hash !== expectedTargetHash) {
+    return {
+      valid: false,
+      reason: `target_hash mismatch: expected ${expectedTargetHash}, got ${receipt.target_hash}`,
+    };
+  }
+  const pinned = trustedTsaKeys[receipt.tsa_id];
+  if (!pinned || pinned.toLowerCase() !== receipt.signature.public_key_hex.toLowerCase()) {
+    return { valid: false, reason: `untrusted TSA authority ${receipt.tsa_id}` };
+  }
+  const payload = tsaSigningPayload(
+    receipt.tsa_id,
+    receipt.target_hash,
+    receipt.issued_at,
+    receipt.serial,
+  );
+  if (!verifyWitnessSignature(payload, receipt.signature)) {
+    return { valid: false, reason: `invalid TSA cryptographic signature from ${receipt.tsa_id}` };
+  }
+  return { valid: true };
+}
+
+/** Seal a verified TSA receipt onto Strand B of a `HelicalEvidenceLedger` as a `tsa_witness` vertex. */
+export function sealTsaWitnessInHelix(
+  helix: HelicalEvidenceLedger,
+  receipt: SignedTsaReceipt,
+  expectedTargetHash: string,
+  trustedTsaKeys: Record<string, string>,
+  rungSignatures: WitnessSignature[] = [],
+): VerificationVertex {
+  const check = verifySignedTsaReceipt(receipt, expectedTargetHash, trustedTsaKeys);
+  if (!check.valid) {
+    throw new Error(`TSA witness verification failed (DENY on miss): ${check.reason ?? "invalid"}`);
+  }
+  return helix.sealVerificationRung({
+    ts: receipt.issued_at,
+    kind: "tsa_witness",
+    witness_id: receipt.tsa_id,
+    metadata: {
+      issued_at: receipt.issued_at,
+      serial: receipt.serial,
+      target_hash: receipt.target_hash,
+      token: receipt.token,
+      tsa_id: receipt.tsa_id,
+    },
+    signatures: rungSignatures,
+  });
 }
 
 /** HTTP client shape used for TSA requests. */
@@ -38,6 +135,7 @@ export class TimestampQueue {
       tsaUrl: options?.tsaUrl ?? "",
       batchSize: options?.batchSize ?? 10,
       flushIntervalMs: options?.flushIntervalMs ?? 5000,
+      strictTsa: options?.strictTsa ?? false,
     };
   }
 
@@ -55,8 +153,7 @@ export class TimestampQueue {
         req.token = token;
         this.processed.set(req.entryHash, token);
       } catch (err) {
-        // H-21: if TSA URL is configured, do not silently mint offline tokens
-        if (this.options.tsaUrl) {
+        if (this.options.tsaUrl || this.options.strictTsa) {
           const msg = err instanceof Error ? err.message : String(err);
           this.processed.set(req.entryHash, "tsa-failed:" + msg.slice(0, 80));
         } else {
@@ -92,6 +189,9 @@ export class TimestampQueue {
 
   private async requestTimestamp(hash: string): Promise<string> {
     if (!this.options.tsaUrl) {
+      if (this.options.strictTsa) {
+        throw new Error("strictTsa enabled without configured tsaUrl (DENY on miss)");
+      }
       const { createHash } = await import("node:crypto");
       const token = createHash("sha256")
         .update(hash + this.now().toString())
@@ -100,7 +200,6 @@ export class TimestampQueue {
     }
 
     const { createHash } = await import("node:crypto");
-    // Validate TSA URL against SSRF policy (blocks loopback, private, link-local, userinfo, non-http/https)
     checkUrl(this.options.tsaUrl, egressPolicyFromEnv());
     const body = JSON.stringify({
       hash,

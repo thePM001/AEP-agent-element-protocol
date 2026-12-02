@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aep.newlisbon.agency/schemas/evidence-helix-v1.json",
+  "title": "AEP 2.9 Coupled Double-Helix Dual-DAG Evidence Record",
+  "description": "Schema for Strand A EntryVertex and Strand B VerificationVertex records persisted by aep-evidence-ledger and HelicalEvidenceLedger.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "strand",
+        "schema",
+        "vertex_id",
+        "session_id",
+        "seq",
+        "ts",
+        "actor_id",
+        "entry_type",
+        "parents",
+        "data",
+        "coords"
+      ],
+      "properties": {
+        "strand": { "const": "entry" },
+        "schema": { "const": "aep.evidence.helix.entry.v1" },
+        "vertex_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "session_id": { "type": "string", "minLength": 1 },
+        "seq": { "type": "integer", "minimum": 1 },
+        "ts": { "type": "string", "format": "date-time" },
+        "actor_id": { "type": "string", "minLength": 1 },
+        "entry_type": { "type": "string", "minLength": 1 },
+        "parents": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        },
+        "anchor_verif_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "compensates_vertex_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "data": {},
+        "state_ref": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "coords": {
+          "type": "object",
+          "required": [
+            "causal_depth",
+            "helical_turn",
+            "verif_quorum",
+            "actor_vector",
+            "policy_scope_hash"
+          ],
+          "properties": {
+            "causal_depth": { "type": "integer", "minimum": 1 },
+            "helical_turn": { "type": "integer", "minimum": 0 },
+            "verif_quorum": { "type": "integer", "minimum": 0 },
+            "actor_vector": {
+              "type": "object",
+              "additionalProperties": { "type": "integer", "minimum": 0 }
+            },
+            "policy_scope_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "strand",
+        "schema",
+        "verif_id",
+        "session_id",
+        "rung_seq",
+        "helical_turn",
+        "ts",
+        "kind",
+        "verif_parents",
+        "entry_frontier",
+        "covered_count",
+        "merkle_root",
+        "consistency_proof",
+        "witness_id",
+        "metadata",
+        "signatures"
+      ],
+      "properties": {
+        "strand": { "const": "verification" },
+        "schema": { "const": "aep.evidence.helix.verif.v1" },
+        "verif_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "session_id": { "type": "string", "minLength": 1 },
+        "rung_seq": { "type": "integer", "minimum": 1 },
+        "helical_turn": { "type": "integer", "minimum": 1 },
+        "ts": { "type": "string", "format": "date-time" },
+        "kind": {
+          "enum": [
+            "merkle_checkpoint",
+            "pq_attestation",
+            "base_node_anchor",
+            "tsa_witness",
+            "rollback_audit"
+          ]
+        },
+        "verif_parents": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        },
+        "entry_frontier": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        },
+        "covered_count": { "type": "integer", "minimum": 1 },
+        "merkle_root": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "consistency_proof": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        },
+        "witness_id": { "type": "string", "minLength": 1 },
+        "metadata": {},
+        "signatures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["algorithm", "witness_id", "public_key_hex", "signature_hex"],
+            "properties": {
+              "algorithm": { "enum": ["ML-DSA-65", "Ed25519"] },
+              "witness_id": { "type": "string", "minLength": 1 },
+              "public_key_hex": { "type": "string", "pattern": "^[0-9a-fA-F]+$" },
+              "signature_hex": { "type": "string", "pattern": "^[0-9a-fA-F]+$" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

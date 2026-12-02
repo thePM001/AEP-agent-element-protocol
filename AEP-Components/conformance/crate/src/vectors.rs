@@ -28,6 +28,7 @@ pub const SUITES: &[&str] = &[
     "dock-deny",
     "dock-request",
     "dock-socket",
+    "evidence-ledger-helix",
     "intent-ledger-geometry",
     "mesh-mode",
     "writing",
@@ -468,6 +469,265 @@ fn intent_ledger_geometry(case: &Case) -> Result<Value, String> {
     }
 }
 
+fn evidence_ledger_helix(case: &Case) -> Result<Value, String> {
+    let kind = case
+        .input
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{}: missing kind", case.id))?;
+    match kind {
+        "session_id_guard" => {
+            let sid = case.input["session_id"].as_str().unwrap_or("");
+            Ok(json!({
+                "valid": aep_evidence_ledger::validate_session_id(sid).is_ok()
+            }))
+        }
+        "rfc6962_tail_guard" => {
+            let leaves: Vec<String> = case.input["leaves"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let root = aep_evidence_ledger::rfc6962_compute_root(&leaves);
+            let mut dup = leaves.clone();
+            if let Some(last) = leaves.last().cloned() {
+                dup.push(last);
+            }
+            let dup_root = aep_evidence_ledger::rfc6962_compute_root(&dup);
+            let all_ok = leaves.iter().enumerate().all(|(i, leaf)| {
+                aep_evidence_ledger::generate_inclusion_proof(&leaves, i)
+                    .map(|p| aep_evidence_ledger::verify_inclusion_proof(leaf, &p, &root))
+                    .unwrap_or(false)
+            });
+            Ok(json!({
+                "root_len": root.len(),
+                "tail_dup_differs": root != dup_root,
+                "all_inclusion_proofs_valid": all_ok,
+            }))
+        }
+        "rfc6962_consistency" => {
+            let leaves: Vec<String> = case.input["leaves"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let old_size = case.input["old_size"].as_u64().unwrap_or(0) as usize;
+            let old_root = aep_evidence_ledger::rfc6962_compute_root(&leaves[..old_size]);
+            let new_root = aep_evidence_ledger::rfc6962_compute_root(&leaves);
+            let proof = aep_evidence_ledger::generate_consistency_proof(&leaves, old_size)
+                .ok_or_else(|| "consistency proof failed".to_string())?;
+            let valid = aep_evidence_ledger::verify_consistency_proof(
+                &old_root,
+                old_size,
+                &new_root,
+                leaves.len(),
+                &proof,
+            );
+            let mut bad_old = old_root.clone();
+            let rep = if bad_old.starts_with('0') { "1" } else { "0" };
+            bad_old.replace_range(0..1, rep);
+            let tampered_rejected = !aep_evidence_ledger::verify_consistency_proof(
+                &bad_old,
+                old_size,
+                &new_root,
+                leaves.len(),
+                &proof,
+            );
+            Ok(json!({
+                "valid": valid,
+                "tampered_old_root_rejected": tampered_rejected,
+            }))
+        }
+        "helix_lifecycle" => {
+            let sid = case.input["session_id"].as_str().unwrap_or("conformance");
+            let max_pitch = case.input["max_pitch"].as_u64().map(|v| v as usize);
+            let mut ledger = aep_evidence_ledger::HelicalLedger::new(sid, max_pitch)
+                .map_err(|e| e.to_string())?;
+            let e1 = ledger
+                .append_entry(aep_evidence_ledger::EntryAppendInput {
+                    ts: "2026-12-02T08:00:00.000Z".into(),
+                    actor_id: "agent-a".into(),
+                    entry_type: "session:start".into(),
+                    parents: None,
+                    anchor_verif_id: None,
+                    compensates_vertex_id: None,
+                    data: json!({"policy": "strict"}),
+                    state_ref: None,
+                    tokens: None,
+                    cost: None,
+                    policy_scope_hash: None,
+                })
+                .map_err(|e| e.to_string())?;
+            let _e2a = ledger
+                .append_entry(aep_evidence_ledger::EntryAppendInput {
+                    ts: "2026-12-02T08:00:01.000Z".into(),
+                    actor_id: "agent-a".into(),
+                    entry_type: "action:evaluate".into(),
+                    parents: Some(vec![e1.vertex_id.clone()]),
+                    anchor_verif_id: None,
+                    compensates_vertex_id: None,
+                    data: json!({"decision": "allow"}),
+                    state_ref: None,
+                    tokens: Some(aep_evidence_ledger::TokenUsage {
+                        input: 10,
+                        output: 5,
+                        total: 15,
+                    }),
+                    cost: None,
+                    policy_scope_hash: None,
+                })
+                .map_err(|e| e.to_string())?;
+            let _e2b = ledger
+                .append_entry(aep_evidence_ledger::EntryAppendInput {
+                    ts: "2026-12-02T08:00:01.500Z".into(),
+                    actor_id: "agent-b".into(),
+                    entry_type: "model:call".into(),
+                    parents: Some(vec![e1.vertex_id.clone()]),
+                    anchor_verif_id: None,
+                    compensates_vertex_id: None,
+                    data: json!({"provider": "local"}),
+                    state_ref: None,
+                    tokens: None,
+                    cost: None,
+                    policy_scope_hash: None,
+                })
+                .map_err(|e| e.to_string())?;
+            let equiv_rejected = ledger
+                .append_entry(aep_evidence_ledger::EntryAppendInput {
+                    ts: "2026-12-02T08:00:01.600Z".into(),
+                    actor_id: "agent-a".into(),
+                    entry_type: "action:evaluate".into(),
+                    parents: Some(vec![e1.vertex_id.clone()]),
+                    anchor_verif_id: None,
+                    compensates_vertex_id: None,
+                    data: json!({"decision": "forged-fork"}),
+                    state_ref: None,
+                    tokens: None,
+                    cost: None,
+                    policy_scope_hash: None,
+                })
+                .is_err();
+            let _r1 = ledger
+                .seal_verification_rung(aep_evidence_ledger::VerificationRungInput {
+                    ts: "2026-12-02T08:00:02.000Z".into(),
+                    kind: aep_evidence_ledger::VerificationKind::MerkleCheckpoint,
+                    witness_id: "witness-1".into(),
+                    entry_frontier: None,
+                    verif_parents: None,
+                    metadata: json!({"turn": 1}),
+                    signatures: Vec::new(),
+                })
+                .map_err(|e| e.to_string())?;
+            let _e3 = ledger
+                .append_entry(aep_evidence_ledger::EntryAppendInput {
+                    ts: "2026-12-02T08:00:03.000Z".into(),
+                    actor_id: "agent-a".into(),
+                    entry_type: "workflow:phase_verdict".into(),
+                    parents: None,
+                    anchor_verif_id: None,
+                    compensates_vertex_id: None,
+                    data: json!({"joined": true}),
+                    state_ref: None,
+                    tokens: None,
+                    cost: None,
+                    policy_scope_hash: None,
+                })
+                .map_err(|e| e.to_string())?;
+            let _r2 = ledger
+                .seal_verification_rung(aep_evidence_ledger::VerificationRungInput {
+                    ts: "2026-12-02T08:00:04.000Z".into(),
+                    kind: aep_evidence_ledger::VerificationKind::MerkleCheckpoint,
+                    witness_id: "witness-2".into(),
+                    entry_frontier: None,
+                    verif_parents: None,
+                    metadata: json!({"turn": 2}),
+                    signatures: Vec::new(),
+                })
+                .map_err(|e| e.to_string())?;
+
+            let rep = ledger.verify_helix(&aep_evidence_ledger::HelixVerifyOptions::default());
+
+            let mut t_tok = ledger.clone();
+            t_tok.entries[1].tokens = Some(aep_evidence_ledger::TokenUsage {
+                input: 999,
+                output: 999,
+                total: 1998,
+            });
+            let tok_rejected = !t_tok
+                .verify_helix(&aep_evidence_ledger::HelixVerifyOptions::default())
+                .valid;
+
+            let mut t_ts = ledger.clone();
+            t_ts.entries[0].ts = "2099-01-01T00:00:00.000Z".into();
+            let ts_rejected = !t_ts
+                .verify_helix(&aep_evidence_ledger::HelixVerifyOptions::default())
+                .valid;
+
+            Ok(json!({
+                "valid": rep.valid,
+                "acyclic_union": rep.acyclic_union,
+                "entry_count": rep.entry_count,
+                "verif_count": rep.verif_count,
+                "unverified_pitch": rep.unverified_pitch,
+                "latest_helical_turn": rep.latest_helical_turn,
+                "max_causal_depth": rep.max_causal_depth,
+                "tampered_tokens_rejected": tok_rejected,
+                "tampered_ts_rejected": ts_rejected,
+                "equivocation_rejected": equiv_rejected,
+            }))
+        }
+        "helix_pitch_overflow" => {
+            let sid = case.input["session_id"].as_str().unwrap_or("pitch");
+            let max_pitch = case.input["max_pitch"].as_u64().map(|v| v as usize);
+            let mut ledger = aep_evidence_ledger::HelicalLedger::new(sid, max_pitch)
+                .map_err(|e| e.to_string())?;
+            for i in 0..2 {
+                let _ = ledger
+                    .append_entry(aep_evidence_ledger::EntryAppendInput {
+                        ts: format!("2026-12-02T08:00:0{i}.000Z"),
+                        actor_id: "agent-a".into(),
+                        entry_type: "action:evaluate".into(),
+                        parents: None,
+                        anchor_verif_id: None,
+                        compensates_vertex_id: None,
+                        data: json!({"i": i}),
+                        state_ref: None,
+                        tokens: None,
+                        cost: None,
+                        policy_scope_hash: None,
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+            let third_refused = ledger
+                .append_entry(aep_evidence_ledger::EntryAppendInput {
+                    ts: "2026-12-02T08:00:03.000Z".into(),
+                    actor_id: "agent-a".into(),
+                    entry_type: "action:evaluate".into(),
+                    parents: None,
+                    anchor_verif_id: None,
+                    compensates_vertex_id: None,
+                    data: json!({"i": 2}),
+                    state_ref: None,
+                    tokens: None,
+                    cost: None,
+                    policy_scope_hash: None,
+                })
+                .is_err();
+            Ok(json!({ "third_entry_refused": third_refused }))
+        }
+        other => Err(format!(
+            "{}: unknown evidence-ledger-helix kind {other}",
+            case.id
+        )),
+    }
+}
+
 /// The kernel answer of one case.
 pub fn kernel_answer(case: &Case) -> Result<Value, String> {
     match case.suite.as_str() {
@@ -476,6 +736,7 @@ pub fn kernel_answer(case: &Case) -> Result<Value, String> {
         "dock-request" => dock_request(case),
         "dock-answer" => dock_answer(case),
         "dock-deny" => dock_deny(case),
+        "evidence-ledger-helix" => evidence_ledger_helix(case),
         "intent-ledger-geometry" => intent_ledger_geometry(case),
         "mesh-mode" => mesh_mode(case),
         "writing" => writing(case),

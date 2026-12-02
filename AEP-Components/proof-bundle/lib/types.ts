@@ -2,6 +2,7 @@ import type { AgentIdentity } from "../../identity/lib/types.js";
 import type { CovenantSpec } from "../../covenant/lib/types.js";
 import type { SessionReport } from "../../session/lib/session.js";
 import type { TaskTree } from "../../decomposition/lib/types.js";
+import type { WitnessSignature } from "../../evidence-ledger/lib/ledger/helix.js";
 
 export interface ReliabilityIndex {
   hardComplianceRate: number;
@@ -37,6 +38,17 @@ export const ML_RELIABILITY_WEIGHTS: ReliabilityWeights = {
   ml: 4 / 17,
 };
 
+export interface HelicalBundleProof {
+  rfc6962Root: string;
+  latestVerifId: string | null;
+  latestHelicalTurn: number;
+  effectiveQuorum: number;
+  previousRoot?: string;
+  previousSize?: number;
+  consistencyProof?: string[];
+  pqSignature?: WitnessSignature;
+}
+
 export interface ProofBundle {
   bundleId: string;
   version: "2.9.0";
@@ -52,6 +64,7 @@ export interface ProofBundle {
   signature: string;
   taskTree?: TaskTree | null;
   reliabilityIndex?: ReliabilityIndex;
+  helicalProof?: HelicalBundleProof;
 }
 
 export interface BundleVerification {
@@ -62,5 +75,8 @@ export interface BundleVerification {
   identityExpired: boolean;
   ledgerHashMatch: boolean | null;
   merkleRootMatch: boolean | null;
+  helicalValid?: boolean;
+  consistencyValid?: boolean;
+  pqSignatureValid?: boolean;
   errors: string[];
 }

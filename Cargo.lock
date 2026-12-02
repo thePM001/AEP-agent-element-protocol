@@ -236,6 +236,7 @@ dependencies = [
  "aep-admit-live-dock",
  "aep-agentmesh",
  "aep-base-node",
+ "aep-evidence-ledger",
  "aep-intent-ledger",
  "aep-lattice-channel",
  "aep-lattice-crypto",
@@ -328,6 +329,7 @@ dependencies = [
  "aep-covenant",
  "aep-envelope",
  "aep-evaluation-chain",
+ "aep-evidence-ledger",
  "aep-graph-engine",
  "aep-intent-ledger",
  "aep-lattice-crypto",
@@ -373,6 +375,24 @@ dependencies = [
  "aep-kernel-types",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-evidence-ledger"
+version = "2.9.0"
+dependencies = [
+ "aep-lattice-crypto",
+ "base64",
+ "clap",
+ "hex",
+ "proptest",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

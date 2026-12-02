@@ -741,6 +741,10 @@ fn run_main() -> Result<(), String> {
     // Content Scanners stage backed by aep-scanners and aep-envelope scanner.bundle wall.
     let (scanners_refuse, scanners_pass, scanners_ok) = scanners_stage(&ctx, &kernel, now_ms);
 
+    // Evidence Ledger stage: Coupled Double-Helix Dual-DAG, RFC 6962 consistency, ML-DSA-65 witness,
+    // metadata tamper denial, equivocation refusal and Base Node SQLite anchor verification.
+    let (el_refuse, el_pass, el_ok) = evidence_ledger_stage(&ctx)?;
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -875,7 +879,16 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(admit_refuse);
     refuse_steps.push(il_refuse);
     refuse_steps.push(scanners_refuse);
-    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok && admit_ok && il_ok && scanners_ok;
+    refuse_steps.push(el_refuse);
+    ok &= caw_ok
+        && graph_ok
+        && mg_ok
+        && mesh_ok
+        && env_ok
+        && admit_ok
+        && il_ok
+        && scanners_ok
+        && el_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -1021,6 +1034,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(admit_pass);
     pass_steps.push(il_pass);
     pass_steps.push(scanners_pass);
+    pass_steps.push(el_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -2141,6 +2155,214 @@ fn scanners_stage(ctx: &Ctx, kernel: &Kernel, ts_ms: i64) -> (Step, Step, bool) 
     (refuse_step, pass_step, ok)
 }
 
+/// Layer 16: Evidence Ledger refuse-then-pass Coupled Double-Helix Dual-DAG verification
+/// proving dot-segment containment, corrupt-line DENY on miss, metadata tamper refusal,
+/// equivocation detection, RFC 6962 consistency and ML-DSA-65 + Ed25519 rung sealing.
+fn evidence_ledger_stage(ctx: &Ctx) -> Result<(Step, Step, bool), String> {
+    const LABEL: &str = "16 evidence ledger";
+    let el_dir = ctx.run_dir.join("evidence-ledger-stage");
+    fs::create_dir_all(&el_dir).map_err(|e| format!("create evidence ledger stage dir: {e}"))?;
+
+    let mut ok = true;
+
+    // 1. Refuse path: dot-segment escape, same-actor equivocation, metadata tamper and corrupt JSONL line.
+    let escape_refused = aep_evidence_ledger::HelicalLedgerStore::open(&el_dir, "..").is_err();
+
+    let mut helix = aep_evidence_ledger::HelicalLedger::new("e2e-helix-session", Some(4))
+        .map_err(|e| format!("init helix: {e}"))?;
+    let e1 = helix
+        .append_entry(aep_evidence_ledger::EntryAppendInput {
+            ts: "2026-12-02T08:00:00.000Z".into(),
+            actor_id: "e2e-agent-a".into(),
+            entry_type: "session:start".into(),
+            parents: None,
+            anchor_verif_id: None,
+            compensates_vertex_id: None,
+            data: serde_json::json!({"scene": ctx.attach_scene}),
+            state_ref: None,
+            tokens: None,
+            cost: None,
+            policy_scope_hash: None,
+        })
+        .map_err(|e| format!("append e1: {e}"))?;
+    let _e2a = helix
+        .append_entry(aep_evidence_ledger::EntryAppendInput {
+            ts: "2026-12-02T08:00:01.000Z".into(),
+            actor_id: "e2e-agent-a".into(),
+            entry_type: "action:evaluate".into(),
+            parents: Some(vec![e1.vertex_id.clone()]),
+            anchor_verif_id: None,
+            compensates_vertex_id: None,
+            data: serde_json::json!({"decision": "allow"}),
+            state_ref: None,
+            tokens: Some(aep_evidence_ledger::TokenUsage {
+                input: 12,
+                output: 8,
+                total: 20,
+            }),
+            cost: None,
+            policy_scope_hash: None,
+        })
+        .map_err(|e| format!("append e2a: {e}"))?;
+    let _e2b = helix
+        .append_entry(aep_evidence_ledger::EntryAppendInput {
+            ts: "2026-12-02T08:00:01.500Z".into(),
+            actor_id: "e2e-agent-b".into(),
+            entry_type: "model:call".into(),
+            parents: Some(vec![e1.vertex_id.clone()]),
+            anchor_verif_id: None,
+            compensates_vertex_id: None,
+            data: serde_json::json!({"provider": "local"}),
+            state_ref: None,
+            tokens: None,
+            cost: None,
+            policy_scope_hash: None,
+        })
+        .map_err(|e| format!("append e2b: {e}"))?;
+
+    let equiv_refused = helix
+        .append_entry(aep_evidence_ledger::EntryAppendInput {
+            ts: "2026-12-02T08:00:01.600Z".into(),
+            actor_id: "e2e-agent-a".into(),
+            entry_type: "action:evaluate".into(),
+            parents: Some(vec![e1.vertex_id.clone()]),
+            anchor_verif_id: None,
+            compensates_vertex_id: None,
+            data: serde_json::json!({"decision": "forged-fork"}),
+            state_ref: None,
+            tokens: None,
+            cost: None,
+            policy_scope_hash: None,
+        })
+        .is_err();
+
+    let mut tampered = helix.clone();
+    tampered.entries[1].tokens = Some(aep_evidence_ledger::TokenUsage {
+        input: 999,
+        output: 999,
+        total: 1998,
+    });
+    let tamper_refused = !tampered
+        .verify_helix(&aep_evidence_ledger::HelixVerifyOptions::default())
+        .valid;
+
+    let corrupt_store = aep_evidence_ledger::HelicalLedgerStore::open(&el_dir, "corrupt-probe")
+        .map_err(|e| format!("open corrupt store: {e}"))?;
+    fs::write(corrupt_store.path(), "{not_json\n")
+        .map_err(|e| format!("write corrupt probe: {e}"))?;
+    let corrupt_refused = corrupt_store.load(None).is_err();
+
+    let refuse_step = if escape_refused && equiv_refused && tamper_refused && corrupt_refused {
+        Step::refuse(
+            LABEL,
+            String::from(
+                "dot-segment escape, same-actor equivocation, token metadata tampering and corrupt JSONL line all returned DENY on miss",
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "refuse checks incomplete (escape={escape_refused} equiv={equiv_refused} tamper={tamper_refused} corrupt={corrupt_refused})"
+            ),
+        )
+    };
+
+    // 2. Pass path: seal ML-DSA-65 Rung 1, append anchored join entry, seal Ed25519 Rung 2 with RFC 6962 consistency proof and reload atomically.
+    let pq_key = aep_evidence_ledger::MlDsaWitnessKey::generate("e2e-pq-witness");
+    let r1 = helix
+        .seal_verification_rung(aep_evidence_ledger::VerificationRungInput {
+            ts: "2026-12-02T08:00:02.000Z".into(),
+            kind: aep_evidence_ledger::VerificationKind::PqAttestation,
+            witness_id: "e2e-pq-witness".into(),
+            entry_frontier: None,
+            verif_parents: None,
+            metadata: serde_json::json!({"turn": 1}),
+            signatures: Vec::new(),
+        })
+        .map_err(|e| format!("seal r1: {e}"))?;
+    let pq_sig = pq_key
+        .sign(r1.verif_id.as_bytes())
+        .map_err(|e| format!("pq sign r1: {e}"))?;
+    helix
+        .attach_signature(&r1.verif_id, pq_sig)
+        .map_err(|e| format!("attach pq sig: {e}"))?;
+
+    let _join = helix
+        .append_entry(aep_evidence_ledger::EntryAppendInput {
+            ts: "2026-12-02T08:00:03.000Z".into(),
+            actor_id: "e2e-agent-a".into(),
+            entry_type: "workflow:phase_verdict".into(),
+            parents: None,
+            anchor_verif_id: None,
+            compensates_vertex_id: None,
+            data: serde_json::json!({"joined": true}),
+            state_ref: None,
+            tokens: None,
+            cost: None,
+            policy_scope_hash: None,
+        })
+        .map_err(|e| format!("append join: {e}"))?;
+
+    let ed_key = aep_evidence_ledger::Ed25519WitnessKey::generate("e2e-ed-witness")
+        .map_err(|e| format!("ed keygen: {e}"))?;
+    let r2 = helix
+        .seal_verification_rung(aep_evidence_ledger::VerificationRungInput {
+            ts: "2026-12-02T08:00:04.000Z".into(),
+            kind: aep_evidence_ledger::VerificationKind::MerkleCheckpoint,
+            witness_id: "e2e-ed-witness".into(),
+            entry_frontier: None,
+            verif_parents: None,
+            metadata: serde_json::json!({"turn": 2}),
+            signatures: Vec::new(),
+        })
+        .map_err(|e| format!("seal r2: {e}"))?;
+    let ed_sig = ed_key
+        .sign(r2.verif_id.as_bytes())
+        .map_err(|e| format!("ed sign r2: {e}"))?;
+    helix
+        .attach_signature(&r2.verif_id, ed_sig)
+        .map_err(|e| format!("attach ed sig: {e}"))?;
+
+    let store = aep_evidence_ledger::HelicalLedgerStore::open(&el_dir, "e2e-helix-session")
+        .map_err(|e| format!("open store: {e}"))?;
+    store
+        .save_atomic(&helix)
+        .map_err(|e| format!("save atomic: {e}"))?;
+    let reloaded = store
+        .load(Some(4))
+        .map_err(|e| format!("reload store: {e}"))?;
+
+    let mut anchors = std::collections::BTreeMap::new();
+    anchors.insert("e2e-pq-witness".to_string(), pq_key.public_hex);
+    anchors.insert("e2e-ed-witness".to_string(), ed_key.public_hex);
+    let report = reloaded.verify_helix(&aep_evidence_ledger::HelixVerifyOptions {
+        max_unverified_pitch: Some(4),
+        min_quorum: 3,
+        trusted_witness_keys: anchors,
+        require_signatures: true,
+    });
+
+    let pass_step = if report.valid && report.acyclic_union && report.effective_quorum >= 3 {
+        Step::pass(
+            LABEL,
+            format!(
+                "coupled double-helix verified (entries={} verifs={} turn={} quorum={} RFC 6962 consistency and ML-DSA-65/Ed25519 valid)",
+                report.entry_count, report.verif_count, report.latest_helical_turn, report.effective_quorum
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!("double-helix verification failed: {:?}", report.errors),
+        )
+    };
+
+    Ok((refuse_step, pass_step, ok))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2416,5 +2638,25 @@ mod tests {
             .iter()
             .any(|l| l.contains("scanner.bundle")));
         assert!(pass_step.lines.iter().any(|l| l.contains("clean")));
+    }
+
+    #[test]
+    fn evidence_ledger_stage_refuses_tamper_equivocation_and_passes_signed_double_helix() {
+        let mut ctx = test_ctx();
+        let dir =
+            std::env::temp_dir().join(format!("aep-e2e-evidence-ledger-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ctx.run_dir = dir.clone();
+        let (refuse_step, pass_step, ok) = evidence_ledger_stage(&ctx).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("coupled double-helix verified")));
     }
 }

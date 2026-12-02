@@ -1,38 +1,25 @@
-# AEP Merkle-Tree Audit Records
+# AEP RFC 6962 Merkle Audit Records
 
-Extends the SHA-256 evidence ledger with Merkle proofs for tamper-evident decision records.
+Extends the AEP 2.9 Coupled Double-Helix Dual-DAG Evidence Ledger with RFC 6962 domain-separated Merkle inclusion and append-only consistency proofs.
 
 ## Architecture
 
-Each audit entry is hashed with SHA-256. Entries are organized into a Merkle tree:
-- Leaf nodes: individual audit entries
-- Branch nodes: SHA-256(left_child + right_child)
-- Root: single hash proving integrity of entire ledger
+Every Strand A `EntryVertex` is hashed with domain separation:
+- Empty tree: `SHA-256("")`
+- Leaf nodes: `SHA-256(0x00 || leaf_utf8_bytes)`
+- Branch nodes: `SHA-256(0x01 || left_32_bytes || right_32_bytes)` split at the largest power of two strictly smaller than the subtree size (zero odd-tail duplication)
 
-## Proof Generation
+## Inclusion and Consistency Proofs
 
-For any entry in the ledger, a Merkle proof can be generated:
-- The entry's hash
-- The sibling hashes on the path to the root
-- The root hash
+- **Inclusion proof (`merkle-proof`):** proves membership of any leaf at index `i` against a Strand B `merkle_root`.
+- **Append-only consistency proof (`consistency-proof`):** proves via RFC 6962 Section 2.1.4.2 that an earlier audited prefix (`old_size`, `old_root`) is an unmodified prefix of a newer frontier (`new_size`, `new_root`).
 
-Anyone can verify the entry is authentic by recomputing the path.
-
-## Export Format
-
-Compatible audit log format for enterprise integration:
-```
-{
- "version": "2.7",
- "root_hash": "sha256:...",
- "entries": [...],
- "merkle_proofs": [...]
-}
-```
-
-## Verification
+## Verification CLI
 
 ```bash
-aep verify-chain --from <entry_id> --to <entry_id>
+aep-evidence-ledger verify-helix --dir <dir> --session-id <session>
+aep-evidence-ledger merkle-proof --dir <dir> --session-id <session> --index 0
+aep-evidence-ledger consistency-proof --dir <dir> --session-id <session> --old-size 2
 ```
+
 Part of the AEP 2.9 release line.

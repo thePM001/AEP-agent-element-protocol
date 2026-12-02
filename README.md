@@ -119,7 +119,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 06 | GAP | Active - Partial | 65 % | Governed Agentic Programming, the instruction language of every policy and agent profile | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
 | 07 | dynAEP | Active - Partial | 40 % | The runtime for time rules and causal event order, with the hyperlattice as its policy wrap | `AEP-Components/dynAEP/` | [README](AEP-Components/dynAEP/README.md) |
 | 08 | Lattice Channels | Active - Hardening | 80 % | The encrypted transport on which every message travels to the Base Node as a sealed capsule | `AEP-Components/lattice-channels/` | [README](AEP-Components/lattice-channels/README.md) |
-| 09 | Evidence Ledger | Standalone / Early | 40 % | The hash chained audit record with Merkle proofs for a later reader to verify | `AEP-Components/evidence-ledger/` | [README](AEP-Components/evidence-ledger/README.md) |
+| 09 | Evidence Ledger | Active - Hardening | 92 % | Coupled Double-Helix Dual-DAG audit and attestation layer (EntryDAG + VerificationDAG), 5-axis product-poset coordinates, RFC 6962 Merkle consistency proofs, native ML-DSA-65 + Ed25519 witnesses and read-only Base Node anchor bridge | `AEP-Components/evidence-ledger/` | [README](AEP-Components/evidence-ledger/README.md) |
 | 10 | Base Node Pulse | Active - Hardening | 80 % | The compiled 1000 ms interval, which freezes a capsule at its seal before the checks run | `AEP-Components/base-node-pulse/` | [README](AEP-Components/base-node-pulse/README.md) |
 | 11 | CAWs | Active - Hardening | 70 % | The host sandboxes in which an agent process runs under the written policy. The Rust CAW runs each command in gVisor, on the host or in the Docker image | `AEP-CAWs-RustGvisor/` | [README](AEP-CAWs-RustGvisor/README.md) |
 | 12 | Scanners | Active - Hardening | 90 % | The content scanners, which read the text of a proposal for secrets, personal data, injection and more | `AEP-Components/scanners/` | [README](AEP-Components/scanners/README.md) |
@@ -393,13 +393,13 @@ flowchart LR
   ROOT --> PB[Proof bundle for a third party]
 ```
 
-**What ships in 2.9:** A SHA-256 hash chain with verification, Merkle trees with proofs for single entries, ML-DSA-65 signatures, a queue for external timestamps, an offline ledger with later sync and a rollback manager with compensation plans. Proof bundles pack a session for a third party and include the reliability index theta. An OpenTelemetry exporter ships with it. The runtime ledger of the kernel is the SQLite lattice log of the Base Node (01) and this component is a capability beside it.
+**What ships in 2.9:** Zero-unsafe pure-Rust workspace crate and CLI `aep-evidence-ledger` plus TypeScript parity implementing a Coupled Double-Helix Dual-DAG (`EntryDAG` braided with `VerificationDAG` over 5-axis product-poset coordinates), RFC 6962 domain-separated Merkle inclusion and append-only consistency proofs, native ML-DSA-65 and Ed25519 witness attestations, read-only Base Node SQLite `lattice_log` anchoring, durable rollback, persistent offline 2-parent merge, verified TSA receipts, hardened `ProofBundle` and SSRF-checked OTLP telemetry export, cross-language golden conformance vectors, Rust `proptest` algebraic proofs, TLC-verified TLA+ safety model and Layer 16 `end-to-end-run` verification. The runtime ledger of the kernel remains the SQLite lattice log of the Base Node (01).
 
-**Readiness vs plan:** Standalone / Early (40 %, estimated by Gemini 4 Neon on 29.11.2026) - Base Node uses its own SQLite runtime ledger; TypeScript Evidence Ledger is optional and proof-bundle, rollback, offline sync, timestamp queue and telemetry remain standalone modules needing integrity hardening.
+**Readiness vs plan:** Active - Hardening (92 %, estimated by Gemini 4 Neon on 02.12.2026) - Pure-Rust `aep-evidence-ledger` crate and CLI plus TypeScript parity ship Coupled Double-Helix Dual-DAG, RFC 6962 inclusion and consistency proofs, native ML-DSA-65 and Ed25519 attestations, read-only Base Node anchor bridge, durable rollback and offline merge, hardened ProofBundle and SSRF-checked OTLP exporter, golden conformance, `proptest` proofs, TLC-verified TLA+ spec and live Layer 16 E2E proof.
 
 **Where it lives:** [`AEP-Components/evidence-ledger/`](AEP-Components/evidence-ledger/), plus `AEP-Components/proof-bundle/` and `AEP-Components/telemetry/`.
 
-**Run and test:** Run `npx vitest run AEP-Components/evidence-ledger AEP-Components/proof-bundle AEP-Components/telemetry` from the repository root. The component README has the detail: [`AEP-Components/evidence-ledger/README.md`](AEP-Components/evidence-ledger/README.md).
+**Run and test:** `cargo test -p aep-evidence-ledger -p aep-conformance -p aep-end-to-end-run` and `npx vitest run AEP-Components/evidence-ledger AEP-Components/proof-bundle AEP-Components/telemetry`. The component README has the detail: [`AEP-Components/evidence-ledger/README.md`](AEP-Components/evidence-ledger/README.md).
 
 ## 10 / Base Node Pulse
 

@@ -4,10 +4,16 @@ import type { ProofBundle, BundleVerification } from "./types.js";
 import { DEFAULT_RELIABILITY_WEIGHTS } from "./types.js";
 import { AgentIdentityManager } from "../../identity/lib/manager.js";
 import type { IdentityVerifyOptions } from "../../identity/lib/types.js";
-import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
+import { MerkleTree, Rfc6962MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
 import { ProofBundleBuilder } from "./builder.js";
 import { verifyCovenantSignature } from "../../covenant/lib/evaluator.js";
 import type { LedgerEntry } from "../../evidence-ledger/lib/ledger/types.js";
+import { computeEntrySeal } from "../../evidence-ledger/lib/ledger/ledger.js";
+import {
+  verifyWitnessSignature,
+  type HelicalEvidenceLedger,
+  type HelixVerifyOptions,
+} from "../../evidence-ledger/lib/ledger/helix.js";
 
 const LEDGER_ZERO_HASH =
   "sha256:0000000000000000000000000000000000000000000000000000000000000000";
@@ -49,25 +55,19 @@ export class ProofBundleVerifier {
       allowSelfSigned: options?.allowSelfSigned ?? this.defaultOptions?.allowSelfSigned ?? false,
     };
 
-    // 1. Verify bundle signature
     const signatureValid = this.verifySignature(bundle);
     if (!signatureValid) {
       errors.push("Bundle signature verification failed.");
     }
 
-    // 2. Verify agent identity signature and trust anchor (DENY on miss)
     const identityValid = AgentIdentityManager.verify(bundle.agent, mergedOptions);
     if (!identityValid) {
       errors.push("Agent identity signature or trust-anchor verification failed.");
     }
 
-    // 3. Verify covenant integrity and signature (if present)
     let covenantValid = true;
     if (bundle.covenant !== null) {
-      if (
-        !bundle.covenant.name ||
-        !Array.isArray(bundle.covenant.rules)
-      ) {
+      if (!bundle.covenant.name || !Array.isArray(bundle.covenant.rules)) {
         covenantValid = false;
         errors.push("Covenant structure is invalid: missing name or rules.");
       } else if (
@@ -81,14 +81,12 @@ export class ProofBundleVerifier {
       }
     }
 
-    // 4. Check agent identity expiration
     const identityExpired = AgentIdentityManager.isExpired(bundle.agent);
     if (identityExpired) {
       errors.push("Agent identity has expired.");
     }
 
-    const valid =
-      signatureValid && identityValid && covenantValid && !identityExpired;
+    const valid = signatureValid && identityValid && covenantValid && !identityExpired;
 
     return {
       valid,
@@ -107,32 +105,27 @@ export class ProofBundleVerifier {
     ledgerPath: string,
     options?: IdentityVerifyOptions,
   ): BundleVerification {
-    // Run all standard checks first
     const baseResult = this.verify(bundle, options);
 
-    // 5. Hash the ledger file, compare to bundle.ledgerHash
-    // L-27: one read for hash and merkle
     let ledgerHashMatch = false;
     let merkleRootMatch = false;
     let ledgerContent = "";
     try {
       ledgerContent = readFileSync(ledgerPath, "utf-8");
       const computedHash =
-        "sha256:" +
-        createHash("sha256").update(ledgerContent).digest("hex");
+        "sha256:" + createHash("sha256").update(ledgerContent).digest("hex");
       ledgerHashMatch = computedHash === bundle.ledgerHash;
       if (!ledgerHashMatch) {
         baseResult.errors.push(
-          `Ledger hash mismatch: computed ${computedHash}, bundle has ${bundle.ledgerHash}.`
+          `Ledger hash mismatch: computed ${computedHash}, bundle has ${bundle.ledgerHash}.`,
         );
       }
     } catch (err) {
       baseResult.errors.push(
-        `Failed to read ledger file: ${err instanceof Error ? err.message : String(err)}`
+        `Failed to read ledger file: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
 
-    // 6. Compute Merkle root and verify hash chain, entryCount and reliabilityIndex
     let chainValid = true;
     let entryCountValid = true;
     let reliabilityValid = true;
@@ -140,11 +133,8 @@ export class ProofBundleVerifier {
       ledgerContent = ledgerContent.trim();
       const parsedEntries: LedgerEntry[] = [];
       if (ledgerContent) {
-        const lines = ledgerContent
-          .split("\n")
-          .filter((l) => l.trim());
+        const lines = ledgerContent.split("\n").filter((l) => l.trim());
         const entryStrings = lines.map((line) => {
-          // Parse and re-stringify to normalize
           const entry = JSON.parse(line) as LedgerEntry;
           parsedEntries.push(entry);
           return JSON.stringify(entry);
@@ -153,17 +143,25 @@ export class ProofBundleVerifier {
         merkleRootMatch = computedRoot === bundle.merkleRoot;
         if (!merkleRootMatch) {
           baseResult.errors.push(
-            `Merkle root mismatch: computed ${computedRoot}, bundle has ${bundle.merkleRoot}.`
+            `Merkle root mismatch: computed ${computedRoot}, bundle has ${bundle.merkleRoot}.`,
           );
         }
 
-        // Verify internal EvidenceLedger hash chain
         let expectedPrev = LEDGER_ZERO_HASH;
-        for (const entry of parsedEntries) {
+        for (let idx = 0; idx < parsedEntries.length; idx++) {
+          const entry = parsedEntries[idx];
+          if (!entry) continue;
+          if (entry.seq !== idx + 1) {
+            chainValid = false;
+            baseResult.errors.push(
+              `Ledger sequence discontinuity at index ${idx}: expected ${idx + 1}, got ${entry.seq}.`,
+            );
+            break;
+          }
           if (entry.prev !== expectedPrev) {
             chainValid = false;
             baseResult.errors.push(
-              `Ledger hash chain broken at seq ${entry.seq}: prev mismatch.`
+              `Ledger hash chain broken at seq ${entry.seq}: prev mismatch.`,
             );
             break;
           }
@@ -175,14 +173,23 @@ export class ProofBundleVerifier {
           if (entry.hash !== expectedHash) {
             chainValid = false;
             baseResult.errors.push(
-              `Ledger hash chain broken at seq ${entry.seq}: entry hash mismatch.`
+              `Ledger hash chain broken at seq ${entry.seq}: entry hash mismatch.`,
             );
             break;
+          }
+          if (entry.entrySeal !== undefined) {
+            const expectedSeal = computeEntrySeal(bundle.sessionReport.sessionId, entry);
+            if (entry.entrySeal !== expectedSeal) {
+              chainValid = false;
+              baseResult.errors.push(
+                `Ledger full-field entrySeal tamper detected at seq ${entry.seq}.`,
+              );
+              break;
+            }
           }
           expectedPrev = entry.hash;
         }
       } else {
-        // Empty ledger
         const emptyRoot = MerkleTree.hash("");
         merkleRootMatch = emptyRoot === bundle.merkleRoot;
         if (!merkleRootMatch) {
@@ -193,7 +200,7 @@ export class ProofBundleVerifier {
       if (parsedEntries.length !== bundle.entryCount) {
         entryCountValid = false;
         baseResult.errors.push(
-          `Entry count mismatch: ledger has ${parsedEntries.length}, bundle claims ${bundle.entryCount}.`
+          `Entry count mismatch: ledger has ${parsedEntries.length}, bundle claims ${bundle.entryCount}.`,
         );
       }
 
@@ -216,7 +223,7 @@ export class ProofBundleVerifier {
         if (!fieldsOk) {
           reliabilityValid = false;
           baseResult.errors.push(
-            `Reliability index mismatch: ledger rates do not match bundle reliabilityIndex (theta=${rel.theta}).`
+            `Reliability index mismatch: ledger rates do not match bundle reliabilityIndex (theta=${rel.theta}).`,
           );
         }
       }
@@ -224,7 +231,7 @@ export class ProofBundleVerifier {
       chainValid = false;
       if (!baseResult.errors.some((e) => e.includes("Failed to read"))) {
         baseResult.errors.push(
-          `Failed to compute Merkle root: ${err instanceof Error ? err.message : String(err)}`
+          `Failed to compute Merkle root: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
@@ -248,31 +255,114 @@ export class ProofBundleVerifier {
     };
   }
 
+  /**
+   * Verify a `ProofBundle` against a Coupled Double-Helix Dual-DAG (`HelicalEvidenceLedger`),
+   * checking RFC 6962 root, append-only consistency proof, helical acyclicity, quorum and
+   * optional post-quantum ML-DSA-65 witness signature (DENY on miss).
+   */
+  verifyWithHelix(
+    bundle: ProofBundle,
+    helix: HelicalEvidenceLedger,
+    options?: {
+      identity?: IdentityVerifyOptions;
+      helixOptions?: HelixVerifyOptions;
+    },
+  ): BundleVerification {
+    const base = this.verify(bundle, options?.identity);
+    const hp = bundle.helicalProof;
+    if (!hp) {
+      base.errors.push("Bundle is missing required helicalProof section (DENY on miss).");
+      return {
+        ...base,
+        valid: false,
+        helicalValid: false,
+        consistencyValid: false,
+        pqSignatureValid: false,
+      };
+    }
+
+    const report = helix.verifyHelix(options?.helixOptions);
+    let helicalValid = report.valid;
+    if (!report.valid) {
+      for (const e of report.errors) base.errors.push(`Helix: ${e}`);
+    }
+
+    const leafIds = helix.entries.map((e) => e.vertex_id);
+    const computedRfcRoot = Rfc6962MerkleTree.computeRoot(leafIds);
+    const merkleRootMatch = computedRfcRoot === hp.rfc6962Root;
+    if (!merkleRootMatch) {
+      helicalValid = false;
+      base.errors.push(
+        `RFC 6962 root mismatch: computed ${computedRfcRoot}, bundle has ${hp.rfc6962Root}.`,
+      );
+    }
+
+    const latestVerifId = helix.verifications.at(-1)?.verif_id ?? null;
+    if (hp.latestVerifId !== latestVerifId) {
+      helicalValid = false;
+      base.errors.push(
+        `Helical latestVerifId mismatch: helix has ${latestVerifId ?? "null"}, bundle has ${hp.latestVerifId ?? "null"}.`,
+      );
+    }
+
+    let consistencyValid = true;
+    if (hp.previousRoot !== undefined && hp.previousSize !== undefined) {
+      consistencyValid = Rfc6962MerkleTree.verifyConsistencyProof(
+        hp.previousRoot,
+        hp.previousSize,
+        hp.rfc6962Root,
+        leafIds.length,
+        hp.consistencyProof ?? [],
+      );
+      if (!consistencyValid) {
+        base.errors.push("RFC 6962 append-only consistency proof failed (DENY on miss).");
+      }
+    }
+
+    let pqSignatureValid = true;
+    if (hp.pqSignature !== undefined) {
+      const msg = `${helix.sessionId}:${leafIds.length}:${hp.rfc6962Root}:${hp.latestVerifId ?? "none"}`;
+      pqSignatureValid = verifyWitnessSignature(msg, hp.pqSignature);
+      if (!pqSignatureValid) {
+        base.errors.push("Helical post-quantum witness signature verification failed (DENY on miss).");
+      }
+    }
+
+    const valid =
+      base.valid && helicalValid && merkleRootMatch && consistencyValid && pqSignatureValid;
+
+    return {
+      ...base,
+      valid,
+      merkleRootMatch,
+      helicalValid,
+      consistencyValid,
+      pqSignatureValid,
+    };
+  }
+
   private verifySignature(bundle: ProofBundle): boolean {
     if (!bundle.signature || !bundle.agent.publicKey) return false;
 
     const payload = ProofBundleBuilder.serializeForSigning(bundle);
     const sigBuf = Buffer.from(bundle.signature, "base64");
 
-    // Try Ed25519 native verification (null algorithm) first
     try {
       return verify(
         null,
         Buffer.from(payload),
         { key: bundle.agent.publicKey, format: "pem", type: "spki" },
-        sigBuf
+        sigBuf,
       );
     } catch {
-      // Fall back to RSA/ECDSA with sha256 algorithm
       try {
         return verify(
           "sha256",
           Buffer.from(payload),
           { key: bundle.agent.publicKey, format: "pem", type: "spki" },
-          sigBuf
+          sigBuf,
         );
       } catch {
-        // C-4: fail closed. Never accept arbitrary 64-char hex as a valid signature.
         return false;
       }
     }

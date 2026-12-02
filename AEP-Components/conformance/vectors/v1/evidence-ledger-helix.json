@@ -1,0 +1,105 @@
+{
+  "format": "aep-conformance-vectors",
+  "format_version": 1,
+  "aep_version": "2.9.0",
+  "normative": "rust",
+  "suite": "evidence-ledger-helix",
+  "description": "Cross-language golden conformance vectors for AEP 2.9 Component 09 Coupled Double-Helix Dual-DAG Evidence Ledger (RFC 6962 domain-separated Merkle roots and consistency proofs, session containment, helical acyclicity, bounded pitch, metadata tamper refusal and same-actor equivocation detection).",
+  "cases": [
+    {
+      "id": "el-session-reject-dotdot",
+      "input": {
+        "kind": "session_id_guard",
+        "session_id": ".."
+      },
+      "expect": {
+        "valid": false
+      }
+    },
+    {
+      "id": "el-session-reject-dot",
+      "input": {
+        "kind": "session_id_guard",
+        "session_id": "."
+      },
+      "expect": {
+        "valid": false
+      }
+    },
+    {
+      "id": "el-session-reject-slash",
+      "input": {
+        "kind": "session_id_guard",
+        "session_id": "../escape"
+      },
+      "expect": {
+        "valid": false
+      }
+    },
+    {
+      "id": "el-session-accept-clean",
+      "input": {
+        "kind": "session_id_guard",
+        "session_id": "sess-helix_2.9"
+      },
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "el-rfc6962-odd-tail-no-collision",
+      "input": {
+        "kind": "rfc6962_tail_guard",
+        "leaves": ["leaf-a", "leaf-b", "leaf-c"]
+      },
+      "expect": {
+        "root_len": 64,
+        "tail_dup_differs": true,
+        "all_inclusion_proofs_valid": true
+      }
+    },
+    {
+      "id": "el-rfc6962-consistency-2-to-5",
+      "input": {
+        "kind": "rfc6962_consistency",
+        "leaves": ["v1", "v2", "v3", "v4", "v5"],
+        "old_size": 2
+      },
+      "expect": {
+        "valid": true,
+        "tampered_old_root_rejected": true
+      }
+    },
+    {
+      "id": "el-helix-coupled-lifecycle",
+      "input": {
+        "kind": "helix_lifecycle",
+        "session_id": "conformance-helix-1",
+        "max_pitch": 4
+      },
+      "expect": {
+        "valid": true,
+        "acyclic_union": true,
+        "entry_count": 4,
+        "verif_count": 2,
+        "unverified_pitch": 0,
+        "latest_helical_turn": 2,
+        "max_causal_depth": 3,
+        "tampered_tokens_rejected": true,
+        "tampered_ts_rejected": true,
+        "equivocation_rejected": true
+      }
+    },
+    {
+      "id": "el-helix-pitch-overflow-deny",
+      "input": {
+        "kind": "helix_pitch_overflow",
+        "session_id": "conformance-pitch-1",
+        "max_pitch": 2
+      },
+      "expect": {
+        "third_entry_refused": true
+      }
+    }
+  ]
+}
