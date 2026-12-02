@@ -3,7 +3,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Wire algorithm label matches aep-lattice-crypto SIGNATURE_LABEL. */
@@ -31,40 +31,46 @@ function hereDir(): string {
   try {
     return dirname(fileURLToPath(import.meta.url));
   } catch {
-    return process.cwd();
+    return "";
   }
 }
 
-/** Resolve aep-ml-dsa binary: env override, PATH, then cargo target paths. */
+/**
+ * Resolve aep-ml-dsa binary from trusted locations only: explicit absolute AEP_ML_DSA_BIN,
+ * standard system install paths, or module-relative build artifacts. Never resolves from
+ * process.cwd() or untrusted relative PATH entries.
+ */
 export function resolveAepMlDsaBinary(): string {
   const env = process.env.AEP_ML_DSA_BIN?.trim();
-  if (env && existsSync(env)) return env;
-
-  const candidates = [
-    "aep-ml-dsa",
-    join(process.cwd(), "rust/target/debug/aep-ml-dsa"),
-    join(process.cwd(), "rust/target/release/aep-ml-dsa"),
-    join(process.cwd(), "target/debug/aep-ml-dsa"),
-    join(process.cwd(), "target/release/aep-ml-dsa"),
-    join(hereDir(), "../../../../rust/target/debug/aep-ml-dsa"),
-    join(hereDir(), "../../../../rust/target/release/aep-ml-dsa"),
-    join(hereDir(), "../../../../../rust/target/debug/aep-ml-dsa"),
-    "/usr/local/bin/aep-ml-dsa",
-  ];
-  for (const c of candidates) {
-    if (c === "aep-ml-dsa") {
-      try {
-        execFileSync("which", ["aep-ml-dsa"], { encoding: "utf-8" });
-        return "aep-ml-dsa";
-      } catch {
-        continue;
-      }
+  if (env) {
+    if (!isAbsolute(env)) {
+      throw new Error("AEP_ML_DSA_BIN must be an absolute path (DENY on miss).");
     }
+    if (!existsSync(env)) {
+      throw new Error(`AEP_ML_DSA_BIN does not exist: ${env}`);
+    }
+    return env;
+  }
+
+  const candidates: string[] = [
+    "/usr/local/bin/aep-ml-dsa",
+    "/usr/bin/aep-ml-dsa",
+  ];
+  const base = hereDir();
+  if (base && isAbsolute(base)) {
+    candidates.push(
+      resolve(join(base, "../../../../rust/target/release/aep-ml-dsa")),
+      resolve(join(base, "../../../../rust/target/debug/aep-ml-dsa")),
+      resolve(join(base, "../../../../../rust/target/release/aep-ml-dsa")),
+      resolve(join(base, "../../../../../rust/target/debug/aep-ml-dsa")),
+    );
+  }
+  for (const c of candidates) {
     if (existsSync(c)) return c;
   }
   throw new Error(
-    "aep-ml-dsa binary not found. Build: cargo build -p aep-lattice-crypto --bin aep-ml-dsa " +
-      "or set AEP_ML_DSA_BIN to the absolute path."
+    "aep-ml-dsa binary not found in install or module-relative paths. Build: " +
+      "cargo build -p aep-lattice-crypto --bin aep-ml-dsa or set AEP_ML_DSA_BIN to an absolute path."
   );
 }
 

@@ -103,6 +103,55 @@ describe("EconomicsGatewayHooks.preDispatch", () => {
     expect(concurrency.active).toBe(0);
   });
 
+  it("denies unpriced models and unpriced request.model overrides by default when budget is active", async () => {
+    const concurrency = new ConcurrencyLimiter(1);
+    const hooks = new EconomicsGatewayHooks({
+      priceCatalog: catalog(),
+      budget: budget(1),
+      concurrency,
+    });
+    await expect(
+      hooks.preDispatch(request, { ...config, model: "shadow-unpriced" }),
+    ).rejects.toThrow(/Unknown model pricing/);
+    expect(concurrency.active).toBe(0);
+
+    await expect(
+      hooks.preDispatch({ ...request, model: "override-unpriced" }, config),
+    ).rejects.toThrow(/Unknown model pricing/);
+    expect(concurrency.active).toBe(0);
+  });
+
+  it("refuses NaN cost estimates in checkAll and keeps stream reservation on NaN usage", async () => {
+    const b = budget(1);
+    const nanCheck = b.checkAll(
+      {
+        estimated_input_tokens: 1,
+        estimated_output_tokens: 1,
+        estimated_prompt_micro_usd: Number.NaN,
+        provider: "openai",
+        model: "gpt-x",
+        price_per_million_prompt: 1000,
+        price_per_million_completion: 1000,
+        from_cache: false,
+      },
+      { agentId: "agent-1" },
+    );
+    expect(nanCheck.allowed).toBe(false);
+    expect(nanCheck.tiers.every((t) => !t.allowed)).toBe(true);
+
+    const hooks = new EconomicsGatewayHooks({ priceCatalog: catalog(), costEstimateEnabled: true, budget: b });
+    const pre = await hooks.preDispatch(request, config);
+    expect(b.getSpent()).toBeCloseTo(0.017);
+    hooks.recordStreamComplete(
+      config,
+      { inputTokens: Number.NaN, outputTokens: 10, totalTokens: Number.NaN },
+      "gpt-x",
+      pre,
+    );
+    // Reservation must stay charged when stream usage is non-finite.
+    expect(b.getSpent()).toBeCloseTo(0.017);
+  });
+
   it("refuses an unhealthy provider and gives back the concurrency permit", async () => {
     const concurrency = new ConcurrencyLimiter(2);
     const fallback = new FallbackManager({ grace_period_min_requests: 1 });

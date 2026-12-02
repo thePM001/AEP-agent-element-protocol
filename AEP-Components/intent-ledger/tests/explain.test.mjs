@@ -25,7 +25,7 @@ describe("explainIntentRich", () => {
     expect(out.intent_id).toBe("intent-0");
     expect(out.declaration).toBeNull();
     expect(out.solidify_chain).toEqual([]);
-    expect(out.topology).toBe("hyperlattice");
+    expect(out.topology).toBe("empty");
     expect(out.provenance).toEqual({ chain_valid: true, chain_length: 0, chain_broken_at: null });
     expect(out.evidence_sessions).toEqual([]);
     expect(out.git).toEqual({ at_propose: null, at_solidify: [] });
@@ -46,6 +46,7 @@ describe("explainIntentRich", () => {
     saveIntentSnapshot(dataDir, "intent-1", { statement: "split module" }, {
       impact: { components: ["gap"] },
     });
+    saveIntentSnapshot(dataDir, "intent-2", { statement: "other intent" }, null);
     writeFileSync(
       join(dataDir, "intents", "intent-1", "git-refs-propose.json"),
       JSON.stringify({ head: "aaa" }),
@@ -60,6 +61,7 @@ describe("explainIntentRich", () => {
 
     const out = explainIntentRich(dataDir, "intent-1", { ledgerDir });
     expect(out.declaration).toEqual({ statement: "split module" });
+    expect(out.topology).toBe("singleton");
     expect(out.solidify_chain).toHaveLength(2);
     expect(out.git).toEqual({ at_propose: { head: "aaa" }, at_solidify: [{ head: "bbb" }] });
     expect(out.provenance).toEqual({ chain_valid: true, chain_length: 3, chain_broken_at: null });
@@ -75,6 +77,7 @@ describe("explainIntentRich", () => {
 
   it("uses the default ledger dir for a ref without its own dir", () => {
     const ledgerDir = join(box.dir, "explicit-ledgers");
+    saveIntentSnapshot(dataDir, "intent-1", { statement: "default dir" }, null);
     appendSolidifyRecord(dataDir, { intent_id: "intent-1", evidence_ledger_ref: { session_id: "s9" } });
     const out = explainIntentRich(dataDir, "intent-1", { ledgerDir });
     expect(out.evidence_sessions).toEqual([
@@ -83,6 +86,7 @@ describe("explainIntentRich", () => {
   });
 
   it("reports a broken chain position after tampering", () => {
+    saveIntentSnapshot(dataDir, "intent-1", { statement: "tamper test" }, null);
     appendSolidifyRecord(dataDir, { intent_id: "intent-1", n: 1 });
     appendSolidifyRecord(dataDir, { intent_id: "intent-1", n: 2 });
     const file = join(dataDir, "intent-provenance.jsonl");
@@ -94,6 +98,18 @@ describe("explainIntentRich", () => {
       chain_length: 2,
       chain_broken_at: 1,
     });
+  });
+
+  it("distinguishes connected vs disconnected component topologies", () => {
+    saveIntentSnapshot(dataDir, "conn-1", { statement: "connected" }, {
+      impact: { components: ["intent-ledger", "intent"] },
+    });
+    expect(explainIntentRich(dataDir, "conn-1").topology).toBe("connected");
+
+    saveIntentSnapshot(dataDir, "disc-1", { statement: "disconnected" }, {
+      impact: { components: ["alpha-isolated", "beta-isolated"] },
+    });
+    expect(explainIntentRich(dataDir, "disc-1").topology).toBe("disconnected");
   });
 
   it("reports intent knots as unavailable without the memory program", () => {

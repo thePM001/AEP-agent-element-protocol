@@ -90,13 +90,32 @@ describe("RollbackManager rollback", () => {
     mgr.recordCompensation("rb", plan);
 
     const r = mgr.rollback("c1");
-    expect(r).toEqual({ actionId: "c1", success: true, compensationApplied: plan.compensationAction });
+    expect(r).toMatchObject({
+      actionId: "c1",
+      success: true,
+      compensationApplied: plan.compensationAction,
+      stateUndone: false,
+      mode: "compensation_recorded_only",
+    });
+    expect(r.notice).toMatch(/evidence ledger only/);
     expect(mgr.getPlan("c1")).toBeNull();
 
     const entries = ledger.entries();
     expect(entries.map((e) => e.type)).toEqual(["aep:compensate", "action:rollback"]);
-    expect(entries[0]?.data).toMatchObject({ backupPath: "aep:element:EL-9", snapshotHash: plan.backup.snapshotHash });
-    expect(entries[1]?.data).toMatchObject({ actionId: "c1", tool: "aep:create_element", compensationExecuted: true });
+    expect(entries[0]?.data).toMatchObject({
+      backupPath: "aep:element:EL-9",
+      snapshotHash: plan.backup.snapshotHash,
+      stateUndone: false,
+      compensationOnly: true,
+    });
+    expect(entries[1]?.data).toMatchObject({
+      actionId: "c1",
+      tool: "aep:create_element",
+      compensationExecuted: false,
+      stateUndone: false,
+      compensationOnly: true,
+      mode: "compensation_recorded_only",
+    });
     expect(ledger.verify().valid).toBe(true);
   });
 
@@ -124,7 +143,10 @@ describe("RollbackManager rollback", () => {
       return true;
     });
     mgr.recordCompensation("s", RollbackManager.buildAEPCompensation("e1", "aep:create_element", { id: "A" }));
-    expect(mgr.rollback("e1").success).toBe(true);
+    const ok = mgr.rollback("e1");
+    expect(ok.success).toBe(true);
+    expect(ok.stateUndone).toBe(true);
+    expect(ok.mode).toBe("state_undone");
     expect(seen).toEqual(["aep:delete_element@e1"]);
 
     mgr.setCompensationExecutor(() => {

@@ -103,9 +103,18 @@ describe("evaluateCovenant decisions", () => {
     expect(
       evaluateCovenant(multi, {
         action: "ops:read",
-        input: { environment: "staging", role: "reader", scope: "narrow" },
+        environment: "staging",
+        input: { role: "reader", scope: "narrow" },
       }).allowed,
     ).toBe(true);
+
+    // Untrusted action input must never satisfy a require rule.
+    expect(
+      evaluateCovenant(multi, {
+        action: "ops:read",
+        input: { environment: "staging", role: "reader", scope: "narrow" },
+      }).allowed,
+    ).toBe(false);
 
     expect(isSafeRegexPattern("(a+)+$")).toBe(false);
     expect(isSafeRegexPattern("^/workspace/")).toBe(true);
@@ -114,7 +123,8 @@ describe("evaluateCovenant decisions", () => {
     expect(
       evaluateCovenant(partialSig, {
         action: "ops:read",
-        input: { environment: "staging", role: "reader", scope: "narrow" },
+        environment: "staging",
+        input: { role: "reader", scope: "narrow" },
       }).allowed,
     ).toBe(false);
   });
@@ -133,8 +143,11 @@ describe("evaluateCovenant require rules and operators", () => {
 
   it("checks a require rule against the context and the input", () => {
     expect(evaluateCovenant(req, { action: "x", input: {}, environment: "staging" }).allowed).toBe(true);
-    expect(evaluateCovenant(req, { action: "x", input: { environment: "staging" } }).allowed).toBe(true);
-    const other = evaluateCovenant(req, { action: "x", input: { environment: "production" } });
+    // Agent-supplied input must never satisfy a require rule when governed context lacks it.
+    const spoofed = evaluateCovenant(req, { action: "x", input: { environment: "staging" } });
+    expect(spoofed.allowed).toBe(false);
+    expect(spoofed.reason).toBe('Requirement not met: environment == "staging" (actual: "")');
+    const other = evaluateCovenant(req, { action: "x", input: {}, environment: "production" });
     expect(other.allowed).toBe(false);
     expect(other.reason).toBe('Requirement not met: environment == "staging" (actual: "production")');
   });
@@ -207,14 +220,35 @@ describe("covenant signatures", () => {
     });
   });
 
+  it("refuses a self-signed covenant when no trust store is provided", () => {
+    const signed = { ...base, signature, signingPublicKey: pem, requireSignature: true };
+    expect(verifyCovenantSignature(signed)).toBe(false);
+    expect(evaluateCovenant(signed, { action: "a", input: {} }).allowed).toBe(false);
+  });
+
   it("accepts a valid signature", () => {
     const signed = { ...base, signature, signingPublicKey: pem, requireSignature: true };
-    expect(verifyCovenantSignature(signed)).toBe(true);
-    expect(evaluateCovenant(signed, { action: "a", input: {} }).allowed).toBe(true);
+    expect(verifyCovenantSignature(signed, { trustedPublicKeys: [pem] })).toBe(true);
+    expect(
+      evaluateCovenant(signed, { action: "a", input: {} }, { trustedPublicKeys: [pem] }).allowed,
+    ).toBe(true);
+  });
+
+  it("denies a validly signed covenant whose key is not in the trust store", () => {
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+    const signed = { ...base, signature, signingPublicKey: pem, requireSignature: true };
+    expect(verifyCovenantSignature(signed, { trustedPublicKeys: [other] })).toBe(false);
+    expect(
+      evaluateCovenant(signed, { action: "a", input: {} }, { trustedPublicKeys: [other] }).allowed,
+    ).toBe(false);
   });
 
   it("denies when a signature is required but missing", () => {
-    const r = evaluateCovenant({ ...base, requireSignature: true }, { action: "a", input: {} });
+    const r = evaluateCovenant(
+      { ...base, requireSignature: true },
+      { action: "a", input: {} },
+      { trustedPublicKeys: [pem] },
+    );
     expect(r.allowed).toBe(false);
     expect(r.reason).toMatch(/signature required but missing/);
   });
@@ -227,19 +261,38 @@ describe("covenant signatures", () => {
       signingPublicKey: pem,
       requireSignature: true,
     };
-    const r = evaluateCovenant(tampered, { action: "b", input: {} });
+    const r = evaluateCovenant(tampered, { action: "b", input: {} }, { trustedPublicKeys: [pem] });
     expect(r).toEqual({ allowed: false, reason: "Covenant signature verification failed" });
   });
 
   it("verifies a present signature even when not required", () => {
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
-    const r = evaluateCovenant({ ...base, signature, signingPublicKey: other }, { action: "a", input: {} });
+    const r = evaluateCovenant(
+      { ...base, signature, signingPublicKey: other },
+      { action: "a", input: {} },
+      { trustedPublicKeys: [other] },
+    );
     expect(r).toEqual({ allowed: false, reason: "Covenant signature present but invalid" });
   });
 
   it("returns false for garbage keys or empty signatures", () => {
-    expect(verifyCovenantSignature({ ...base, signature, signingPublicKey: "not a pem" })).toBe(false);
-    expect(verifyCovenantSignature({ ...base, signature: "", signingPublicKey: pem })).toBe(false);
-    expect(verifyCovenantSignature({ ...base, signature: "====", signingPublicKey: pem })).toBe(false);
+    expect(
+      verifyCovenantSignature(
+        { ...base, signature, signingPublicKey: "not a pem" },
+        { trustedPublicKeys: [pem] },
+      ),
+    ).toBe(false);
+    expect(
+      verifyCovenantSignature(
+        { ...base, signature: "", signingPublicKey: pem },
+        { trustedPublicKeys: [pem] },
+      ),
+    ).toBe(false);
+    expect(
+      verifyCovenantSignature(
+        { ...base, signature: "====", signingPublicKey: pem },
+        { trustedPublicKeys: [pem] },
+      ),
+    ).toBe(false);
   });
 });

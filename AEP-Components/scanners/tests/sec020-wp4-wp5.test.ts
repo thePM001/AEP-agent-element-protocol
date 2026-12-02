@@ -31,7 +31,7 @@ import { AEPTelemetryExporter } from "../../telemetry/lib/otel-exporter.js";
 import { IntentDriftDetector } from "../../intent/lib/detector.js";
 import { DatasetManager } from "../../datasets/lib/manager.js";
 import { admit } from "../../envelope/lib/admit.mjs";
-import { appendSolidifyRecord } from "../../intent-ledger/lib/ledger.mjs";
+import { appendSolidifyRecord, saveIntentSnapshot } from "../../intent-ledger/lib/ledger.mjs";
 import { explainIntentRich } from "../../intent-ledger/lib/explain.mjs";
 import { resolveBinary } from "../../platform-core/lib/paths.mjs";
 import type { Policy } from "../../policy-engine/lib/policy/types.js";
@@ -496,6 +496,7 @@ describe("AEP-SEC-020 WP5 security regressions", () => {
           join(outside, "leak.jsonl"),
           JSON.stringify({ seq: 1, hash: "h", type: "action:evaluate", data: { decision: "allow" } }) + "\n",
         );
+        saveIntentSnapshot(dir, "ok-1", { statement: "sec020 regression" }, null);
         appendSolidifyRecord(dir, {
           intent_id: "ok-1",
           evidence_ledger_ref: { session_id: "leak", ledger_dir: outside },

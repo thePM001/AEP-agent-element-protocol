@@ -2,9 +2,12 @@
 
 import {
   appendFileSync,
+  closeSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
   existsSync,
   readdirSync,
@@ -19,6 +22,51 @@ import {
   canonicalizeJson,
   pathToComponent,
 } from "./geometry.mjs";
+
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_MAX_ATTEMPTS = 200;
+const LOCK_WAIT_MS = 5;
+const STALE_LOCK_MS = 10_000;
+
+function withFileLock(lockPath, fn) {
+  let fd = null;
+  for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
+    try {
+      fd = openSync(lockPath, "wx");
+      writeFileSync(fd, `${process.pid}\n`, "utf8");
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        /* lock vanished between check and stat; retry */
+      }
+      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, LOCK_WAIT_MS);
+    }
+  }
+  if (fd === null) {
+    throw new Error(`intent ledger lock timed out: ${lockPath}`);
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      /* ignore close errors */
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      /* ignore unlink errors */
+    }
+  }
+}
 
 function ledgerPath(dataDir) {
   return join(dataDir, "intent-provenance.jsonl");
@@ -143,27 +191,50 @@ export function readChain(dataDir) {
 export function appendSolidifyRecord(dataDir, record, opts = {}) {
   // Check the intent id before the chain grows, so a refused record leaves no entry.
   const snapshotDir = record.intent_id ? intentsDir(dataDir, record.intent_id) : null;
+  const requireProposal = opts.requireProposal !== false;
+  if (snapshotDir && requireProposal) {
+    const proposalPath = join(snapshotDir, "intent-declaration.json");
+    if (!existsSync(proposalPath)) {
+      throw new Error(
+        `cannot solidify intent without an existing proposal declaration: ${record.intent_id}`,
+      );
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(proposalPath, "utf8"));
+      if (!parsed || typeof parsed !== "object") {
+        throw new Error("invalid proposal declaration");
+      }
+    } catch (err) {
+      throw new Error(
+        `corrupt proposal declaration for intent ${record.intent_id}: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
+      );
+    }
+  }
   mkdirSync(dataDir, { recursive: true });
-  const chain = readChain(dataDir);
-  const prevHash = chain.length ? chain[chain.length - 1].record_hash : "";
-  const entry = {
-    solidify_version: "1",
-    ...record,
-    prev_hash: prevHash,
-    recorded_at: new Date().toISOString(),
-  };
-  if (opts.privateKeyPem) {
-    entry.signature = signRecordEd25519(entry, opts.privateKeyPem);
-  }
-  entry.record_hash = hashRecord(entry, prevHash);
-  appendFileSync(ledgerPath(dataDir), `${JSON.stringify(entry)}\n`, "utf8");
+  const lockPath = join(dataDir, ".intent-provenance.lock");
+  return withFileLock(lockPath, () => {
+    const chain = readChain(dataDir);
+    const prevHash = chain.length ? chain[chain.length - 1].record_hash : "";
+    const entry = {
+      solidify_version: "1",
+      ...record,
+      prev_hash: prevHash,
+      recorded_at: new Date().toISOString(),
+    };
+    if (opts.privateKeyPem) {
+      entry.signature = signRecordEd25519(entry, opts.privateKeyPem);
+    }
+    entry.record_hash = hashRecord(entry, prevHash);
+    appendFileSync(ledgerPath(dataDir), `${JSON.stringify(entry)}\n`, "utf8");
 
-  if (snapshotDir) {
-    mkdirSync(snapshotDir, { recursive: true });
-    atomicWriteJson(join(snapshotDir, "solidify-latest.json"), entry);
-  }
+    if (snapshotDir) {
+      mkdirSync(snapshotDir, { recursive: true });
+      atomicWriteJson(join(snapshotDir, "solidify-latest.json"), entry);
+    }
 
-  return entry;
+    return entry;
+  });
 }
 
 export function explainIntent(dataDir, intentId) {
@@ -234,15 +305,27 @@ export function listIntentSnapshots(dataDir, limit = 20) {
   return rows.map(({ mtime: _mtime, ...rest }) => rest);
 }
 
-export function saveIntentSnapshot(dataDir, intentId, declaration, blastRadius) {
+export function saveIntentSnapshot(dataDir, intentId, declaration, blastRadius, opts = {}) {
   const dir = intentsDir(dataDir, intentId);
   mkdirSync(dir, { recursive: true });
-  if (declaration) {
-    atomicWriteJson(join(dir, "intent-declaration.json"), declaration);
-  }
-  if (blastRadius) {
-    atomicWriteJson(join(dir, "blast-radius.json"), blastRadius);
-  }
+  const lockPath = join(dir, ".snapshot.lock");
+  const allowOverwrite = opts.allowOverwrite === true;
+  withFileLock(lockPath, () => {
+    if (declaration) {
+      const declPath = join(dir, "intent-declaration.json");
+      if (!allowOverwrite && existsSync(declPath)) {
+        throw new Error(`intent proposal already exists and cannot be overwritten: ${intentId}`);
+      }
+      atomicWriteJson(declPath, declaration);
+    }
+    if (blastRadius) {
+      const blastPath = join(dir, "blast-radius.json");
+      if (!allowOverwrite && existsSync(blastPath)) {
+        throw new Error(`intent blast-radius snapshot already exists and cannot be overwritten: ${intentId}`);
+      }
+      atomicWriteJson(blastPath, blastRadius);
+    }
+  });
 }
 
 /**

@@ -155,6 +155,90 @@ describe("EvidenceLedger", () => {
     ledger.append("session:start", {});
     appendFileSync(join(dir, "bad.jsonl"), "{not json\n", "utf-8");
     expect(ledger.entries()).toHaveLength(1);
+    expect(ledger.verify().valid).toBe(false);
+    expect(() => ledger.entriesStrict()).toThrow(/corrupt JSONL/);
+    expect(() => new EvidenceLedger({ dir, sessionId: "bad" })).toThrow(/evidence ledger load failed/);
+  });
+
+  it("refuses reopening a ledger whose lines are all damaged instead of restarting at zero", () => {
+    const path = join(dir, "allbad.jsonl");
+    writeFileSync(path, "{broken-1\n{broken-2\n", "utf-8");
+    expect(() => new EvidenceLedger({ dir, sessionId: "allbad" })).toThrow(/evidence ledger load failed/);
+  });
+
+  it("detects tampering with every individual ledger field and stripped entrySeal", () => {
+    const state = { step: 1 };
+    const ledger = new EvidenceLedger({
+      dir,
+      sessionId: "fields",
+      stateProvider: () => state,
+      clock: fixedClock(Date.UTC(2026, 2, 1)),
+    });
+    ledger.append(
+      "model:call",
+      { model: "m1" },
+      {
+        tokens: { input: 10, output: 20, total: 30 },
+        cost: { input_cost: 0.01, output_cost: 0.02, total_cost: 0.03, currency: "USD" },
+      },
+    );
+    const path = join(dir, "fields.jsonl");
+    const original = readLines(path);
+    expect(ledger.verify()).toEqual({ valid: true });
+
+    const mutations: Array<[string, (e: LedgerEntry) => void]> = [
+      ["seq", (e) => { e.seq = 99; }],
+      ["ts", (e) => { e.ts = "2099-01-01T00:00:00.000Z"; }],
+      ["stateRef", (e) => { e.stateRef = "sha256:" + "a".repeat(64); }],
+      ["tokens", (e) => { e.tokens = { input: 1, output: 1, total: 2 }; }],
+      ["cost", (e) => { e.cost = { input_cost: 0, output_cost: 0, total_cost: 0, currency: "USD" }; }],
+      ["type", (e) => { e.type = "action:result"; }],
+      ["data", (e) => { e.data = { model: "tampered" }; }],
+      ["prev", (e) => { e.prev = "sha256:" + "1".repeat(64); }],
+      ["hash", (e) => { e.hash = "sha256:" + "2".repeat(64); }],
+      ["entrySeal stripped", (e) => { delete e.entrySeal; }],
+    ];
+
+    for (const [label, mutate] of mutations) {
+      const copy = original.map((e) => JSON.parse(JSON.stringify(e)) as LedgerEntry);
+      if (copy[0]) mutate(copy[0]);
+      writeLines(path, copy);
+      expect(ledger.verify().valid, `tamper field: ${label}`).toBe(false);
+    }
+  });
+
+  it("detects a cut or emptied ledger via the external head anchor", () => {
+    const ledger = new EvidenceLedger({ dir, sessionId: "cut" });
+    ledger.append("session:start", {});
+    ledger.append("action:evaluate", { n: 1 });
+    ledger.append("action:evaluate", { n: 2 });
+    expect(ledger.verify()).toEqual({ valid: true });
+
+    const path = join(dir, "cut.jsonl");
+    const entries = readLines(path);
+    // Cut the last line from the ledger file
+    writeLines(path, entries.slice(0, 2));
+    expect(ledger.verify()).toEqual({ valid: false, brokenAt: 3 });
+
+    // Empty the ledger file completely
+    writeFileSync(path, "", "utf-8");
+    expect(ledger.verify()).toEqual({ valid: false, brokenAt: 1 });
+  });
+
+  it("serializes interleaved writers on the same session without forking the chain", () => {
+    const writerA = new EvidenceLedger({ dir, sessionId: "shared-sess" });
+    const writerB = new EvidenceLedger({ dir, sessionId: "shared-sess" });
+    const a1 = writerA.append("session:start", { from: "A" });
+    const b1 = writerB.append("action:evaluate", { from: "B" });
+    const a2 = writerA.append("action:result", { from: "A" });
+    const b2 = writerB.append("session:terminate", { from: "B" });
+
+    expect([a1.seq, b1.seq, a2.seq, b2.seq]).toEqual([1, 2, 3, 4]);
+    expect(b1.prev).toBe(a1.hash);
+    expect(a2.prev).toBe(b1.hash);
+    expect(b2.prev).toBe(a2.hash);
+    expect(writerA.verify()).toEqual({ valid: true });
+    expect(writerB.verify()).toEqual({ valid: true });
   });
 
   it("treats a missing or empty file as a valid empty ledger", () => {

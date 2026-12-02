@@ -57,13 +57,36 @@ describe("hashRecord", () => {
   });
 });
 
+function propose(intentId, statement = `proposal for ${intentId}`) {
+  saveIntentSnapshot(dataDir, intentId, { intent_id: intentId, statement }, null);
+}
+
 describe("readChain and appendSolidifyRecord", () => {
   it("returns an empty chain when no ledger file exists", () => {
     expect(readChain(dataDir)).toEqual([]);
     expect(verifyChain(dataDir)).toEqual({ valid: true, length: 0 });
   });
 
+  it("refuses solidifying an intent without a recorded proposal declaration", () => {
+    expect(() =>
+      appendSolidifyRecord(dataDir, { intent_id: "unproposed-1", agent_id: "agent-a" }),
+    ).toThrow(/without an existing proposal declaration/);
+    expect(readChain(dataDir)).toEqual([]);
+  });
+
+  it("refuses overwriting an existing proposal declaration snapshot", () => {
+    saveIntentSnapshot(dataDir, "immutable-1", { statement: "original" }, { impact: { components: ["gap"] } });
+    expect(() =>
+      saveIntentSnapshot(dataDir, "immutable-1", { statement: "tampered" }, null),
+    ).toThrow(/already exists and cannot be overwritten/);
+    expect(() =>
+      saveIntentSnapshot(dataDir, "immutable-1", null, { impact: { components: ["admit"] } }),
+    ).toThrow(/already exists and cannot be overwritten/);
+    expect(explainIntent(dataDir, "immutable-1").declaration).toEqual({ statement: "original" });
+  });
+
   it("appends a genesis record with an empty prev_hash and a valid record_hash", () => {
+    propose("intent-1");
     const entry = appendSolidifyRecord(dataDir, { intent_id: "intent-1", agent_id: "agent-a" });
     expect(entry.solidify_version).toBe("1");
     expect(entry.prev_hash).toBe("");
@@ -74,6 +97,8 @@ describe("readChain and appendSolidifyRecord", () => {
   });
 
   it("links each record to the hash of the one before it", () => {
+    propose("intent-1");
+    propose("intent-2");
     const a = appendSolidifyRecord(dataDir, { intent_id: "intent-1", step: 1 });
     const b = appendSolidifyRecord(dataDir, { intent_id: "intent-2", step: 2 });
     const c = appendSolidifyRecord(dataDir, { step: 3 });
@@ -92,6 +117,7 @@ describe("readChain and appendSolidifyRecord", () => {
   });
 
   it("writes the latest solidify record under the intent snapshot dir", () => {
+    propose("intent-1");
     const entry = appendSolidifyRecord(dataDir, { intent_id: "intent-1" });
     const latest = JSON.parse(readFileSync(join(dataDir, "intents", "intent-1", "solidify-latest.json"), "utf8"));
     expect(latest).toEqual(entry);
@@ -103,6 +129,7 @@ describe("readChain and appendSolidifyRecord", () => {
   });
 
   it("refuses an unsafe intent id and leaves the chain untouched", () => {
+    propose("ok-1");
     appendSolidifyRecord(dataDir, { intent_id: "ok-1" });
     expect(() => appendSolidifyRecord(dataDir, { intent_id: "../escape" })).toThrow(/invalid intent_id/);
     expect(() => appendSolidifyRecord(dataDir, { intent_id: "a/b" })).toThrow(/invalid intent_id/);
@@ -113,6 +140,8 @@ describe("readChain and appendSolidifyRecord", () => {
 
 describe("verifyChain tamper detection", () => {
   beforeEach(() => {
+    propose("intent-1");
+    propose("intent-2");
     appendSolidifyRecord(dataDir, { intent_id: "intent-1", decision: "allow" });
     appendSolidifyRecord(dataDir, { intent_id: "intent-1", decision: "allow" });
     appendSolidifyRecord(dataDir, { intent_id: "intent-2", decision: "deny" });
@@ -179,6 +208,7 @@ describe("snapshots and explainIntent", () => {
       within_envelope: true,
       impact: { components: ["gap", "admit"] },
     });
+    propose("intent-2");
     const mine = appendSolidifyRecord(dataDir, { intent_id: "intent-1", n: 1 });
     appendSolidifyRecord(dataDir, { intent_id: "intent-2", n: 2 });
     writeFileSync(

@@ -49,6 +49,8 @@ export interface X402Config {
   hmac_secret?: string;
   /** Separate Bearer token for authenticating to the settlement facilitator. */
   facilitator_token?: string;
+  /** Expected payment recipient identifier; when set, every verified request must bind it. */
+  recipient?: string;
   default_scheme: PaymentScheme;
   settlement_cache_seconds: number;
   max_unsettled_micro_usd: number;
@@ -92,6 +94,10 @@ export interface X402VerifyRequest {
   agent_id: string;
   amount_micro_usd: number;
   scheme: PaymentScheme;
+  /** Unique caller-supplied payment identifier bound into the signature to prevent replay. */
+  payment_id?: string;
+  /** Intended payment recipient identifier bound into the signature. */
+  recipient?: string;
   signature_format?: SignatureFormat;
   signature?: string;
   /** Hex-encoded 32-byte raw Ed25519 public key or SPKI PEM when signature_format === "ed25519". */
@@ -194,16 +200,21 @@ export function parsePaymentRequiredHeader(headerValue: string): X402PaymentChal
 }
 
 export function formatPaymentHeader(req: X402VerifyRequest): string {
-  return [
+  const fields = [
     `session_id=${req.session_id}`,
     `agent_id=${req.agent_id}`,
     `scheme=${req.scheme}`,
     `amount_micro_usd=${req.amount_micro_usd}`,
+  ];
+  if (req.payment_id !== undefined) fields.push(`payment_id=${req.payment_id}`);
+  if (req.recipient !== undefined) fields.push(`recipient=${req.recipient}`);
+  fields.push(
     `nonce=${req.nonce ?? ""}`,
     `expires_at_ms=${req.expires_at ?? 0}`,
     `sig_fmt=${req.signature_format ?? ""}`,
     `sig=${req.signature ?? ""}`,
-  ].join("; ");
+  );
+  return fields.join("; ");
 }
 
 export function computeSettlementIdempotencyKey(
@@ -379,6 +390,12 @@ export class X402Gateway {
       return { authorized: false, reason: "Payment scheme mismatch" };
     }
     const now = Date.now();
+    if (this.config.recipient !== undefined) {
+      if (!request.recipient || request.recipient !== this.config.recipient) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Payment recipient mismatch" };
+      }
+    }
     if (this.config.strict_replay) {
       if (!request.nonce || !request.nonce.trim()) {
         this.metrics.failed_verifications++;
@@ -416,15 +433,34 @@ export class X402Gateway {
         this.metrics.failed_verifications++;
         return { authorized: false, reason: "Payment nonce replayed or empty" };
       }
-      const exp = request.expires_at ?? now + (this.config.max_expiry_horizon_ms ?? 300_000);
-      this.config.wal?.append({
-        kind: "x402_nonce_used",
-        ts_ms: now,
-        session_id: session.session_id,
-        nonce: request.nonce,
-        expires_at_ms: exp,
-      });
-      this.usedNonces.set(nonceKey, exp);
+    }
+    if (request.payment_id !== undefined) {
+      const pid = request.payment_id.trim();
+      const pidKey = `${session.session_id}:pid:${pid}`;
+      if (!pid || this.usedNonces.has(pidKey)) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Payment id replayed or empty" };
+      }
+    }
+    const sigDigest = createHash("sha256")
+      .update(
+        [
+          session.session_id,
+          agentId,
+          String(request.amount_micro_usd),
+          String(request.scheme),
+          request.payment_id ?? "",
+          request.recipient ?? "",
+          request.nonce ?? "",
+          String(request.expires_at ?? ""),
+          request.signature.trim().toLowerCase(),
+        ].join("|"),
+      )
+      .digest("hex");
+    const sigReplayKey = `${session.session_id}:sig:${sigDigest}`;
+    if (this.usedNonces.has(sigReplayKey)) {
+      this.metrics.failed_verifications++;
+      return { authorized: false, reason: "Payment signature replayed" };
     }
 
     const batchWindowElapsed =
@@ -453,7 +489,40 @@ export class X402Gateway {
       return { authorized: false, reason: "Exceeds max unsettled after settlement" };
     }
 
-    const paymentId = "pay-" + randomUUID();
+    const exp = request.expires_at ?? now + (this.config.max_expiry_horizon_ms ?? 300_000);
+    if (request.nonce !== undefined) {
+      const nonceKey = `${session.session_id}:${request.nonce}`;
+      this.config.wal?.append({
+        kind: "x402_nonce_used",
+        ts_ms: now,
+        session_id: session.session_id,
+        nonce: request.nonce,
+        expires_at_ms: exp,
+      });
+      this.usedNonces.set(nonceKey, exp);
+    }
+    if (request.payment_id !== undefined) {
+      const pidToken = `pid:${request.payment_id.trim()}`;
+      this.config.wal?.append({
+        kind: "x402_nonce_used",
+        ts_ms: now,
+        session_id: session.session_id,
+        nonce: pidToken,
+        expires_at_ms: exp,
+      });
+      this.usedNonces.set(`${session.session_id}:${pidToken}`, exp);
+    }
+    const sigToken = `sig:${sigDigest}`;
+    this.config.wal?.append({
+      kind: "x402_nonce_used",
+      ts_ms: now,
+      session_id: session.session_id,
+      nonce: sigToken,
+      expires_at_ms: exp,
+    });
+    this.usedNonces.set(sigReplayKey, exp);
+
+    const paymentId = request.payment_id?.trim() || "pay-" + randomUUID();
     this.config.wal?.append({
       kind: "x402_verified",
       ts_ms: now,
@@ -487,6 +556,8 @@ export class X402Gateway {
       String(request.amount_micro_usd),
       String(request.scheme),
     ];
+    if (request.payment_id !== undefined) parts.push(`pid:${request.payment_id}`);
+    if (request.recipient !== undefined) parts.push(`rcpt:${request.recipient}`);
     if (request.nonce !== undefined) parts.push(request.nonce);
     if (request.expires_at !== undefined) parts.push(String(request.expires_at));
     const payload = parts.join("|");

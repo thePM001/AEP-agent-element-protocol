@@ -19,15 +19,30 @@ describe("MerkleTree", () => {
   });
 
   it("root of a single leaf is the leaf hash", () => {
-    expect(MerkleTree.computeRoot(["only"])).toBe(h("only"));
+    expect(MerkleTree.computeRoot(["only"])).toBe(MerkleTree.hashLeaf("only"));
+    expect(MerkleTree.hashLeaf("only")).not.toBe(h("only"));
   });
 
   it("builds the expected root for two and three leaves", () => {
-    expect(MerkleTree.computeRoot(["a", "b"])).toBe(h(h("a") + h("b")));
-    // Odd count: the last node pairs with itself
-    const left = h(h("a") + h("b"));
-    const right = h(h("c") + h("c"));
-    expect(MerkleTree.computeRoot(["a", "b", "c"])).toBe(h(left + right));
+    const leafA = MerkleTree.hashLeaf("a");
+    const leafB = MerkleTree.hashLeaf("b");
+    const leafC = MerkleTree.hashLeaf("c");
+    const ab = MerkleTree.hashNode(leafA, leafB);
+    expect(MerkleTree.computeRoot(["a", "b"])).toBe(ab);
+    expect(MerkleTree.computeRoot(["a", "b", "c"])).toBe(MerkleTree.hashNode(ab, leafC));
+    // Odd tail is never duplicated: [a, b, c] must differ from [a, b, c, c].
+    expect(MerkleTree.computeRoot(["a", "b", "c"])).not.toBe(
+      MerkleTree.computeRoot(["a", "b", "c", "c"]),
+    );
+  });
+
+  it("prevents second-preimage confusion between leaves and internal nodes", () => {
+    const leafA = Buffer.from(MerkleTree.hashLeaf("a"), "hex");
+    const leafB = Buffer.from(MerkleTree.hashLeaf("b"), "hex");
+    const twoLeafRoot = MerkleTree.computeRoot(["a", "b"]);
+    const forgedLeaf = Buffer.concat([leafA, leafB]).toString("utf-8");
+    expect(MerkleTree.computeRoot([forgedLeaf])).not.toBe(twoLeafRoot);
+    expect(MerkleTree.verifyProof(forgedLeaf, [], twoLeafRoot)).toBe(false);
   });
 
   it("is order sensitive", () => {
@@ -48,8 +63,10 @@ describe("MerkleTree", () => {
   });
 
   it("proof for the odd last leaf includes its self pairing step", () => {
+    // RFC 6962 promotes the odd last leaf without self-pairing duplication.
     const tree = new MerkleTree(["a", "b", "c"]);
-    expect(tree.generateProof(2)).toEqual(["R:" + h("c"), "L:" + h(h("a") + h("b"))]);
+    const leftSubtree = MerkleTree.hashNode(MerkleTree.hashLeaf("a"), MerkleTree.hashLeaf("b"));
+    expect(tree.generateProof(2)).toEqual(["L:" + leftSubtree]);
   });
 
   it("returns an empty proof for out of range indexes", () => {

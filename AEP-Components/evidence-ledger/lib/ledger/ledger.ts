@@ -1,5 +1,17 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { LedgerEntry, LedgerEntryType, LedgerReport, TokenUsage, CostRecord } from "./types.js";
 import { deepCanonicalize } from "./helix.js";
@@ -8,6 +20,62 @@ const ZERO_HASH =
   "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 const SAFE_SESSION_ID = /^[A-Za-z0-9._-]+$/;
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_MAX_ATTEMPTS = 200;
+const LOCK_WAIT_MS = 5;
+const STALE_LOCK_MS = 10_000;
+
+export interface LedgerHeadAnchor {
+  sessionId: string;
+  seq: number;
+  lastHash: string;
+  entrySeal: string;
+}
+
+function sleepMs(ms: number): void {
+  Atomics.wait(LOCK_SLEEP_BUF, 0, 0, ms);
+}
+
+function withFileLock<T>(lockPath: string, fn: () => T): T {
+  let fd: number | null = null;
+  for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
+    try {
+      fd = openSync(lockPath, "wx");
+      writeFileSync(fd, `${process.pid}\n`, "utf-8");
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") throw err;
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        /* lock vanished between check and stat; retry */
+      }
+      sleepMs(LOCK_WAIT_MS);
+    }
+  }
+  if (fd === null) {
+    throw new Error(`evidence ledger lock timed out: ${lockPath}`);
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      /* ignore close errors */
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      /* ignore unlink errors */
+    }
+  }
+}
 
 /** Compute full-field canonical seal binding seq, ts, sessionId, prev, type, data, stateRef, tokens and cost. */
 export function computeEntrySeal(sessionId: string, entry: LedgerEntry): string {
@@ -30,6 +98,8 @@ export class EvidenceLedger {
   private dir: string;
   private sessionId: string;
   private filePath: string;
+  private anchorPath: string;
+  private lockPath: string;
   private seq: number = 0;
   private prevHash: string = ZERO_HASH;
   private stateProvider: (() => Record<string, unknown>) | undefined;
@@ -67,11 +137,22 @@ export class EvidenceLedger {
     if (existsSync(candidate) && lstatSync(candidate).isSymbolicLink()) {
       throw new Error("symlink ledger file refused (DENY on miss)");
     }
+    const anchorCandidate = resolve(join(resolvedDir, `${this.sessionId}.head.json`));
+    if (anchorCandidate !== resolvedDir && !anchorCandidate.startsWith(resolvedDir + sep)) {
+      throw new Error("invalid sessionId: head anchor escapes ledger directory");
+    }
+    if (existsSync(anchorCandidate) && lstatSync(anchorCandidate).isSymbolicLink()) {
+      throw new Error("symlink ledger head anchor refused (DENY on miss)");
+    }
     this.filePath = candidate;
+    this.anchorPath = anchorCandidate;
+    this.lockPath = resolve(join(resolvedDir, `.${this.sessionId}.lock`));
 
     if (existsSync(this.filePath)) {
       try {
-        const last = this.entries().at(-1);
+        // Strict load: refuse opening a damaged ledger so it never restarts at seq 0.
+        const loaded = this.entriesStrict();
+        const last = loaded.at(-1);
         if (last) {
           this.seq = last.seq;
           this.prevHash = last.hash;
@@ -85,45 +166,113 @@ export class EvidenceLedger {
     }
   }
 
+  /** Path to the external head anchor file used to detect tail truncation. */
+  getHeadAnchorPath(): string {
+    return this.anchorPath;
+  }
+
+  /** Read the persisted external head anchor, if present. */
+  readHeadAnchor(): LedgerHeadAnchor | null {
+    if (!existsSync(this.anchorPath)) {
+      return null;
+    }
+    if (lstatSync(this.anchorPath).isSymbolicLink()) {
+      throw new Error("symlink ledger head anchor refused (DENY on miss)");
+    }
+    return JSON.parse(readFileSync(this.anchorPath, "utf-8")) as LedgerHeadAnchor;
+  }
+
+  private writeHeadAnchor(anchor: LedgerHeadAnchor): void {
+    const tmpPath = `${this.anchorPath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(anchor) + "\n", "utf-8");
+    renameSync(tmpPath, this.anchorPath);
+  }
+
   append(
     type: LedgerEntryType,
     data: Record<string, unknown>,
     options?: { tokens?: TokenUsage; cost?: CostRecord },
   ): LedgerEntry {
-    this.seq++;
-    const ts = this.clock().toISOString();
-    const hash = this.computeHash(this.prevHash, type, data);
+    return withFileLock(this.lockPath, () => {
+      // Refresh head from disk under lock so concurrent writers never fork the chain.
+      if (existsSync(this.filePath)) {
+        const diskEntries = this.entriesStrict();
+        const last = diskEntries.at(-1);
+        if (last) {
+          this.seq = last.seq;
+          this.prevHash = last.hash;
+        } else {
+          this.seq = 0;
+          this.prevHash = ZERO_HASH;
+        }
+      }
 
-    let stateRef: string | undefined;
-    if (this.stateProvider) {
-      const state = this.stateProvider();
-      stateRef = `sha256:${createHash("sha256").update(JSON.stringify(deepCanonicalize(state))).digest("hex")}`;
-    }
+      this.seq++;
+      const ts = this.clock().toISOString();
+      const hash = this.computeHash(this.prevHash, type, data);
 
-    const entry: LedgerEntry = {
-      seq: this.seq,
-      ts,
-      hash,
-      prev: this.prevHash,
-      type,
-      data,
-      ...(stateRef !== undefined ? { stateRef } : {}),
-      ...(options?.tokens !== undefined ? { tokens: options.tokens } : {}),
-      ...(options?.cost !== undefined ? { cost: options.cost } : {}),
-    };
-    entry.entrySeal = computeEntrySeal(this.sessionId, entry);
+      let stateRef: string | undefined;
+      if (this.stateProvider) {
+        const state = this.stateProvider();
+        stateRef = `sha256:${createHash("sha256").update(JSON.stringify(deepCanonicalize(state))).digest("hex")}`;
+      }
 
-    appendFileSync(this.filePath, JSON.stringify(entry) + "\n", "utf-8");
-    this.prevHash = hash;
-    return entry;
+      const entry: LedgerEntry = {
+        seq: this.seq,
+        ts,
+        hash,
+        prev: this.prevHash,
+        type,
+        data,
+        ...(stateRef !== undefined ? { stateRef } : {}),
+        ...(options?.tokens !== undefined ? { tokens: options.tokens } : {}),
+        ...(options?.cost !== undefined ? { cost: options.cost } : {}),
+      };
+      entry.entrySeal = computeEntrySeal(this.sessionId, entry);
+
+      appendFileSync(this.filePath, JSON.stringify(entry) + "\n", "utf-8");
+      this.writeHeadAnchor({
+        sessionId: this.sessionId,
+        seq: entry.seq,
+        lastHash: entry.hash,
+        entrySeal: entry.entrySeal,
+      });
+      this.prevHash = hash;
+      return entry;
+    });
   }
 
   /**
    * Strictly verify the ledger file: DENY on miss for corrupt JSONL lines, sequence gaps,
-   * broken prev links, payload hash mismatches or full-field `entrySeal` tampering.
+   * broken prev links, payload hash mismatches, missing or tampered full-field `entrySeal`,
+   * and external head anchor mismatches (tail truncation or emptied ledger).
    */
-  verify(): { valid: boolean; brokenAt?: number } {
+  verify(options?: { requireAnchor?: boolean }): { valid: boolean; brokenAt?: number } {
+    let anchor: LedgerHeadAnchor | null = null;
+    if (existsSync(this.anchorPath)) {
+      try {
+        anchor = this.readHeadAnchor();
+      } catch {
+        return { valid: false, brokenAt: 1 };
+      }
+      if (
+        !anchor ||
+        anchor.sessionId !== this.sessionId ||
+        !Number.isInteger(anchor.seq) ||
+        anchor.seq < 1 ||
+        typeof anchor.lastHash !== "string" ||
+        typeof anchor.entrySeal !== "string"
+      ) {
+        return { valid: false, brokenAt: 1 };
+      }
+    } else if (options?.requireAnchor) {
+      return { valid: false, brokenAt: 1 };
+    }
+
     if (!existsSync(this.filePath)) {
+      if (anchor !== null || this.seq > 0) {
+        return { valid: false, brokenAt: 1 };
+      }
       return { valid: true };
     }
     const raw = readFileSync(this.filePath, "utf-8");
@@ -132,10 +281,14 @@ export class EvidenceLedger {
       .map((l) => l.trim())
       .filter((l) => l.length > 0);
     if (nonEmptyLines.length === 0) {
+      if (anchor !== null || this.seq > 0) {
+        return { valid: false, brokenAt: 1 };
+      }
       return { valid: true };
     }
 
     let expectedPrev = ZERO_HASH;
+    let lastEntry: LedgerEntry | null = null;
     for (let idx = 0; idx < nonEmptyLines.length; idx++) {
       const line = nonEmptyLines[idx] ?? "";
       let entry: LedgerEntry;
@@ -146,19 +299,38 @@ export class EvidenceLedger {
       }
 
       if (entry.prev !== expectedPrev) {
-        return { valid: false, brokenAt: entry.seq };
+        return { valid: false, brokenAt: typeof entry.seq === "number" ? entry.seq : idx + 1 };
+      }
+      if (entry.seq !== idx + 1) {
+        return { valid: false, brokenAt: idx + 1 };
       }
       const expectedHash = this.computeHash(entry.prev, entry.type, entry.data);
       if (entry.hash !== expectedHash) {
         return { valid: false, brokenAt: entry.seq };
       }
-      if (entry.entrySeal !== undefined) {
-        const expectedSeal = computeEntrySeal(this.sessionId, entry);
-        if (entry.entrySeal !== expectedSeal) {
-          return { valid: false, brokenAt: entry.seq };
-        }
+      if (typeof entry.entrySeal !== "string" || entry.entrySeal.length === 0) {
+        return { valid: false, brokenAt: entry.seq };
+      }
+      const expectedSeal = computeEntrySeal(this.sessionId, entry);
+      if (entry.entrySeal !== expectedSeal) {
+        return { valid: false, brokenAt: entry.seq };
       }
       expectedPrev = entry.hash;
+      lastEntry = entry;
+    }
+
+    if (anchor !== null) {
+      if (
+        !lastEntry ||
+        nonEmptyLines.length !== anchor.seq ||
+        lastEntry.seq !== anchor.seq ||
+        lastEntry.hash !== anchor.lastHash ||
+        lastEntry.entrySeal !== anchor.entrySeal
+      ) {
+        return { valid: false, brokenAt: nonEmptyLines.length + 1 };
+      }
+    } else if (this.seq > 0 && nonEmptyLines.length < this.seq) {
+      return { valid: false, brokenAt: nonEmptyLines.length + 1 };
     }
 
     return { valid: true };

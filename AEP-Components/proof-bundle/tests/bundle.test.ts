@@ -2,13 +2,14 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { ProofBundleBuilder, type ProofBundleBuildContext } from "../lib/builder.js";
 import { ProofBundleVerifier } from "../lib/verifier.js";
 import { DEFAULT_RELIABILITY_WEIGHTS, ML_RELIABILITY_WEIGHTS, type ProofBundle } from "../lib/types.js";
 import { AgentIdentityManager } from "../../identity/lib/manager.js";
 import { EvidenceLedger } from "../../evidence-ledger/lib/ledger/ledger.js";
 import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
+import { covenantCanonicalPayload } from "../../covenant/lib/evaluator.js";
 import type { LedgerEntry } from "../../evidence-ledger/lib/ledger/types.js";
 
 const keys = AgentIdentityManager.generateKeyPair();
@@ -217,6 +218,36 @@ describe("ProofBundleBuilder and ProofBundleVerifier", () => {
     expect(r.identityExpired).toBe(true);
     expect(r.identityValid).toBe(false);
     expect(r.valid).toBe(false);
+  });
+
+  it("refuses a bundle carrying a self-signed covenant from an untrusted key", () => {
+    const rogue = generateKeyPairSync("ed25519");
+    const roguePem = rogue.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const baseCov = { name: "C", rules: [{ type: "permit" as const, action: "file:read", conditions: [] }] };
+    const sig = cryptoSign(null, covenantCanonicalPayload(baseCov), rogue.privateKey).toString("base64");
+    const signedCov = { ...baseCov, signature: sig, signingPublicKey: roguePem, requireSignature: true };
+    const bundle = new ProofBundleBuilder().build(context({ covenant: signedCov }), keys.privateKey);
+
+    const denied = trustedVerifier().verify(bundle);
+    expect(denied.covenantValid).toBe(false);
+    expect(denied.valid).toBe(false);
+
+    const trustedCovVerifier = new ProofBundleVerifier({
+      trustAnchors: { pinnedAgentKeys: { bundler: keys.publicKey } },
+      covenantTrustKeys: [roguePem],
+    });
+    expect(trustedCovVerifier.verify(bundle).valid).toBe(true);
+  });
+
+  it("refuses a ledger entry whose full-field entrySeal was stripped", () => {
+    const lines = readFileSync(ledgerPath, "utf-8").trim().split("\n");
+    const parsed = lines.map((l) => JSON.parse(l) as LedgerEntry);
+    if (parsed[1]) delete parsed[1].entrySeal;
+    writeFileSync(ledgerPath, parsed.map((e) => JSON.stringify(e) + "\n").join(""), "utf-8");
+    const bundle = new ProofBundleBuilder().build(context(), keys.privateKey);
+    const r = trustedVerifier().verifyWithLedger(bundle, ledgerPath);
+    expect(r.valid).toBe(false);
+    expect(r.errors.some((e) => e.includes("missing required full-field entrySeal"))).toBe(true);
   });
 
   it("throws with a cause when the private key is unusable", () => {

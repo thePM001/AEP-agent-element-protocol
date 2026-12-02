@@ -40,16 +40,21 @@ function computeLedgerEntryHash(
   return `sha256:${createHash("sha256").update(payload).digest("hex")}`;
 }
 
-export class ProofBundleVerifier {
-  private readonly defaultOptions: IdentityVerifyOptions | undefined;
+export interface ProofBundleVerifyOptions extends IdentityVerifyOptions {
+  /** Trusted PEM public keys authorized to sign attached covenants. */
+  covenantTrustKeys?: readonly string[];
+}
 
-  constructor(options?: IdentityVerifyOptions) {
+export class ProofBundleVerifier {
+  private readonly defaultOptions: ProofBundleVerifyOptions | undefined;
+
+  constructor(options?: ProofBundleVerifyOptions) {
     this.defaultOptions = options;
   }
 
-  verify(bundle: ProofBundle, options?: IdentityVerifyOptions): BundleVerification {
+  verify(bundle: ProofBundle, options?: ProofBundleVerifyOptions): BundleVerification {
     const errors: string[] = [];
-    const mergedOptions: IdentityVerifyOptions = {
+    const mergedOptions: ProofBundleVerifyOptions = {
       ...this.defaultOptions,
       ...options,
       allowSelfSigned: options?.allowSelfSigned ?? this.defaultOptions?.allowSelfSigned ?? false,
@@ -72,11 +77,22 @@ export class ProofBundleVerifier {
         errors.push("Covenant structure is invalid: missing name or rules.");
       } else if (
         bundle.covenant.requireSignature ||
-        (bundle.covenant.signature && bundle.covenant.signingPublicKey)
+        bundle.covenant.signature ||
+        bundle.covenant.signingPublicKey
       ) {
-        if (!verifyCovenantSignature(bundle.covenant)) {
+        const trustedCovenantKeys: string[] = [
+          ...(mergedOptions.covenantTrustKeys ?? []),
+          ...Object.values(mergedOptions.trustAnchors?.trustedIssuers ?? {}),
+          ...Object.values(mergedOptions.trustAnchors?.pinnedAgentKeys ?? {}),
+        ];
+        if (
+          !verifyCovenantSignature(bundle.covenant, {
+            trustedPublicKeys: trustedCovenantKeys,
+            allowSelfSigned: mergedOptions.allowSelfSigned === true,
+          })
+        ) {
           covenantValid = false;
-          errors.push("Covenant signature verification failed.");
+          errors.push("Covenant signature or trust-anchor verification failed.");
         }
       }
     }
@@ -103,7 +119,7 @@ export class ProofBundleVerifier {
   verifyWithLedger(
     bundle: ProofBundle,
     ledgerPath: string,
-    options?: IdentityVerifyOptions,
+    options?: ProofBundleVerifyOptions,
   ): BundleVerification {
     const baseResult = this.verify(bundle, options);
 
@@ -177,15 +193,20 @@ export class ProofBundleVerifier {
             );
             break;
           }
-          if (entry.entrySeal !== undefined) {
-            const expectedSeal = computeEntrySeal(bundle.sessionReport.sessionId, entry);
-            if (entry.entrySeal !== expectedSeal) {
-              chainValid = false;
-              baseResult.errors.push(
-                `Ledger full-field entrySeal tamper detected at seq ${entry.seq}.`,
-              );
-              break;
-            }
+          if (typeof entry.entrySeal !== "string" || entry.entrySeal.length === 0) {
+            chainValid = false;
+            baseResult.errors.push(
+              `Ledger missing required full-field entrySeal at seq ${entry.seq} (DENY on miss).`,
+            );
+            break;
+          }
+          const expectedSeal = computeEntrySeal(bundle.sessionReport.sessionId, entry);
+          if (entry.entrySeal !== expectedSeal) {
+            chainValid = false;
+            baseResult.errors.push(
+              `Ledger full-field entrySeal tamper detected at seq ${entry.seq}.`,
+            );
+            break;
           }
           expectedPrev = entry.hash;
         }

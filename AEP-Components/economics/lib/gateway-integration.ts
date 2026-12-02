@@ -111,14 +111,27 @@ export class EconomicsGatewayHooks {
       throw new Error(`Provider '${provider}' is unhealthy (economics fallback)`);
     }
 
-    if (!costEstimateEnabled || !priceCatalog) {
+    const enforceEstimate = costEstimateEnabled ?? Boolean(budget && budget.isEnabled);
+    if (!enforceEstimate || !priceCatalog) {
+      if (budget && budget.isEnabled && !priceCatalog && (denyUnknownModel ?? true)) {
+        concurrency?.release(agentId);
+        auditSink?.emit({
+          kind: "economics:budget_deny",
+          actorId: agentId ?? budgetScope ?? "default",
+          metadata: { provider, model: request.model ?? config.model, reason: "missing_price_catalog" },
+        });
+        throw new Error(
+          `Budget enforcer active without PriceCatalog (DENY on miss): ${provider}/${request.model ?? config.model}`,
+        );
+      }
       return {};
     }
 
     const model = request.model ?? config.model;
     const priceEntry = priceCatalog.lookup(provider, model);
     if (!priceEntry) {
-      if (denyUnknownModel) {
+      const shouldDenyUnknown = denyUnknownModel ?? Boolean(budget && budget.isEnabled);
+      if (shouldDenyUnknown) {
         concurrency?.release(agentId);
         auditSink?.emit({
           kind: "economics:budget_deny",
@@ -205,14 +218,15 @@ export class EconomicsGatewayHooks {
     config: ModelConfig,
   ): EconomicsPrecheckResult {
     const { budget, priceCatalog, costEstimateEnabled, denyUnknownModel, budgetScope } = this.deps;
-    if (!costEstimateEnabled || !priceCatalog || !budget) {
+    const enforceEstimate = costEstimateEnabled ?? Boolean(budget && budget.isEnabled);
+    if (!enforceEstimate || !priceCatalog || !budget) {
       return {};
     }
     budget.maybeResetPeriod();
     const model = request.model ?? config.model;
     const priceEntry = priceCatalog.lookup(config.provider, model);
     if (!priceEntry) {
-      if (denyUnknownModel) {
+      if (denyUnknownModel ?? budget.isEnabled) {
         throw new Error(`Unknown model pricing (DENY on miss): ${config.provider}/${model}`);
       }
       return {};
@@ -249,7 +263,12 @@ export class EconomicsGatewayHooks {
 
     if (priceCatalog && budget) {
       const priceEntry = priceCatalog.lookup(config.provider, response.model);
-      if (priceEntry) {
+      const validTokens =
+        Number.isFinite(response.usage.inputTokens) &&
+        response.usage.inputTokens >= 0 &&
+        Number.isFinite(response.usage.outputTokens) &&
+        response.usage.outputTokens >= 0;
+      if (priceEntry && validTokens) {
         const actual = estimateCostFromUsage(
           response.usage.inputTokens,
           response.usage.outputTokens,
@@ -257,19 +276,22 @@ export class EconomicsGatewayHooks {
           response.model,
           priceEntry,
         );
-        this.releaseReservation(precheck);
-        budget.record(actual, budgetScope);
-        budget.recordCleanCompletion?.(budgetScope);
-        if (dynAepGuard) {
-          dynAepGuard.evaluateAndApply("economics:settle", actor, dynAepGuard.getBridgeTsMs());
+        const actualTotal = totalMicroUsd(actual);
+        if (Number.isFinite(actualTotal) && actualTotal >= 0) {
+          this.releaseReservation(precheck);
+          budget.record(actual, budgetScope);
+          budget.recordCleanCompletion?.(budgetScope);
+          if (dynAepGuard) {
+            dynAepGuard.evaluateAndApply("economics:settle", actor, dynAepGuard.getBridgeTsMs());
+          }
+          auditSink?.emit({
+            kind: "economics:settle",
+            actorId: actor,
+            estimate: actual,
+            amountMicroUsd: actualTotal,
+            metadata: { provider: config.provider, model: response.model, governed_block: false },
+          });
         }
-        auditSink?.emit({
-          kind: "economics:settle",
-          actorId: actor,
-          estimate: actual,
-          amountMicroUsd: totalMicroUsd(actual),
-          metadata: { provider: config.provider, model: response.model, governed_block: false },
-        });
       }
     }
 
@@ -332,7 +354,12 @@ export class EconomicsGatewayHooks {
     if (usage && priceCatalog && budget) {
       const resolvedModel = model ?? config.model;
       const priceEntry = priceCatalog.lookup(config.provider, resolvedModel);
-      if (priceEntry) {
+      const validTokens =
+        Number.isFinite(usage.inputTokens) &&
+        usage.inputTokens >= 0 &&
+        Number.isFinite(usage.outputTokens) &&
+        usage.outputTokens >= 0;
+      if (priceEntry && validTokens) {
         const actual = estimateCostFromUsage(
           usage.inputTokens,
           usage.outputTokens,
@@ -340,15 +367,18 @@ export class EconomicsGatewayHooks {
           resolvedModel,
           priceEntry,
         );
-        this.releaseReservation(precheck);
-        budget.record(actual, budgetScope);
-        auditSink?.emit({
-          kind: "economics:settle",
-          actorId: agentId ?? budgetScope ?? "default",
-          estimate: actual,
-          amountMicroUsd: totalMicroUsd(actual),
-          metadata: { provider: config.provider, model: resolvedModel, stream: true },
-        });
+        const actualTotal = totalMicroUsd(actual);
+        if (Number.isFinite(actualTotal) && actualTotal >= 0) {
+          this.releaseReservation(precheck);
+          budget.record(actual, budgetScope);
+          auditSink?.emit({
+            kind: "economics:settle",
+            actorId: agentId ?? budgetScope ?? "default",
+            estimate: actual,
+            amountMicroUsd: actualTotal,
+            metadata: { provider: config.provider, model: resolvedModel, stream: true },
+          });
+        }
       }
     }
     if (latencyMs !== undefined) {

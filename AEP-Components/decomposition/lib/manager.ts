@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { posix as pathPosix } from "node:path";
 import type {
   TaskNode,
   TaskScope,
@@ -7,6 +8,85 @@ import type {
   CompletionCriterion,
   DecompositionConfig,
 } from "./types.js";
+
+function normalizeScopedPath(raw: string): string | null {
+  if (!raw || raw.includes("\0")) return null;
+  const unified = raw.replace(/\\/g, "/");
+  // Reject explicit parent-directory traversal attempts regardless of where they appear.
+  const rawSegments = unified.split("/");
+  if (rawSegments.includes("..")) return null;
+  let norm = pathPosix.normalize(unified);
+  if (norm === ".") return ".";
+  if (norm.startsWith("./")) norm = norm.slice(2);
+  if (norm.length > 1 && norm.endsWith("/")) norm = norm.slice(0, -1);
+  if (norm === ".." || norm.startsWith("../")) return null;
+  return norm;
+}
+
+function pathMatchesPattern(rawPath: string, rawPattern: string): boolean {
+  if (rawPattern === "*" || rawPattern === "**") {
+    return normalizeScopedPath(rawPath) !== null;
+  }
+  const actionPath = normalizeScopedPath(rawPath);
+  if (actionPath === null) return false;
+
+  if (rawPattern.endsWith("/**")) {
+    const base = normalizeScopedPath(rawPattern.slice(0, -3));
+    if (base === null) return false;
+    return actionPath === base || actionPath.startsWith(base === "/" ? "/" : base + "/");
+  }
+  if (rawPattern.endsWith("/*")) {
+    const base = normalizeScopedPath(rawPattern.slice(0, -2));
+    if (base === null) return false;
+    const prefix = base === "/" ? "/" : base + "/";
+    if (!actionPath.startsWith(prefix)) return false;
+    const rel = actionPath.slice(prefix.length);
+    return rel.length > 0 && !rel.includes("/");
+  }
+  const exact = normalizeScopedPath(rawPattern);
+  if (exact === null) return false;
+  return actionPath === exact || actionPath.startsWith(exact === "/" ? "/" : exact + "/");
+}
+
+function patternWithinParent(childPattern: string, parentPattern: string): boolean {
+  if (parentPattern === "*" || parentPattern === "**") {
+    const stripped = childPattern.replace(/\/?\*\*?$/, "") || ".";
+    return normalizeScopedPath(stripped) !== null;
+  }
+  if (childPattern === "*" || childPattern === "**") {
+    return false;
+  }
+  const childIsDeep = childPattern.endsWith("/**");
+  const childIsShallow = !childIsDeep && childPattern.endsWith("/*");
+  const parentIsDeep = parentPattern.endsWith("/**");
+  const parentIsShallow = !parentIsDeep && parentPattern.endsWith("/*");
+
+  const childBaseRaw = childIsDeep
+    ? childPattern.slice(0, -3)
+    : childIsShallow
+      ? childPattern.slice(0, -2)
+      : childPattern;
+  const parentBaseRaw = parentIsDeep
+    ? parentPattern.slice(0, -3)
+    : parentIsShallow
+      ? parentPattern.slice(0, -2)
+      : parentPattern;
+
+  const childBase = normalizeScopedPath(childBaseRaw);
+  const parentBase = normalizeScopedPath(parentBaseRaw);
+  if (childBase === null || parentBase === null) return false;
+
+  if (parentIsShallow) {
+    if (childIsDeep) return false;
+    if (childIsShallow) return childBase === parentBase;
+    const prefix = parentBase === "/" ? "/" : parentBase + "/";
+    if (!childBase.startsWith(prefix)) return false;
+    const rel = childBase.slice(prefix.length);
+    return rel.length > 0 && !rel.includes("/");
+  }
+
+  return childBase === parentBase || childBase.startsWith(parentBase === "/" ? "/" : parentBase + "/");
+}
 
 const DEFAULT_CONFIG: DecompositionConfig = {
   enabled: false,
@@ -121,15 +201,14 @@ export class TaskDecompositionManager {
     if (!task) {
       throw new Error(`Task "${taskId}" not found.`);
     }
-    // M-39: validate scope/budget before assignment
     if (action) {
       const err = this.validateActionScope(taskId, action.tool ?? "", action.input ?? {});
       if (err) throw new Error(err);
     } else {
-      // still enforce action budget when tool/input omitted
-      const scope = task.scope;
-      if (scope && task.actionIds.length >= scope.maxActions) {
-        throw new Error(`Task action budget exceeded: ${task.actionIds.length}/${scope.maxActions}.`);
+      // Enforce action budget across this task and every ancestor subtree even when tool/input omitted.
+      const budgetErr = this.checkActionBudgetHierarchy(taskId);
+      if (budgetErr) {
+        throw new Error(budgetErr);
       }
     }
     task.actionIds.push(actionId);
@@ -184,29 +263,21 @@ export class TaskDecompositionManager {
       }
     }
 
-    // Check path allowlist
-    if (scope.allowedPaths.length > 0 && input.path) {
+    // Check normalized path allowlist (refuses .. traversal and sibling-prefix escapes)
+    if (scope.allowedPaths.length > 0 && input.path !== undefined) {
       const actionPath = String(input.path);
-      const pathAllowed = scope.allowedPaths.some((pattern) => {
-        if (pattern === "*" || pattern === "**") return true;
-        if (pattern.endsWith("/**")) {
-          return actionPath.startsWith(pattern.slice(0, -3));
-        }
-        if (pattern.endsWith("/*")) {
-          return actionPath.startsWith(pattern.slice(0, -2));
-        }
-        return (
-          actionPath === pattern || actionPath.startsWith(pattern + "/")
-        );
-      });
+      const pathAllowed = scope.allowedPaths.some((pattern) =>
+        pathMatchesPattern(actionPath, pattern),
+      );
       if (!pathAllowed) {
         return `Path "${actionPath}" is outside task scope. Allowed: ${scope.allowedPaths.join(", ")}`;
       }
     }
 
-    // Check action budget
-    if (task.actionIds.length >= scope.maxActions) {
-      return `Task action budget exceeded: ${task.actionIds.length}/${scope.maxActions}.`;
+    // Check action budget across this task and every ancestor subtree so children cannot multiply budget.
+    const budgetErr = this.checkActionBudgetHierarchy(taskId);
+    if (budgetErr) {
+      return budgetErr;
     }
 
     return null;
@@ -335,14 +406,9 @@ export class TaskDecompositionManager {
       childScope.allowedPaths.length > 0
         ? childScope.allowedPaths.filter(
             (p) =>
-              parentScope.allowedPaths.length === 0 ||
-              parentScope.allowedPaths.some(
-                (pp) =>
-                  p === pp ||
-                  p.startsWith(pp.replace(/\/?\*\*?$/, "") + "/") ||
-                  pp === "*" ||
-                  pp === "**"
-              )
+              normalizeScopedPath(p.replace(/\/?\*\*?$/, "") || ".") !== null &&
+              (parentScope.allowedPaths.length === 0 ||
+                parentScope.allowedPaths.some((pp) => patternWithinParent(p, pp))),
           )
         : [...parentScope.allowedPaths];
 
@@ -362,6 +428,32 @@ export class TaskDecompositionManager {
       maxActions: emptied ? 0 : Math.min(parentScope.maxActions, childScope.maxActions),
       inheritFromParent: childScope.inheritFromParent,
     };
+  }
+
+  private countSubtreeActions(taskId: string): number {
+    const node = this.taskIndex.get(taskId);
+    if (!node) return 0;
+    let total = node.actionIds.length;
+    for (const childId of node.children) {
+      total += this.countSubtreeActions(childId);
+    }
+    return total;
+  }
+
+  private checkActionBudgetHierarchy(taskId: string): string | null {
+    let current = this.taskIndex.get(taskId);
+    let isSelf = true;
+    while (current) {
+      const subtreeCount = this.countSubtreeActions(current.taskId);
+      if (subtreeCount >= current.scope.maxActions) {
+        return isSelf
+          ? `Task action budget exceeded: ${subtreeCount}/${current.scope.maxActions}.`
+          : `Ancestor task "${current.taskId}" action budget exceeded: ${subtreeCount}/${current.scope.maxActions}.`;
+      }
+      isSelf = false;
+      current = current.parentTaskId ? this.taskIndex.get(current.parentTaskId) : undefined;
+    }
+    return null;
   }
 
   private getDepth(taskId: string): number {

@@ -68,15 +68,25 @@ export function explainIntentRich(dataDir, intentId, opts = {}) {
   const fcaContext = buildFcaContextFromChain(dataDir);
   const fcaReport = fcaContext.evaluateImplications(declaredComponents, 2);
 
+  const betti0 = graph.betti0(declaredComponents);
+  const topology =
+    declaredComponents.size === 0
+      ? "empty"
+      : betti0 === 1
+        ? declaredComponents.size === 1
+          ? "singleton"
+          : "connected"
+        : "disconnected";
+
   return {
     ...base,
     git,
-    topology: "hyperlattice",
+    topology,
     geometry: GEOMETRY_ID,
     geometry_summary: {
       declared_components: Array.from(declaredComponents).sort(),
       dilated_envelope: dilatedEnvelope,
-      betti_0: graph.betti0(declaredComponents),
+      betti_0: betti0,
       fca: fcaReport,
     },
     provenance: {

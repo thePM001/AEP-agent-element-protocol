@@ -1,5 +1,6 @@
 import { AgentIdentityManager } from "../../identity/lib/manager.js";
 import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
+import { verifyCovenantSignature } from "../../covenant/lib/evaluator.js";
 import type {
   ProofBundle,
   HandshakeResult,
@@ -226,6 +227,29 @@ export function verifyCounterparty(
       verified: false,
       reasons: ["Merkle inclusion proof does not verify against merkleRoot."],
     };
+  }
+
+  // Verify covenant signature against trusted keys whenever the covenant is signed or requires signature.
+  if (
+    proof.covenant &&
+    (proof.covenant.requireSignature ||
+      proof.covenant.signature ||
+      proof.covenant.signingPublicKey)
+  ) {
+    const trustedCovenantKeys = [
+      ...(options?.trustedPublicKeys ?? []),
+      trustedKey,
+    ];
+    if (
+      !verifyCovenantSignature(proof.covenant, {
+        trustedPublicKeys: trustedCovenantKeys,
+      })
+    ) {
+      return {
+        verified: false,
+        reasons: ["Counterparty covenant signature or trust-anchor verification failed."],
+      };
+    }
   }
 
   // SEC-2 / H-18: DENY on miss when requirements present but covenant missing

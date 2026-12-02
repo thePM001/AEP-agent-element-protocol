@@ -157,6 +157,43 @@ describe("TaskDecompositionManager action validation", () => {
     expect(() => mgr.assignAction(root.taskId, "a3")).toThrow("Task action budget exceeded: 2/2.");
     expect(() => mgr.assignAction("missing", "x")).toThrow(/not found/);
   });
+
+  it("prevents children from multiplying the parent action budget across a subtree", () => {
+    const m = new TaskDecompositionManager();
+    const r = m.createRoot("s-bud", "root", scope({ maxActions: 3 }));
+    const [c1, c2] = m.decompose(r.taskId, [
+      { description: "c1", scope: scope({ maxActions: 3 }) },
+      { description: "c2", scope: scope({ maxActions: 3 }) },
+    ]);
+    m.assignAction(c1?.taskId ?? "", "a1");
+    m.assignAction(c1?.taskId ?? "", "a2");
+    m.assignAction(c2?.taskId ?? "", "a3");
+    // Root subtree now has 3/3 actions; neither c2 nor root may accept a 4th action.
+    expect(() => m.assignAction(c2?.taskId ?? "", "a4")).toThrow(/Ancestor task .* action budget exceeded: 3\/3/);
+    expect(m.validateActionScope(c2?.taskId ?? "", "file:read", {})).toMatch(/Ancestor task .* action budget exceeded/);
+    expect(() => m.assignAction(r.taskId, "a5")).toThrow("Task action budget exceeded: 3/3.");
+  });
+
+  it("normalizes path scopes and refuses parent traversal and sibling-prefix escapes", () => {
+    const m = new TaskDecompositionManager();
+    const r = m.createRoot(
+      "s-path",
+      "root",
+      scope({ allowedPaths: ["src/**", "single/*"], maxActions: 10 }),
+    );
+    expect(m.validateActionScope(r.taskId, "file:read", { path: "src/sub/file.ts" })).toBeNull();
+    expect(m.validateActionScope(r.taskId, "file:read", { path: "src-evil/file.ts" })).toMatch(/outside task scope/);
+    expect(m.validateActionScope(r.taskId, "file:read", { path: "src/../etc/passwd" })).toMatch(/outside task scope/);
+    expect(m.validateActionScope(r.taskId, "file:read", { path: "single/a.ts" })).toBeNull();
+    expect(m.validateActionScope(r.taskId, "file:read", { path: "single/nested/a.ts" })).toMatch(/outside task scope/);
+
+    // Child scope attempting sibling-prefix or traversal escalation denies on miss with zero budget.
+    const [badChild] = m.decompose(r.taskId, [
+      { description: "escape", scope: scope({ allowedPaths: ["src-evil/**", "src/../etc/**"] }) },
+    ]);
+    expect(badChild?.scope.allowedPaths).toEqual([]);
+    expect(badChild?.scope.maxActions).toBe(0);
+  });
 });
 
 describe("TaskDecompositionManager completion", () => {

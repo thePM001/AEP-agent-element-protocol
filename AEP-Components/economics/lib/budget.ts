@@ -182,6 +182,24 @@ export class BudgetEnforcer {
       },
     ];
     const proposed = totalMicroUsd(estimate);
+    if (!this.isValidEstimate(estimate)) {
+      const reason = "Invalid cost estimate (negative or non-finite)";
+      return {
+        allowed: false,
+        warning: true,
+        tiers: tiers.map((tier) => ({
+          scope: tier.scope,
+          scope_key: `${tier.scope}:invalid`,
+          allowed: false,
+          warning: true,
+          spent_micro_usd: 0,
+          hard_cap_micro_usd: Math.round(tier.hard_cap * 1_000_000),
+          remaining_micro_usd: 0,
+          reason,
+        })),
+        denied_reasons: [reason],
+      };
+    }
     const results: ScopeBudgetStatus[] = [];
     const deniedReasons: string[] = [];
     let anyWarning = false;
@@ -359,6 +377,10 @@ export class BudgetEnforcer {
       return false;
     }
     return false;
+  }
+
+  get isEnabled(): boolean {
+    return this.config.enabled;
   }
 
   validate(): string[] {

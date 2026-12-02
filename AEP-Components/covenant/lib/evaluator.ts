@@ -46,12 +46,46 @@ export function covenantCanonicalPayload(covenant: CovenantSpec): Buffer {
   );
 }
 
-export function verifyCovenantSignature(covenant: CovenantSpec): boolean {
+export interface CovenantVerifyOptions {
+  /** Trusted PEM public keys authorized to sign covenants. */
+  trustedPublicKeys?: readonly string[];
+  /**
+   * Explicitly permit verifying against the embedded `covenant.signingPublicKey`
+   * without a trust store. Defaults to false (DENY on miss).
+   */
+  allowSelfSigned?: boolean;
+}
+
+function normalizeSpkiPem(pem: string): string | null {
+  try {
+    return createPublicKey(pem.trim()).export({ type: "spki", format: "pem" }).toString().trim();
+  } catch {
+    return null;
+  }
+}
+
+export function verifyCovenantSignature(
+  covenant: CovenantSpec,
+  options?: CovenantVerifyOptions,
+): boolean {
   const pem = String(covenant.signingPublicKey ?? "").trim();
   const sigB64 = String(covenant.signature ?? "").trim();
   if (!pem || !sigB64) return false;
+
+  const normalizedKey = normalizeSpkiPem(pem);
+  if (!normalizedKey) return false;
+
+  const trusted = options?.trustedPublicKeys?.filter((k) => Boolean(k && k.trim())) ?? [];
+  if (trusted.length > 0) {
+    const trustedMatch = trusted.some((candidate) => normalizeSpkiPem(candidate) === normalizedKey);
+    if (!trustedMatch) return false;
+  } else if (options?.allowSelfSigned !== true) {
+    // DENY on miss: never trust an unanchored embedded signingPublicKey by default.
+    return false;
+  }
+
   try {
-    const key = createPublicKey(pem);
+    const key = createPublicKey(normalizedKey);
     const sig = Buffer.from(sigB64, "base64");
     if (sig.length === 0) return false;
     const payload = covenantCanonicalPayload(covenant);
@@ -71,7 +105,10 @@ function covenantWallPrefix(covenant: CovenantSpec): string {
   return `covenant:${clean}`;
 }
 
-function checkSignatureWall(covenant: CovenantSpec): CovenantAdmitWall {
+function checkSignatureWall(
+  covenant: CovenantSpec,
+  options?: CovenantVerifyOptions,
+): CovenantAdmitWall {
   const id = `${covenantWallPrefix(covenant)}:signature`;
   const hasSig = Boolean(String(covenant.signature ?? "").trim());
   const hasKey = Boolean(String(covenant.signingPublicKey ?? "").trim());
@@ -83,7 +120,7 @@ function checkSignatureWall(covenant: CovenantSpec): CovenantAdmitWall {
         reason: "Covenant signature required but missing signature or signingPublicKey",
       };
     }
-    if (!verifyCovenantSignature(covenant)) {
+    if (!verifyCovenantSignature(covenant, options)) {
       return {
         id,
         closed: true,
@@ -100,7 +137,7 @@ function checkSignatureWall(covenant: CovenantSpec): CovenantAdmitWall {
       reason: "Covenant signature metadata incomplete; both signature and signingPublicKey are required",
     };
   }
-  if (hasSig && hasKey && !verifyCovenantSignature(covenant)) {
+  if (hasSig && hasKey && !verifyCovenantSignature(covenant, options)) {
     return {
       id,
       closed: true,
@@ -115,16 +152,21 @@ function checkSignatureWall(covenant: CovenantSpec): CovenantAdmitWall {
  * Admit walls without short-circuiting. Soft forbids record warnings and never grant allow
  * or bypass subsequent hard forbids or missing permits.
  */
-export function compileCovenantWalls(covenant: CovenantSpec, ctx: CovenantContext): CovenantAdmitWall[] {
+export function compileCovenantWalls(
+  covenant: CovenantSpec,
+  ctx: CovenantContext,
+  options?: CovenantVerifyOptions,
+): CovenantAdmitWall[] {
   const prefix = covenantWallPrefix(covenant);
   const walls: CovenantAdmitWall[] = [];
 
-  walls.push(checkSignatureWall(covenant));
+  walls.push(checkSignatureWall(covenant, options));
 
   for (const rule of covenant.rules) {
     if (rule.type !== "require") continue;
     for (const cond of rule.conditions) {
-      const rawVal = readField(ctx, cond.field, true);
+      // Governed context only: never allow untrusted action input to satisfy require rules.
+      const rawVal = readGovernedContextField(ctx, cond.field);
       const ok = evaluateCondition(cond, rawVal, false);
       const id = `${prefix}:require:${cond.field}`;
       if (ok) {
@@ -193,8 +235,12 @@ export function compileCovenantWalls(covenant: CovenantSpec, ctx: CovenantContex
   return walls;
 }
 
-export function evaluateCovenant(covenant: CovenantSpec, ctx: CovenantContext): CovenantResult {
-  const walls = compileCovenantWalls(covenant, ctx);
+export function evaluateCovenant(
+  covenant: CovenantSpec,
+  ctx: CovenantContext,
+  options?: CovenantVerifyOptions,
+): CovenantResult {
+  const walls = compileCovenantWalls(covenant, ctx, options);
   const closedWalls = walls.filter((w) => w.closed);
 
   // Collect soft warnings separately; they never override hard forbids or missing permits.
@@ -266,10 +312,27 @@ function actionMatches(pattern: string, action: string): boolean {
   return false;
 }
 
+function readGovernedContextField(ctx: CovenantContext, field: string): string | undefined {
+  if (
+    field === "input" ||
+    field === "__proto__" ||
+    field === "constructor" ||
+    field === "prototype"
+  ) {
+    return undefined;
+  }
+  if (!Object.prototype.hasOwnProperty.call(ctx, field)) {
+    return undefined;
+  }
+  const raw = ctx[field];
+  if (raw === undefined || raw === null) return undefined;
+  return String(raw);
+}
+
 function readField(ctx: CovenantContext, field: string, preferContext: boolean): string | undefined {
   const inputVal = ctx.input?.[field];
-  const ctxVal = ctx[field];
-  const raw = preferContext ? (ctxVal !== undefined ? ctxVal : inputVal) : (inputVal !== undefined ? inputVal : ctxVal);
+  const ctxVal = Object.prototype.hasOwnProperty.call(ctx, field) ? ctx[field] : undefined;
+  const raw = preferContext ? ctxVal : (inputVal !== undefined ? inputVal : ctxVal);
   if (raw === undefined || raw === null) return undefined;
   return String(raw);
 }

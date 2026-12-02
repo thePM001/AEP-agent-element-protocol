@@ -14,7 +14,7 @@ import {
   pathToComponent,
   ultrametricDistance,
 } from "../lib/geometry.mjs";
-import { appendSolidifyRecord, hashRecord, verifyChain } from "../lib/ledger.mjs";
+import { appendSolidifyRecord, hashRecord, saveIntentSnapshot, verifyChain } from "../lib/ledger.mjs";
 import { openSandbox } from "./env-guard.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -104,6 +104,7 @@ describe("Dual-Galois Intent Ledger geometry (TS parity with Rust)", () => {
       const pub1 = kp1.publicKey.export({ type: "spki", format: "pem" }).toString();
       const pub2 = kp2.publicKey.export({ type: "spki", format: "pem" }).toString();
 
+      saveIntentSnapshot(dataDir, "INT-SIG-1", { statement: "signed intent" }, null);
       appendSolidifyRecord(
         dataDir,
         { intent_id: "INT-SIG-1", agent_id: "agent-a", touched_components: ["intent-ledger"] },

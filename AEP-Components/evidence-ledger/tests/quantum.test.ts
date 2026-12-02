@@ -1,7 +1,16 @@
-// Only the input checks that run before the aep-ml-dsa binary is resolved are
-// tested here: CI has no Rust binary, and tests must not start processes.
+// Only the input checks and binary resolution guards that do not require an
+// external Rust binary are tested here.
 import { describe, it, expect } from "vitest";
-import { ML_DSA_65, quantumSign, quantumVerify, quantumVerifySim } from "../lib/ledger/quantum.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ML_DSA_65,
+  quantumSign,
+  quantumVerify,
+  quantumVerifySim,
+  resolveAepMlDsaBinary,
+} from "../lib/ledger/quantum.js";
 
 const hex = (n: number): string => "ab".repeat(n);
 
@@ -44,5 +53,42 @@ describe("quantumVerify fail-closed checks", () => {
 
   it("keeps the Sim alias pointing at the real verifier", () => {
     expect(quantumVerifySim).toBe(quantumVerify);
+  });
+});
+
+describe("resolveAepMlDsaBinary trusted-path enforcement", () => {
+  it("refuses relative AEP_ML_DSA_BIN paths", () => {
+    const prev = process.env.AEP_ML_DSA_BIN;
+    try {
+      process.env.AEP_ML_DSA_BIN = "./aep-ml-dsa";
+      expect(() => resolveAepMlDsaBinary()).toThrow(/must be an absolute path/);
+    } finally {
+      if (prev === undefined) delete process.env.AEP_ML_DSA_BIN;
+      else process.env.AEP_ML_DSA_BIN = prev;
+    }
+  });
+
+  it("never resolves a decoy binary placed under process.cwd()", () => {
+    const prevEnv = process.env.AEP_ML_DSA_BIN;
+    const prevCwd = process.cwd();
+    const decoyDir = mkdtempSync(join(tmpdir(), "aep-cwd-decoy-"));
+    try {
+      delete process.env.AEP_ML_DSA_BIN;
+      mkdirSync(join(decoyDir, "rust", "target", "debug"), { recursive: true });
+      const decoyBin = join(decoyDir, "rust", "target", "debug", "aep-ml-dsa");
+      writeFileSync(decoyBin, "#!/bin/sh\necho decoy\n", { mode: 0o755 });
+      process.chdir(decoyDir);
+      try {
+        const resolved = resolveAepMlDsaBinary();
+        expect(resolved.startsWith(decoyDir)).toBe(false);
+      } catch (err) {
+        expect(String(err)).toMatch(/not found/);
+      }
+    } finally {
+      process.chdir(prevCwd);
+      if (prevEnv === undefined) delete process.env.AEP_ML_DSA_BIN;
+      else process.env.AEP_ML_DSA_BIN = prevEnv;
+      rmSync(decoyDir, { recursive: true, force: true });
+    }
   });
 });

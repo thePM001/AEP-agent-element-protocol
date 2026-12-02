@@ -117,6 +117,7 @@ export class RollbackManager {
       };
     }
 
+    const hasCustomExecutor = this.compensationExecutor !== null;
     const executor = this.compensationExecutor ?? this.defaultCompensationExecutor.bind(this);
     let applied: boolean;
     try {
@@ -139,13 +140,17 @@ export class RollbackManager {
       };
     }
 
+    const mode = hasCustomExecutor ? "state_undone" : "compensation_recorded_only";
     try {
       this.ledgerForAction(actionId)?.append("action:rollback", {
         actionId,
         tool: plan.tool,
         compensationAction: plan.compensationAction,
         snapshotHash: plan.backup.snapshotHash,
-        compensationExecuted: true,
+        compensationExecuted: hasCustomExecutor,
+        stateUndone: hasCustomExecutor,
+        compensationOnly: !hasCustomExecutor,
+        mode,
       });
 
       this.plans.delete(actionId);
@@ -156,6 +161,14 @@ export class RollbackManager {
         actionId,
         success: true,
         compensationApplied: plan.compensationAction,
+        stateUndone: hasCustomExecutor,
+        mode,
+        ...(hasCustomExecutor
+          ? {}
+          : {
+              notice:
+                "No state-undo executor configured; compensation was recorded to the evidence ledger only.",
+            }),
       };
     } catch (err) {
       return {
@@ -268,6 +281,8 @@ export class RollbackManager {
       actionId,
       success: true,
       compensationApplied: plan.compensationAction,
+      stateUndone: true,
+      mode: "state_undone",
       rollbackVertexId: rbEntry.vertex_id,
       auditVerifId: auditVerif.verif_id,
     };
@@ -323,6 +338,8 @@ export class RollbackManager {
           compensation: action,
           backupPath: plan.backup.path,
           snapshotHash: plan.backup.snapshotHash,
+          stateUndone: false,
+          compensationOnly: true,
         });
         return true;
       }

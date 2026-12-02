@@ -8,10 +8,16 @@ export interface CompensationPlan {
   targetVertexId?: string;
 }
 
+export type RollbackExecutionMode = "state_undone" | "compensation_recorded_only";
+
 export interface RollbackResult {
   actionId: string;
   success: boolean;
   compensationApplied: Record<string, unknown> | null;
+  /** True only when a real state-undo executor ran; false when only a ledger compensation record was written. */
+  stateUndone?: boolean;
+  mode?: RollbackExecutionMode;
+  notice?: string;
   error?: string;
   rollbackVertexId?: string;
   auditVerifId?: string;

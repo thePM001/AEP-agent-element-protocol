@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
+import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { verifyCounterparty, generateProof, signProofBundle } from "../lib/handshake.js";
 import { createRequirements } from "../lib/requirements.js";
 import type { ProofBundle, VerificationOptions } from "../lib/types.js";
 import { AgentIdentityManager } from "../../identity/lib/manager.js";
 import type { AgentIdentity } from "../../identity/lib/types.js";
 import type { CovenantSpec } from "../../covenant/lib/types.js";
+import { covenantCanonicalPayload } from "../../covenant/lib/evaluator.js";
 import { MerkleTree } from "../../evidence-ledger/lib/ledger/merkle.js";
 
 const { publicKey, privateKey } = AgentIdentityManager.generateKeyPair();
@@ -135,6 +137,23 @@ describe("verifyCounterparty trust anchor and replay failures (TSB 04)", () => {
     expect(verifyCounterparty(rogueBundle, undefined, TRUST_OPTS)).toEqual({
       verified: false,
       reasons: ["Untrusted counterparty public key: key is not pinned in trustedPublicKeys."],
+    });
+  });
+
+  it("refuses a signed covenant anchored to an untrusted key", () => {
+    const rogue = generateKeyPairSync("ed25519");
+    const roguePem = rogue.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const sig = cryptoSign(null, covenantCanonicalPayload(covenant), rogue.privateKey).toString("base64");
+    const rogueCov: CovenantSpec = {
+      ...covenant,
+      signature: sig,
+      signingPublicKey: roguePem,
+      requireSignature: true,
+    };
+    const bundle = provenBundle(identity(), rogueCov);
+    expect(verifyCounterparty(bundle, undefined, TRUST_OPTS)).toEqual({
+      verified: false,
+      reasons: ["Counterparty covenant signature or trust-anchor verification failed."],
     });
   });
 

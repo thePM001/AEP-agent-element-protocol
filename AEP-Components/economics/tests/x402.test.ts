@@ -28,22 +28,38 @@ function useFetch(reply: (call: SeenCall) => Response | Promise<Response>): void
 }
 
 function sign(req: Omit<X402VerifyRequest, "signature" | "signature_format">, key = SERVICE_KEY): string {
-  const payload = [req.session_id, req.agent_id, String(req.amount_micro_usd), String(req.scheme)].join("|");
-  return createHmac("sha256", key).update(payload).digest("hex");
+  const parts = [req.session_id, req.agent_id, String(req.amount_micro_usd), String(req.scheme)];
+  if (req.payment_id !== undefined) parts.push(`pid:${req.payment_id}`);
+  if (req.recipient !== undefined) parts.push(`rcpt:${req.recipient}`);
+  if (req.nonce !== undefined) parts.push(req.nonce);
+  if (req.expires_at !== undefined) parts.push(String(req.expires_at));
+  return createHmac("sha256", key).update(parts.join("|")).digest("hex");
 }
 
-function gateway(max = 10_000): X402Gateway {
+function gateway(max = 10_000, extra: Partial<ConstructorParameters<typeof X402Gateway>[0]> = {}): X402Gateway {
   return new X402Gateway({
     enabled: true,
     service_key: SERVICE_KEY,
     facilitator_url: FACILITATOR,
     max_unsettled_micro_usd: max,
+    ...extra,
   });
 }
 
-function signedRequest(gw: X402Gateway, agentId: string, amount: number): X402VerifyRequest {
+function signedRequest(
+  gw: X402Gateway,
+  agentId: string,
+  amount: number,
+  extra: Partial<Omit<X402VerifyRequest, "session_id" | "agent_id" | "amount_micro_usd" | "scheme" | "signature" | "signature_format">> = {},
+): X402VerifyRequest {
   const session = gw.createSession(agentId);
-  const base = { session_id: session.session_id, agent_id: agentId, amount_micro_usd: amount, scheme: session.scheme };
+  const base = {
+    session_id: session.session_id,
+    agent_id: agentId,
+    amount_micro_usd: amount,
+    scheme: session.scheme,
+    ...extra,
+  };
   return { ...base, signature: sign(base), signature_format: SignatureFormat.HmacSha256 };
 }
 
@@ -104,11 +120,59 @@ describe("X402Gateway.verify", () => {
   it("accepts the hmac format aliases", async () => {
     const gw = gateway();
     const aliases: string[] = ["hmac", "HMAC_SHA256"];
-    for (const fmt of aliases) {
-      const req = signedRequest(gw, "agent-f", 10);
+    for (let i = 0; i < aliases.length; i++) {
+      const fmt = aliases[i];
+      const req = signedRequest(gw, "agent-f", 10, { payment_id: `pay-alias-${i}` });
       const res = await gw.verify({ ...req, signature_format: fmt as SignatureFormat });
       expect(res.authorized).toBe(true);
     }
+  });
+
+  it("refuses replaying a verified signature even without strict_replay enabled", async () => {
+    const gw = gateway(10_000);
+    const req = signedRequest(gw, "agent-replay", 500);
+    const first = await gw.verify(req);
+    expect(first.authorized).toBe(true);
+    const second = await gw.verify(req);
+    expect(second).toEqual({ authorized: false, reason: "Payment signature replayed" });
+    expect(gw.getSession("agent-replay")?.unsettled_micro_usd).toBe(500);
+  });
+
+  it("binds payment_id, expires_at and recipient into the signature and rejects replay or mismatch", async () => {
+    const gw = gateway(10_000, { recipient: "acct:payee-1" });
+    const future = Date.now() + 60_000;
+    const okReq = signedRequest(gw, "agent-bound", 200, {
+      payment_id: "pay-unique-1",
+      recipient: "acct:payee-1",
+      expires_at: future,
+    });
+    const ok = await gw.verify(okReq);
+    expect(ok.authorized).toBe(true);
+    expect(ok.payment_id).toBe("pay-unique-1");
+
+    // Reusing the same payment_id with a different amount or nonce is refused.
+    const dupPid = signedRequest(gw, "agent-bound", 300, {
+      payment_id: "pay-unique-1",
+      recipient: "acct:payee-1",
+      expires_at: future,
+    });
+    expect(await gw.verify(dupPid)).toEqual({ authorized: false, reason: "Payment id replayed or empty" });
+
+    // Expired authorization is refused.
+    const expired = signedRequest(gw, "agent-bound", 100, {
+      payment_id: "pay-expired",
+      recipient: "acct:payee-1",
+      expires_at: Date.now() - 1_000,
+    });
+    expect(await gw.verify(expired)).toEqual({ authorized: false, reason: "Payment authorization expired" });
+
+    // Missing or wrong recipient is refused.
+    const wrongRecipient = signedRequest(gw, "agent-bound", 100, {
+      payment_id: "pay-wrong-rcpt",
+      recipient: "acct:other",
+      expires_at: future,
+    });
+    expect(await gw.verify(wrongRecipient)).toEqual({ authorized: false, reason: "Payment recipient mismatch" });
   });
 
   it("denies and counts invalid requests", async () => {
