@@ -13,12 +13,12 @@ Events come from agents, interfaces and external sources through observers. dynA
 ## What ships in 2.9
 
 - Zero-unsafe pure-Rust workspace crate and standalone CLI `aep-dynaep` (`AEP-Components/dynAEP/crate/`):
-  - **Action Lattice and Full YAML Constraints** (`lib.rs`, `constraints.rs`, `ede.rs`): partial-order DAG with agent/session partitioning, `DENY on miss` on `required_field`, `threshold`, `authorization`, `regex`, `enum` and `custom` constraints, forbidden action pairs, sliding-window rate limits, linear-time segment glob matching and backward-compatible `ede-wall`.
-  - **Temporal Authority v2** (`clock.rs`, `mtl.rs`, `workflow.rs`): monotonic `BridgeClock` with injectable `TimeSource`, Hybrid Logical Clocks (HLC), IETF TIM state machine (`LOCKED` / `HOLDOVER` / `FREEWHEEL`) with Welford variance and confidence classes `A-F`, independent `time.authority`, `time.future`, `time.stale` and `time.clock_quality` walls, Metric Temporal Logic (`within_ms_of_parent`, `cooldown_ms`, `valid_interval`, `not_concurrent_with`) and bridge-clock workflow primitives (`TemporalDeadline`, `TemporalTimeout`, `TemporalSleepResume`, 5-field `TemporalSchedule`).
+  - **Action Lattice and Full YAML Constraints** (`lib.rs`, `constraints.rs`, `ede.rs`): partial-order DAG with agent/session partitioning, `DENY on miss` on `required_field`, `threshold`, `authorization`, `regex` / `enum` and `custom` constraints, forbidden action pairs, sliding-window rate limits, linear-time segment glob matching and backward-compatible `ede-wall`.
+  - **Temporal Authority v2** (`clock.rs`, `mtl.rs`, `workflow.rs`): monotonic `BridgeClock` with injectable `TimeSource`, Hybrid Logical Clocks (HLC), IETF TIM state machine (`LOCKED` / `HOLDOVER` / `FREEWHEEL`) with Welford variance and confidence classes `A-F`, independent `time.authority`, `time.future` / `time.stale` and `time.clock_quality` walls, Metric Temporal Logic (`within_ms_of_parent`, `cooldown_ms`, `valid_interval`, `not_concurrent_with`) and bridge-clock workflow primitives (`TemporalDeadline`, `TemporalTimeout`, `TemporalSleepResume`, 5-field `TemporalSchedule`).
   - **Causal Event-Chain Control and Durable Recovery** (`causal.rs`, `store.rs`, `recovery.rs`): sparse Lamport `VectorClock`, strict readiness and replay/regression rejection, canonical SHA-256 `event_id` DAG, bounded reorder buffer with deterministic HLC drain, concurrent write conflict resolution (`last_write_wins`, `optimistic_lock`, `deny_concurrent`), `SqliteCausalStore` (WAL) + atomic `FileCausalStore` (strict `DENY on miss` on corrupt lines and symlink escapes), 3-phase `BridgeRecoveryProtocol` and `EvidenceHelixLink` export.
   - **Live Interface and Multimodal Perception Timing (`dynAEP-TA-P v2`)** (`perception.rs`): 8 modalities (`ui_visual`, `av_sync`, `speech`, `haptic`, `notification`, `sensor`, `audio`, `spatial`) enforcing WCAG 2.2 flash `<= 3.0 Hz`, click-target shift cooldown `>= 300 ms`, active user-input grace window freeze (`>= 500 ms`), ITU-R BT.1359 AV sync, simultaneous cross-modality ceiling (`<= 3`), idempotent soft clamping and bounded EMA adaptive user profiles.
   - **Neuro-Symbolic System-1 Integration (`GLiNER-2` / `GLiNER2.5-Decide`)** (`system1.rs`, `system1-bridge/`): monotonically restrictive `system1.<rule_id>` walls, pinned `model_sha256`, deterministic `(model_sha256, schema_hash, input_sha256)` replay cache, loopback-only `LoopbackSystem1Client`, opt-in `--features onnx-gliner2` artifact verifier and reference loopback `system1-bridge/server.mjs`.
-  - **Standalone CLI** (`main.rs`): `check-lattice`, `perception-check`, `system1-check`, `verify-chain`, `recover`, `ede-wall` and stdin event mode.
+  - **Standalone CLI** (`main.rs`): `check-lattice`, `perception-check`, `system1-check`, `verify-chain`, `recover` / `ede-wall` and stdin event mode.
 - TypeScript parity runtime (`bridge/index.ts`, `bridge/clock.ts`, `bridge/causal.ts`, `bridge/perception.ts`, `bridge/system1/index.ts`, `bridge/lattice/index.ts`, `bridge/hook-loader.ts`) with `DynAEPBridge`, wire-level `LATTICE_REGISTER`, rate-limited agent interests and webhook, SSE and poll observers.
 - Hardened hyperlattice wrap (`AEP-Components/hyperlattice/`) and `AEP-Components/wrap-coverage/`.
 - Formal verification and conformance: Rust `proptest` algebraic proofs (`crate/tests/dynaep_props.rs`), formal TLA+ safety and liveness model (`docs/DYNAEP-TEMPORAL-CAUSAL-TLA-MODEL.md`), cross-language golden conformance vectors (`AEP-Components/dynAEP/vectors/dynaep-temporal-causal.json`), JSON Schemas (`AEP-Base-Node/AEP-Registry/schemas/dynaep-event-v2.json` and `dynaep-system1-v1.json`) and live refuse-then-pass Layer 19 in `AEP-User-Experience/examples/end-to-end-run`.
@@ -39,7 +39,6 @@ Events come from agents, interfaces and external sources through observers. dynA
 | `tests/` | TypeScript parity and observer suites |
 | `SPEC.md`, `CONFIG.md`, `EVENT-TYPES.md`, `NAME-POLICY.md` | Protocol documents |
 | `AEP-Components/hyperlattice/` | Hyperlattice view and custom sub-lattice guide |
-| `AEP-Components/named-surfaces/` | Source check and sketch for named surfaces |
 | `AEP-Components/wrap-coverage/` | Wrap coverage report |
 
 ## Interfaces
@@ -624,7 +623,7 @@ The MLE (Machine Learning Evaluation) hook is a reference implementation that us
 To create a custom hook:
 
 1. Import `ValidationHook` and `HookResult` from `hooks/interface.ts`, the file with the hook contract.
-2. Import `LatticeEvent`, `ActionLattice` and `LatticeNode` from the bridge lattice module, which defines the event and node types.
+2. Import `LatticeEvent` / `ActionLattice` and `LatticeNode` from the bridge lattice module, which defines the event and node types.
 3. Export an object conforming to `ValidationHook`, with the name and the validate function the contract requires.
 4. Register via `HookRegistry.register()` before bridge init or extend `registerBuiltinHooks()`.
 
@@ -662,7 +661,7 @@ interface ObserverAdapter {
 3. Call `start()` to begin consuming events and make sure the implementation of this call is idempotent.
 4. Call `stop()` to tear down resources such as server sockets, timers and connections. An implementation must be idempotent and safe to call even if it was not started.
 
-All adapters normalize their native event shape into a LatticeEvent with `source`, `action_path`, `payload`, `bridge_timestamp` and optional `agent_id`. The bridge then routes each event through the lattice filter.
+All adapters normalize their native event shape into a LatticeEvent with `source`, `action_path`, `payload` / `bridge_timestamp` and optional `agent_id`. The bridge then routes each event through the lattice filter.
 
 ---
 

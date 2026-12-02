@@ -129,7 +129,6 @@
       "summary": "The runtime for time rules and causal event order, with the hyperlattice as its policy wrap.",
       "folders": [
         "AEP-Components/hyperlattice",
-        "AEP-Components/named-surfaces",
         "AEP-Components/wrap-coverage"
       ],
       "readiness_level": "Active - Hardening",

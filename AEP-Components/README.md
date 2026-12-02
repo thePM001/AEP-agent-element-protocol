@@ -14,7 +14,7 @@ The home folder of a component contains its README with ten parts: title, status
 | 04 | Admit Gate | `AEP-Components/admit` | `admit-budget-window`, `admit-channel-order-walls`, `admit-live-dock`, `admit-temporal-bounds`, `admit-writing-walls`, `policy-system-admit`, `covenant`, `permissions` |
 | 05 | Graph Engine | `AEP-Components/graph-engine` | `decomposition`, `session`, `recovery` |
 | 06 | GAP | `AEP-Components/gap` | `gap-schema-profile-v13`, `policy-engine`, `policy-leftover-skins`, `AEP-Policy-System` |
-| 07 | dynAEP | `AEP-Components/dynAEP` | `hyperlattice`, `named-surfaces`, `wrap-coverage` |
+| 07 | dynAEP | `AEP-Components/dynAEP` | `hyperlattice`, `wrap-coverage` |
 | 08 | Lattice Channels | `AEP-Components/lattice-channels` | `lattice-crypto`, `lattice-gated-fetch` |
 | 09 | Evidence Ledger | `AEP-Components/evidence-ledger` | `proof-bundle`, `telemetry` |
 | 10 | Base Node Pulse | `AEP-Components/base-node-pulse` | none |
@@ -65,7 +65,7 @@ Every TypeScript and mjs component README carries one line after its title: `Sta
 | reference | A tested implementation of a contract that a Rust crate or the host owns. A tested library that the live path does not call is reference too. |
 | sketch | Illustrative code under a `sketch/` folder. It compiles and is not shipped behaviour. |
 
-Stability is `stable`, `evolving` or `experimental`.
+Stability is `stable` / `evolving` or `experimental`.
 
 ## TypeScript and mjs checks
 

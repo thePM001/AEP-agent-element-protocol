@@ -342,7 +342,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (92 %, estimated by Gemini 4 Neon on 02.12.2026) - Full dynAEP 2.0 Rust and TypeScript runtime with HLC plus IETF TIM clock tracking, MTL temporal windows, canonical sparse VectorClock DAG, SQLite WAL crash recovery, 8-modality dynAEP-TA-P v2 live UI safety, System-1 GLiNER-2 loopback guardrails, TLC-verified TLA+ model, golden conformance vectors and Layer 19 E2E.
 
-**Where it lives:** [`AEP-Components/dynAEP/`](AEP-Components/dynAEP/), plus `AEP-Components/hyperlattice/` / `AEP-Components/named-surfaces/` and `AEP-Components/wrap-coverage/`. The guide for a domain of your own is [`CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md).
+**Where it lives:** [`AEP-Components/dynAEP/`](AEP-Components/dynAEP/), plus `AEP-Components/hyperlattice/` and `AEP-Components/wrap-coverage/`. The guide for a domain of your own is [`CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md).
 
 **Run and test:** `npx vitest run AEP-Components/dynAEP AEP-Components/hyperlattice` and `cargo test -p aep-dynaep`. The component README has the detail: [`AEP-Components/dynAEP/README.md`](AEP-Components/dynAEP/README.md).
 

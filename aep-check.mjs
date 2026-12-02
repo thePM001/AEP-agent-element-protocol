@@ -27,6 +27,7 @@ import { loadLocalCatalog, loadComponentManifest } from "./AEP-Base-Node/AEP-Reg
 import { validateFullCatalog } from "./AEP-Base-Node/AEP-Registry/lib/manifest-validator.mjs";
 import { checkThreatModel } from "./AEP-User-Experience/harness/check-threat-model-trace.mjs";
 import { checkPublicClaims } from "./AEP-User-Experience/harness/check-public-claims.mjs";
+import { checkCargoLayers } from "./AEP-User-Experience/harness/check-cargo-layers.mjs";
 import { countWritingRuleSites } from "./AEP-User-Experience/harness/check-writing-rule-sites.mjs";
 
 /** @typedef {{ passed: boolean }} SectionResult */
@@ -356,7 +357,19 @@ function threatModelSection(root) {
 function publicClaimsSection(root) {
   const result = checkPublicClaims(root);
   for (const f of result.findings) console.log(f);
-  console.log("public claims: " + result.rows + " rows (" + result.shipped + " shipped, " + result.planned + " planned), " + result.checks + " cited checks, " + result.findings.length + " findings");
+  console.log(
+    "public claims: " +
+      result.rows +
+      " rows (" +
+      result.shipped +
+      " shipped, " +
+      result.planned +
+      " planned), " +
+      result.checks +
+      " cited checks, " +
+      result.findings.length +
+      " findings",
+  );
   return { passed: result.findings.length === 0 };
 }
 
@@ -796,6 +809,27 @@ function writingRuleSitesSection(root) {
   return { passed: result.problems.length === 0 };
 }
 
+/**
+ * @param {string} root
+ * @returns {SectionResult}
+ */
+function cargoLayersSection(root) {
+  const result = checkCargoLayers(root);
+  for (const f of result.findings) console.log(f);
+  console.log(
+    "cargo layers: " +
+      result.crates +
+      " workspace crates, " +
+      result.edges +
+      " normal edges, " +
+      result.files +
+      " production Rust files, " +
+      result.findings.length +
+      " findings",
+  );
+  return { passed: result.findings.length === 0 };
+}
+
 /** @type {Section[]} */
 export const SECTIONS = [
   { name: "registry", run: registrySection },
@@ -803,6 +837,7 @@ export const SECTIONS = [
   { name: "wrap coverage", run: wrapCoverageSection },
   { name: "threat model", run: threatModelSection },
   { name: "public claims", run: publicClaimsSection },
+  { name: "cargo layers", run: cargoLayersSection },
   { name: "writing rule sites", run: writingRuleSitesSection },
   { name: "rust build", run: rustBuildSection },
   { name: "caw build", run: cawBuildSection },

@@ -19,7 +19,6 @@ packages:
   - AEP-Components/lattice-channels
   - AEP-Components/mcp-security
   - AEP-Components/model-gateway
-  - AEP-Components/named-surfaces
   - AEP-Components/permissions
   - AEP-Components/platform-core
   - AEP-Components/policy-engine

@@ -201,9 +201,10 @@ describe("base node preflight", () => {
 
 describe("root check", () => {
   it("picks one section by name and refuses an unknown one", () => {
-    expect(selectSections(undefined)?.length).toBe(10);
-    expect(selectSections("public claims")?.map((s) => s.name)).toEqual(["public claims"]);
+    expect(selectSections(undefined)?.length).toBe(11);
     expect(selectSections("readme")?.map((s) => s.name)).toEqual(["readme"]);
+    expect(selectSections("public claims")?.map((s) => s.name)).toEqual(["public claims"]);
+    expect(selectSections("cargo layers")?.map((s) => s.name)).toEqual(["cargo layers"]);
     expect(selectSections("writing rule sites")?.map((s) => s.name)).toEqual(["writing rule sites"]);
     expect(selectSections("no such")).toBeNull();
   });
