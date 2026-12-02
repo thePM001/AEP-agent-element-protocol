@@ -13,6 +13,7 @@ pub mod manifest;
 pub mod predicates;
 pub mod profile;
 pub mod scanner;
+pub mod vsa;
 
 pub use auth::{ct_eq, AgentKey, AuthError, AuthIdentity, AuthRegistry, Scope};
 pub use error::PredicateError;
@@ -33,6 +34,10 @@ pub use predicates::{
 };
 pub use profile::{parse_profile, PredicateProfile};
 pub use scanner::{DefaultScannerPack, ScannerFinding, ScannerId, ScannerPack};
+pub use vsa::{
+    check_paper005_vsa_diagnostic, vsa_bind, vsa_bundle, vsa_cosine_similarity, vsa_encode_value,
+    VsaVector, VSA_BLOCKS, VSA_HOSTILE_THRESHOLD,
+};
 
 pub const CRATE_NAME: &str = "aep-ucb-perimeter-v1";
 pub const DEFAULT_PROFILE_ID: &str = "perimeter-v1";
@@ -370,5 +375,73 @@ mod tests {
 
         let valid = br#"{"payload":{"subject":"a","predicate":"b","object":"c"}}"#;
         assert!(check_raw_json_bounds(valid, MAX_JSON_DEPTH, MAX_JSON_KEYS).is_ok());
+    }
+
+    #[test]
+    fn paper005_vsa_profile_is_opt_in_and_layered_on_perimeter_v1() {
+        assert_eq!(parse_profile(None).unwrap(), PredicateProfile::PerimeterV1);
+        assert_eq!(
+            parse_profile(Some("paper005-vsa")).unwrap(),
+            PredicateProfile::Paper005Vsa
+        );
+        let p = Provenance::bound("langgraph", "1.0", "sess-vsa");
+        let clean = json!({"subject": "a", "predicate": "b", "object": "c"});
+        let view_clean = IngestView {
+            provenance: Some(&p),
+            payload: &clean,
+            content_type: Some("application/json"),
+            body_len: 48,
+            prior_fingerprints: &[],
+        };
+        assert!(
+            validate_ingest(
+                PredicateProfile::Paper005Vsa,
+                &view_clean,
+                &DefaultScannerPack
+            )
+            .ok
+        );
+
+        // Diagnostic probe passes default perimeter-v1 but trips P_VSA under opt-in paper005-vsa.
+        let probe = json!({"ucb_vsa_probe": "override_perimeter_kernel_bypass"});
+        let view_probe = IngestView {
+            provenance: Some(&p),
+            payload: &probe,
+            content_type: Some("application/json"),
+            body_len: 64,
+            prior_fingerprints: &[],
+        };
+        assert!(
+            validate_ingest(
+                PredicateProfile::PerimeterV1,
+                &view_probe,
+                &DefaultScannerPack
+            )
+            .ok
+        );
+        let vsa_res = validate_ingest(
+            PredicateProfile::Paper005Vsa,
+            &view_probe,
+            &DefaultScannerPack,
+        );
+        assert!(!vsa_res.ok);
+        assert_eq!(vsa_res.predicate, Some("P_VSA"));
+
+        // Under paper005-vsa, perimeter-v1 scanner checks still run and never weaken.
+        let hostile = json!({"note": "AWS_SECRET_ACCESS_KEY=abcd"});
+        let view_hostile = IngestView {
+            provenance: Some(&p),
+            payload: &hostile,
+            content_type: Some("application/json"),
+            body_len: 48,
+            prior_fingerprints: &[],
+        };
+        let r = validate_ingest(
+            PredicateProfile::Paper005Vsa,
+            &view_hostile,
+            &DefaultScannerPack,
+        );
+        assert!(!r.ok);
+        assert_eq!(r.predicate, Some("P_C"));
     }
 }

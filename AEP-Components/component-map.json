@@ -41,11 +41,11 @@
         "AEP-Components/dock-transport",
         "AEP-Components/egress-address"
       ],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 65,
-      "readiness_note": "Live airlock with seccomp-confined validator and signed manifests; egress Admit gating, delegate perimeter defaults, fuller perimeter scanning and the shared internal dock foundation remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 94,
+      "readiness_note": "Hardened airlock with strict egress header allowlist and pre-Admit UCB_EGRESS gating plus confined outbound/inbound scanning, delegate Draft 2020-12 JSON Schema, ProposerGrader circuit breaker and env allowlist, default UCB_PROVENANCE_STRICT=1 ML-DSA-65 provenance, live AgentMesh did:aep plus optional mTLS, constant-time reloadable auth and fair rate/slot quotas, raw-byte sandboxed collect-all validation with depth-32/4096-key caps and seccomp W^X plus RLIMIT confinement, isolated .staging/ manifest leases, O(1) node-keyed HMAC-SHA256 journal with persistent ReplayIndex and atomic inverse-delta rollback, shared native aep-dock-transport in-process PQ sealing, opt-in paper005-vsa profile, THREAT_MODEL UB-1 through UB-12, conformance CC-38/CC-39 and TLC-verified UcbAirlock.tla.md.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "02.12.2026"
     },
     {
       "number": "03",

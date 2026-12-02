@@ -253,7 +253,7 @@ pub fn validate_ingest(
 /// `extra_texts` (envelope metadata fields such as `action_path`, `target_id` and
 /// provenance strings) under `P_C`.
 pub fn validate_ingest_with_metadata(
-    _profile: PredicateProfile,
+    profile: PredicateProfile,
     view: &IngestView<'_>,
     extra_texts: &[String],
     pack: &impl ScannerPack,
@@ -263,6 +263,15 @@ pub fn validate_ingest_with_metadata(
     check_ps(view, &mut failures);
     check_pc_all(view, extra_texts, pack, &mut failures);
     check_pr(view, &mut failures);
+    if profile == PredicateProfile::Paper005Vsa {
+        if let Err(reason) = crate::vsa::check_paper005_vsa_diagnostic(view.payload) {
+            failures.push(PredicateFailure {
+                predicate: String::from("P_VSA"),
+                scanner_id: None,
+                error: reason,
+            });
+        }
+    }
     verdict_from_failures(failures)
 }
 
@@ -272,6 +281,7 @@ fn intern_predicate_str(pred: &str) -> &'static str {
         "P_S" => "P_S",
         "P_C" => "P_C",
         "P_R" => "P_R",
+        "P_VSA" => "P_VSA",
         "profile" => "profile",
         _ => "unknown",
     }

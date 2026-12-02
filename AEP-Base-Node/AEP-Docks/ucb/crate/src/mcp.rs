@@ -162,16 +162,6 @@ fn parse_tool_args(params: &Value, required: bool) -> Result<Value, String> {
     }
 }
 
-/// BM-04: shared validation with HTTP rollback (1..=100).
-// The unit error is the public contract of this check: callers only need out of range or not.
-#[allow(clippy::result_unit_err)]
-pub fn clamp_rollback_steps(raw: u64) -> Result<usize, ()> {
-    if !(1..=100).contains(&raw) {
-        return Err(());
-    }
-    Ok(raw as usize)
-}
-
 pub fn parse_rollback_diff_ids(args: &Value) -> Result<Vec<String>, String> {
     let Some(raw) = args.get("diff_ids") else {
         return Err(String::from("diff_ids must name the tail record"));
@@ -262,18 +252,22 @@ fn tool_defs() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        clamp_rollback_steps, handle_mcp_request, parse_rollback_diff_ids, parse_tool_args,
-    };
+    use super::{handle_mcp_request, parse_rollback_diff_ids, parse_tool_args};
     use serde_json::json;
 
     #[test]
     fn bm04_clamp_rejects_zero_and_over_100() {
-        assert!(clamp_rollback_steps(0).is_err());
-        assert!(clamp_rollback_steps(101).is_err());
-        assert!(clamp_rollback_steps(10_000).is_err());
-        assert_eq!(clamp_rollback_steps(1).unwrap(), 1);
-        assert_eq!(clamp_rollback_steps(100).unwrap(), 100);
+        // Legacy step-count rollback arguments are all refused; rollback strictly
+        // requires a single named tail diff_id.
+        assert!(parse_rollback_diff_ids(&json!({"steps": 0})).is_err());
+        assert!(parse_rollback_diff_ids(&json!({"steps": 1})).is_err());
+        assert!(parse_rollback_diff_ids(&json!({"steps": 100})).is_err());
+        assert!(parse_rollback_diff_ids(&json!({"steps": 101})).is_err());
+        assert!(parse_rollback_diff_ids(&json!({"steps": 10_000})).is_err());
+        assert_eq!(
+            parse_rollback_diff_ids(&json!({"diff_ids": ["ucb-diff-tail"]})).unwrap(),
+            vec![String::from("ucb-diff-tail")]
+        );
     }
 
     #[test]

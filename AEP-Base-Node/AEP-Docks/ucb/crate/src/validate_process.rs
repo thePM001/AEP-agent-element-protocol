@@ -223,6 +223,7 @@ pub fn scan_findings_to_deny(
 pub fn profile_name(profile: PredicateProfile) -> &'static str {
     match profile {
         PredicateProfile::PerimeterV1 => "perimeter-v1",
+        PredicateProfile::Paper005Vsa => "paper005-vsa",
     }
 }
 
@@ -251,6 +252,7 @@ fn intern_predicate(raw: &str) -> &'static str {
         "P_S" => "P_S",
         "P_C" => "P_C",
         "P_R" => "P_R",
+        "P_VSA" => "P_VSA",
         "profile" => "profile",
         _ => "unknown",
     }

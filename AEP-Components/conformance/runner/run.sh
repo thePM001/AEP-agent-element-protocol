@@ -36,7 +36,7 @@ echo
 # leave it unset and test the release build itself.
 PROFILE="${AEP_CONFORMANCE_PROFILE:-release}"
 echo "-- Build release binaries (profile $PROFILE) --"
-cargo build --profile "$PROFILE" -p aep-base-node -p aep-conformance -p aep-lattice-memory
+cargo build --profile "$PROFILE" -p aep-base-node -p aep-conformance -p aep-lattice-memory -p aep-ucb
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
   | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).target_directory))')"
 BIN_DIR="$PROFILE"
