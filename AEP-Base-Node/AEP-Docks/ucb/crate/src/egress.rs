@@ -249,24 +249,34 @@ pub fn response_over_cap(len: usize) -> bool {
     len > WireLimits::default().egress_default_bytes
 }
 
-pub fn is_isolated_caller_header(name: &str) -> bool {
+/// Explicit allowlist of safe caller headers that UCB may forward to an upstream
+/// service (AEP29-UCB-001). Every credential, cookie, connection-level, forwarding and
+/// custom header outside this list is stripped.
+pub fn is_allowed_caller_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "authorization"
-            | "connection"
-            | "keep-alive"
-            | "proxy-connection"
-            | "transfer-encoding"
-            | "upgrade"
-            | "te"
-            | "trailer"
+        "content-type"
+            | "accept"
+            | "accept-language"
+            | "if-none-match"
+            | "if-modified-since"
+            | "idempotency-key"
+            | "x-request-id"
     )
+}
+
+/// True when a caller header is isolated and stripped before upstream egress.
+/// Inverse of [`is_allowed_caller_header`], guaranteeing `x-ucb-api-key`,
+/// `authorization`, `cookie`, `proxy-authorization`, `connection`, forwarding
+/// and arbitrary secret headers never leave UCB.
+pub fn is_isolated_caller_header(name: &str) -> bool {
+    !is_allowed_caller_header(name)
 }
 
 pub fn strip_caller_headers(headers: &HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
     for (k, v) in headers.iter() {
-        if !is_isolated_caller_header(k.as_str()) {
+        if is_allowed_caller_header(k.as_str()) {
             out.append(k, v.clone());
         }
     }
@@ -375,50 +385,32 @@ pub async fn proxy_request(
     proxy_request_isolated(route, method, remainder_path, body, true, None).await
 }
 
-pub async fn proxy_request_isolated(
+/// Send an already SSRF-checked and pinned egress request over `client`, applying
+/// strict allowlist header isolation and allowlisted credential injection.
+pub async fn execute_proxy_request(
+    client: &reqwest::Client,
+    url: &str,
     route: &EgressRoute,
     method: &str,
-    remainder_path: &str,
     body: Option<Vec<u8>>,
     inject: bool,
     caller_headers: Option<&HeaderMap>,
 ) -> Result<ProxyResponse, String> {
-    if !evaluate_access(&route.access_rules, method, remainder_path) {
-        return Ok(ProxyResponse {
-            status: 403,
-            content_type: Some("application/json".into()),
-            body: br#"{"error":"access denied"}"#.to_vec(),
-        });
-    }
-    check_upstream_url(&route.upstream)?;
-    let url = build_upstream_url(
-        &route.upstream,
-        route.strip_prefix.as_deref(),
-        &route.path_prefix,
-        remainder_path,
-    )?;
-    // The joined URL is checked again, its host resolved once and the connection pinned
-    // to the checked addresses. Redirects are not followed.
-    let (client, url) = pinned_client(&url).await?;
     let mut req = match method.to_uppercase().as_str() {
-        "GET" => client.get(&url),
-        "POST" => client.post(&url),
-        "PUT" => client.put(&url),
-        "PATCH" => client.patch(&url),
-        "DELETE" => client.delete(&url),
-        "HEAD" => client.head(&url),
+        "GET" => client.get(url),
+        "POST" => client.post(url),
+        "PUT" => client.put(url),
+        "PATCH" => client.patch(url),
+        "DELETE" => client.delete(url),
+        "HEAD" => client.head(url),
         _ => return Err(format!("unsupported method {method}")),
     };
     if auth_token_env_denied(inject, route.auth_token_env.as_deref()) {
         return Err("auth_token_env denied unless signed and non-provisional".into());
     }
     if let Some(headers) = caller_headers {
-        let stripped = strip_caller_headers(headers);
-        for (k, v) in stripped.iter() {
-            let name = k.as_str();
-            if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("content-length") {
-                continue;
-            }
+        let allowed = strip_caller_headers(headers);
+        for (k, v) in allowed.iter() {
             req = req.header(k, v);
         }
     }
@@ -452,6 +444,34 @@ pub async fn proxy_request_isolated(
         content_type,
         body,
     })
+}
+
+pub async fn proxy_request_isolated(
+    route: &EgressRoute,
+    method: &str,
+    remainder_path: &str,
+    body: Option<Vec<u8>>,
+    inject: bool,
+    caller_headers: Option<&HeaderMap>,
+) -> Result<ProxyResponse, String> {
+    if !evaluate_access(&route.access_rules, method, remainder_path) {
+        return Ok(ProxyResponse {
+            status: 403,
+            content_type: Some("application/json".into()),
+            body: br#"{"error":"access denied"}"#.to_vec(),
+        });
+    }
+    check_upstream_url(&route.upstream)?;
+    let url = build_upstream_url(
+        &route.upstream,
+        route.strip_prefix.as_deref(),
+        &route.path_prefix,
+        remainder_path,
+    )?;
+    // The joined URL is checked again, its host resolved once and the connection pinned
+    // to the checked addresses. Redirects are not followed.
+    let (client, url) = pinned_client(&url).await?;
+    execute_proxy_request(&client, &url, route, method, body, inject, caller_headers).await
 }
 
 #[cfg(test)]
@@ -615,5 +635,109 @@ mod tests {
                 .is_err(),
             "double-slash authority splice must be refused"
         );
+    }
+
+    /// AEP29-UCB-001: allowlist header filtering strips X-UCB-API-Key, Cookie,
+    /// Proxy-Authorization, forwarding and arbitrary secret headers.
+    #[test]
+    fn egress_header_allowlist_strips_ucb_api_key_cookie_and_proxy_auth() {
+        let mut h = HeaderMap::new();
+        h.insert("x-ucb-api-key", "ucb_secret_key_value".parse().unwrap());
+        h.insert("authorization", "Bearer caller-secret".parse().unwrap());
+        h.insert("cookie", "session=sensitive".parse().unwrap());
+        h.insert("proxy-authorization", "Basic dXNlcjpwYXNz".parse().unwrap());
+        h.insert("x-forwarded-for", "10.0.0.5".parse().unwrap());
+        h.insert("forwarded", "for=10.0.0.5".parse().unwrap());
+        h.insert("x-custom-secret", "do-not-leak".parse().unwrap());
+        h.insert("content-type", "application/json".parse().unwrap());
+        h.insert("accept", "application/json".parse().unwrap());
+        h.insert("idempotency-key", "idem-1".parse().unwrap());
+        h.insert("x-request-id", "req-1".parse().unwrap());
+
+        let out = strip_caller_headers(&h);
+        for blocked in [
+            "x-ucb-api-key",
+            "authorization",
+            "cookie",
+            "proxy-authorization",
+            "x-forwarded-for",
+            "forwarded",
+            "x-custom-secret",
+        ] {
+            assert!(!out.contains_key(blocked), "header leaked: {blocked}");
+            assert!(is_isolated_caller_header(blocked));
+        }
+        for allowed in ["content-type", "accept", "idempotency-key", "x-request-id"] {
+            assert!(out.contains_key(allowed), "safe header missing: {allowed}");
+            assert!(is_allowed_caller_header(allowed));
+        }
+    }
+
+    /// AEP29-UCB-001: live TCP upstream receives allowlisted headers only and zero caller credentials.
+    #[tokio::test]
+    async fn live_wire_egress_never_leaks_ucb_api_key_or_cookies_to_upstream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+            let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            raw
+        });
+
+        let route = EgressRoute {
+            path_prefix: "/ext".into(),
+            upstream: format!("http://{addr}"),
+            strip_prefix: Some("/ext".into()),
+            access_rules: vec![AccessRule {
+                action: "ALLOW".into(),
+                method: "POST".into(),
+                path: "/ext/items".into(),
+            }],
+            auth_token_env: None,
+        };
+        let mut caller_headers = HeaderMap::new();
+        caller_headers.insert("x-ucb-api-key", "ucb_top_secret_token".parse().unwrap());
+        caller_headers.insert("cookie", "sid=private_cookie".parse().unwrap());
+        caller_headers.insert("proxy-authorization", "Basic c2VjcmV0".parse().unwrap());
+        caller_headers.insert("x-forwarded-for", "192.168.1.9".parse().unwrap());
+        caller_headers.insert("content-type", "application/json".parse().unwrap());
+        caller_headers.insert("accept", "application/json".parse().unwrap());
+        caller_headers.insert("x-request-id", "req-42".parse().unwrap());
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let resp = execute_proxy_request(
+            &client,
+            &format!("http://{addr}/items"),
+            &route,
+            "POST",
+            Some(b"{\"hello\":\"world\"}".to_vec()),
+            true,
+            Some(&caller_headers),
+        )
+        .await
+        .expect("proxy ok");
+        assert_eq!(resp.status, 200);
+
+        let received = server.await.unwrap().to_ascii_lowercase();
+        assert!(!received.contains("x-ucb-api-key"), "{received}");
+        assert!(!received.contains("ucb_top_secret_token"), "{received}");
+        assert!(!received.contains("cookie"), "{received}");
+        assert!(!received.contains("private_cookie"), "{received}");
+        assert!(!received.contains("proxy-authorization"), "{received}");
+        assert!(!received.contains("x-forwarded-for"), "{received}");
+        assert!(
+            received.contains("content-type: application/json"),
+            "{received}"
+        );
+        assert!(received.contains("accept: application/json"), "{received}");
+        assert!(received.contains("x-request-id: req-42"), "{received}");
     }
 }

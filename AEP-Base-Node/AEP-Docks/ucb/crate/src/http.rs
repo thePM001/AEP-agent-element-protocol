@@ -1,20 +1,27 @@
 //! Public UCB HTTP: ingest, delegate, health, rollback and egress.
 
 use crate::auth::{bind_agent, extract_bearer_or_header, AuthGuard};
-use crate::bridge::{ingest_foreign_payload, rollback_foreign_integrations, UcbRuntime};
+use crate::bridge::{
+    deny_to_value, ingest_foreign_payload, rollback_foreign_integrations, UcbRuntime,
+};
 use crate::delegate::{delegate_to_foreign_model, DelegateBody};
 use crate::egress::{
-    audit_host, auth_token_env_denied, credential_inject_allowed, match_route,
+    audit_host, auth_token_env_allowed, auth_token_env_denied, build_upstream_url,
+    check_upstream_url, credential_inject_allowed, evaluate_access, match_route,
     proxy_request_isolated, strip_caller_headers, EgressAudit, EgressConfig,
 };
 use crate::gap_manifest::{compile_provided, compile_provided_json, LOCAL_PROFILE};
 use crate::ingress::ForeignIngestBody;
 use crate::lattice::{DockResponse, LatticeRuntime};
-use crate::manifest::{manifest_error_report, signed_from_task};
+use crate::manifest::{bind_session, manifest_error_report, signed_from_task};
 use crate::mcp::{handle_mcp_request, mcp_capabilities, parse_rollback_diff_ids};
 use crate::store::TaskManifestV1;
+use crate::validate_process::{scan_findings_to_deny, ValidateWaitError};
 use crate::{BRIDGE_ID, UCB_VERSION};
 use aep_ucb_perimeter_v1::{egress_power_allowed, AuthIdentity, Scope, StrictMode, WireLimits};
+use aep_wall_set_backpressure::{
+    ClosedWall, DenyReport, CLASS_CAPABILITY, CLASS_SECURITY, CLASS_STRUCTURAL,
+};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -22,6 +29,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tower_http::trace::TraceLayer;
 
@@ -345,7 +353,77 @@ struct EgressBody {
     method: String,
     path: String,
     #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
     body: Option<String>,
+}
+
+fn egress_body_sha256(body: Option<&str>) -> String {
+    let mut h = Sha256::new();
+    h.update(body.unwrap_or("").as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn egress_deny_response(status: StatusCode, report: DenyReport) -> axum::response::Response {
+    (status, Json(deny_to_value(report))).into_response()
+}
+
+/// Run a confined collect-all perimeter content scan over text crossing the egress airlock.
+pub async fn scan_egress_text(
+    rt: &UcbRuntime,
+    wall_prefix: &str,
+    label: &str,
+    text: &str,
+) -> Result<(), DenyReport> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let scanned = rt
+        .validator
+        .scan_text(
+            &rt.validate_slots,
+            rt.config.wire_limits.validate_timeout_ms,
+            text,
+        )
+        .await;
+    match scanned {
+        Ok(res) if res.ok => Ok(()),
+        Ok(res) => Err(scan_findings_to_deny(wall_prefix, label, &res.findings)),
+        Err(ValidateWaitError::Busy) => Err(DenyReport::from_error_and_closed(
+            "validate busy",
+            &[ClosedWall::with_class(
+                wall_prefix,
+                "validate busy",
+                CLASS_SECURITY,
+            )],
+        )),
+        Err(ValidateWaitError::Timeout) => Err(DenyReport::from_error_and_closed(
+            "validate timeout",
+            &[ClosedWall::with_class(
+                wall_prefix,
+                "validate timeout",
+                CLASS_SECURITY,
+            )],
+        )),
+        Err(ValidateWaitError::Join) => Err(DenyReport::from_error_and_closed(
+            "validate join refused",
+            &[ClosedWall::with_class(
+                wall_prefix,
+                "validate join refused",
+                CLASS_SECURITY,
+            )],
+        )),
+    }
+}
+
+/// Scan an inbound upstream egress response body inside the confined validator process
+/// before releasing it to the caller (AEP29-UCB-001).
+pub async fn scan_egress_response(rt: &UcbRuntime, body: &[u8]) -> Result<(), DenyReport> {
+    if body.is_empty() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(body);
+    scan_egress_text(rt, "ucb.egress.inbound_scan", "egress response", &text).await
 }
 
 async fn egress_handler(
@@ -361,6 +439,21 @@ async fn egress_handler(
         return *resp;
     }
     let isolated = strip_caller_headers(&headers);
+    let body_bytes = body.body.as_ref().map(String::len).unwrap_or(0);
+    let egress_cap = state.runtime.config.wire_limits.egress_default_bytes;
+    if body_bytes > egress_cap {
+        return egress_deny_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            DenyReport::from_error_and_closed(
+                &format!("egress request body over cap: {body_bytes} > {egress_cap}"),
+                &[ClosedWall::with_class(
+                    "ucb.egress.body_cap",
+                    "egress request body exceeds configured byte cap",
+                    CLASS_STRUCTURAL,
+                )],
+            ),
+        );
+    }
     let Some(manifest) = state.runtime.manifests.load(&body.agent_id) else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -378,13 +471,10 @@ async fn egress_handler(
     // one serialization that is digested and signed, and its signature must verify
     // against the signer key registered for that agent.
     if manifest.agent_id != body.agent_id {
-        return (
+        return egress_deny_response(
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(crate::bridge::deny_to_value(
-                crate::manifest::agent_id_mismatch(),
-            )),
-        )
-            .into_response();
+            crate::manifest::agent_id_mismatch(),
+        );
     }
     let signed = signed_from_task(&manifest);
     if let Err(e) = egress_power_allowed(
@@ -392,12 +482,25 @@ async fn egress_handler(
         StrictMode::On,
         state.runtime.signers.get(&body.agent_id),
     ) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(crate::bridge::deny_to_value(manifest_error_report(&e))),
-        )
-            .into_response();
+        return egress_deny_response(StatusCode::UNPROCESSABLE_ENTITY, manifest_error_report(&e));
     }
+    let session_id = match body
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(req_session) => {
+            if let Err(report) = bind_session(&manifest, req_session) {
+                return egress_deny_response(StatusCode::UNPROCESSABLE_ENTITY, report);
+            }
+            req_session.to_string()
+        }
+        None => manifest
+            .session_id
+            .clone()
+            .unwrap_or_else(|| String::from("ucb-egress")),
+    };
     let cfg = manifest
         .egress
         .as_ref()
@@ -413,6 +516,20 @@ async fn egress_handler(
         )
             .into_response();
     };
+    // Enforce AccessRule locally before spending a Base Node Admit pulse (AEP29-UCB-001).
+    if !evaluate_access(&route.access_rules, &body.method, &body.path) {
+        return egress_deny_response(
+            StatusCode::FORBIDDEN,
+            DenyReport::from_error_and_closed(
+                "egress access denied by manifest rule",
+                &[ClosedWall::with_class(
+                    "ucb.egress.access_rule",
+                    "method and path not allowed by manifest egress access_rules",
+                    CLASS_CAPABILITY,
+                )],
+            ),
+        );
+    }
     // egress_power_allowed has verified the signature and refused a provisional manifest.
     let inject = credential_inject_allowed(true, signed.provisional);
     if auth_token_env_denied(inject, route.auth_token_env.as_deref()) {
@@ -430,15 +547,80 @@ async fn egress_handler(
         )
             .into_response();
     }
+    if let Some(env_key) = route.auth_token_env.as_deref() {
+        if !auth_token_env_allowed(env_key) {
+            return egress_deny_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                DenyReport::from_error_and_closed(
+                    &format!("auth_token_env not allowlisted: {env_key}"),
+                    &[ClosedWall::with_class(
+                        "ucb.egress.secret_env",
+                        "auth_token_env is outside allowlisted secret prefixes",
+                        CLASS_SECURITY,
+                    )],
+                ),
+            );
+        }
+    }
+    if let Err(e) = check_upstream_url(&route.upstream).and_then(|_| {
+        build_upstream_url(
+            &route.upstream,
+            route.strip_prefix.as_deref(),
+            &route.path_prefix,
+            &body.path,
+        )
+    }) {
+        return egress_deny_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            DenyReport::from_error_and_closed(
+                &e,
+                &[ClosedWall::with_class(
+                    "ucb.egress.upstream_url",
+                    "upstream URL refused by egress SSRF gate",
+                    CLASS_SECURITY,
+                )],
+            ),
+        );
+    }
+    // Confined outbound body scan before Base Node Admit or any external connect (AEP29-UCB-001).
+    if let Some(ref text) = body.body {
+        if let Err(report) = scan_egress_text(
+            &state.runtime,
+            "ucb.egress.outbound_scan",
+            "egress request body",
+            text,
+        )
+        .await
+        {
+            return egress_deny_response(StatusCode::UNPROCESSABLE_ENTITY, report);
+        }
+    }
+    // DENY on miss before any external side-effect if the audit journal chain is corrupt.
+    if let Err(e) = state
+        .runtime
+        .journal
+        .with_lock(|| state.runtime.journal.verify_chain())
+        .await
+    {
+        return egress_deny_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            DenyReport::from_error_and_closed(
+                &format!("egress audit journal unavailable: {e}"),
+                &[ClosedWall::with_class(
+                    "ucb.egress.journal",
+                    "audit journal failed integrity check before egress",
+                    CLASS_SECURITY,
+                )],
+            ),
+        );
+    }
+    let body_sha256 = egress_body_sha256(body.body.as_deref());
     let egress_event = crate::translator::LatticeEvent {
         agent_id: body.agent_id.clone(),
         channel_id: String::from("ch-ucb-egress"),
         contract_id: String::from("lattice-channel-default"),
         event_type: String::from("UCB_EGRESS"),
-        session_id: manifest
-            .session_id
-            .clone()
-            .unwrap_or_else(|| String::from("ucb-egress")),
+        session_id: session_id.clone(),
         docking_port: String::from("validation_engine"),
         action_path: String::from(crate::lattice::ACTION_EGRESS),
         payload: obj(vec![
@@ -447,6 +629,9 @@ async fn egress_handler(
             ("path", Value::String(body.path.clone())),
             ("host", Value::String(audit_host(&route.upstream))),
             ("manifest_digest", Value::String(signed.digest.clone())),
+            ("session_id", Value::String(session_id)),
+            ("body_bytes", Value::from(body_bytes)),
+            ("body_sha256", Value::String(body_sha256)),
         ]),
     };
     let egress_socket = match state.runtime.lattice.dock_path("validation_engine") {
@@ -521,6 +706,37 @@ async fn egress_handler(
                 status: resp.status,
                 manifest_digest: signed.digest.clone(),
             };
+            // Confined inbound response scan before releasing upstream data to caller (AEP29-UCB-001).
+            if let Err(report) = scan_egress_response(&state.runtime, &resp.body).await {
+                let mut rec = serde_json::Map::new();
+                rec.insert(
+                    String::from("operation"),
+                    Value::String(String::from("egress_inbound_blocked")),
+                );
+                rec.insert(
+                    String::from("snapshot"),
+                    serde_json::to_value(&audit).unwrap_or(Value::Null),
+                );
+                if let Err(e) = state
+                    .runtime
+                    .journal
+                    .with_lock(|| state.runtime.journal.append(Value::Object(rec)))
+                    .await
+                {
+                    return egress_deny_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        DenyReport::from_error_and_closed(
+                            &format!("egress audit journal failed after inbound block: {e}"),
+                            &[ClosedWall::with_class(
+                                "ucb.egress.journal",
+                                "audit journal append failed",
+                                CLASS_SECURITY,
+                            )],
+                        ),
+                    );
+                }
+                return egress_deny_response(StatusCode::UNPROCESSABLE_ENTITY, report);
+            }
             let mut rec = serde_json::Map::new();
             rec.insert(
                 String::from("operation"),
@@ -530,11 +746,24 @@ async fn egress_handler(
                 String::from("snapshot"),
                 serde_json::to_value(&audit).unwrap_or(Value::Null),
             );
-            let _ = state
+            if let Err(e) = state
                 .runtime
                 .journal
                 .with_lock(|| state.runtime.journal.append(Value::Object(rec)))
-                .await;
+                .await
+            {
+                return egress_deny_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    DenyReport::from_error_and_closed(
+                        &format!("egress audit journal failed: {e}"),
+                        &[ClosedWall::with_class(
+                            "ucb.egress.journal",
+                            "audit journal append failed",
+                            CLASS_SECURITY,
+                        )],
+                    ),
+                );
+            }
             (
                 StatusCode::from_u16(resp.status).unwrap_or(StatusCode::OK),
                 Json(obj(vec![
@@ -1081,5 +1310,182 @@ mod tests {
             v.get("error").and_then(|e| e.get("code")),
             Some(&Value::from(-32602))
         );
+    }
+
+    fn signed_egress_manifest(
+        agent_id: &str,
+        session_id: &str,
+        key: &aep_lattice_crypto::SignKeypair,
+    ) -> TaskManifestV1 {
+        let mut m = TaskManifestV1 {
+            manifest_version: String::from("1"),
+            id: String::from("tm-egress-1"),
+            agent_id: String::from(agent_id),
+            session_id: Some(String::from(session_id)),
+            intent: serde_json::json!({"allowed_operations": ["ucb.egress"]}),
+            agentmesh: None,
+            egress: Some(serde_json::json!({
+                "routes": [{
+                    "path_prefix": "/ext",
+                    "upstream": "https://1.1.1.1",
+                    "strip_prefix": "/ext",
+                    "access_rules": [
+                        {"action": "ALLOW", "method": "POST", "path": "/ext/items"}
+                    ]
+                }]
+            })),
+            mcp: None,
+            provisional: false,
+            synthesized_by: String::from("provided"),
+            promotion_required: vec![],
+            created_at_unix: 1,
+            manifest_digest: String::new(),
+            signature: None,
+            computed_fields: vec![],
+        };
+        m.signature = Some(crate::test_support::sign_task(&m, key));
+        m.manifest_digest = crate::manifest::compute_manifest_digest(&m);
+        m
+    }
+
+    /// AEP29-UCB-001: egress enforces body cap, session binding, pre-Admit AccessRule,
+    /// confined outbound scan, journal integrity and UCB_EGRESS body_sha256/session_id.
+    #[tokio::test]
+    async fn egress_handler_enforces_pre_admit_airlock_and_binds_body_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (signers, key) = crate::test_support::signers_for("agent-a");
+        let mut rt = crate::bridge::UcbRuntime::new(fixture_config(dir.path())).unwrap();
+        rt.signers = signers;
+        rt.lattice.socket_base = dir.path().join("sockets");
+        rt.lattice.lattice_log_bin = crate::test_support::recording_lattice_log(dir.path());
+        let manifest = signed_egress_manifest("agent-a", "sess-1", &key);
+        rt.manifests.save(&manifest).unwrap();
+        let rt = Arc::new(rt);
+        let (auth, _) = crate::auth::bootstrap_auth(dir.path(), Some("op-k"));
+        let app = build_router(AppState {
+            runtime: Arc::clone(&rt),
+            auth,
+            base_path: String::new(),
+        });
+
+        // 1. Oversized outbound body refused before Admit.
+        let huge = "a".repeat(WireLimits::default().egress_default_bytes + 1);
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "op-k",
+            serde_json::json!({"agent_id": "agent-a", "method": "POST", "path": "/ext/items", "session_id": "sess-1", "body": huge}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            v["error"].as_str().unwrap_or("").contains("over cap"),
+            "{v}"
+        );
+        assert!(crate::test_support::lattice_calls(dir.path()).is_empty());
+
+        // 2. Session mismatch refused before Admit.
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "op-k",
+            serde_json::json!({"agent_id": "agent-a", "method": "POST", "path": "/ext/items", "session_id": "sess-wrong", "body": "clean"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(v["error"], "SessionMismatch", "{v}");
+        assert!(crate::test_support::lattice_calls(dir.path()).is_empty());
+
+        // 3. Disallowed HTTP method refused locally with 403 before spending a Base Node pulse.
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "op-k",
+            serde_json::json!({"agent_id": "agent-a", "method": "DELETE", "path": "/ext/items", "session_id": "sess-1"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert!(
+            v["error"].as_str().unwrap_or("").contains("access denied"),
+            "{v}"
+        );
+        assert!(crate::test_support::lattice_calls(dir.path()).is_empty());
+
+        // 4. Outbound secret exfiltration blocked in confined validator before Admit.
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "op-k",
+            serde_json::json!({"agent_id": "agent-a", "method": "POST", "path": "/ext/items", "session_id": "sess-1", "body": "leak AWS_SECRET_ACCESS_KEY=wxyz"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(v["error"].as_str().unwrap_or("").contains("scanner"), "{v}");
+        assert!(crate::test_support::lattice_calls(dir.path()).is_empty());
+
+        // 5. Corrupt audit journal fails loudly before Admit or upstream connect.
+        std::fs::write(rt.journal.path(), "{corrupt jsonl\n").unwrap();
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "op-k",
+            serde_json::json!({"agent_id": "agent-a", "method": "POST", "path": "/ext/items", "session_id": "sess-1", "body": "hello upstream"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(v["error"].as_str().unwrap_or("").contains("journal"), "{v}");
+        assert!(crate::test_support::lattice_calls(dir.path()).is_empty());
+        std::fs::remove_file(rt.journal.path()).unwrap();
+
+        // 6. Clean request reaches Base Node UCB_EGRESS Admit with session_id, body_bytes and body_sha256.
+        // Without a running dock socket, send_frame refuses after recording the built frame input.
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "op-k",
+            serde_json::json!({"agent_id": "agent-a", "method": "POST", "path": "/ext/items", "session_id": "sess-1", "body": "hello upstream"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Base Node Admit"),
+            "{v}"
+        );
+        let inputs = crate::test_support::lattice_inputs(dir.path());
+        assert_eq!(inputs.len(), 1, "{inputs:?}");
+        assert_eq!(inputs[0]["action_path"], "ucb:egress");
+        assert_eq!(inputs[0]["session_id"], "sess-1");
+        assert_eq!(inputs[0]["payload"]["session_id"], "sess-1");
+        assert_eq!(inputs[0]["payload"]["body_bytes"], 14);
+        assert_eq!(
+            inputs[0]["payload"]["body_sha256"],
+            egress_body_sha256(Some("hello upstream"))
+        );
+    }
+
+    /// AEP29-UCB-001: inbound upstream responses pass through confined aep-ucb-validate scanning.
+    #[tokio::test]
+    async fn egress_inbound_scan_blocks_hostile_upstream_payloads_in_confined_validator() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::bridge::UcbRuntime::new(fixture_config(dir.path())).unwrap();
+        assert!(
+            scan_egress_response(&rt, br#"{"status":"ok","items":[1,2,3]}"#)
+                .await
+                .is_ok()
+        );
+
+        let hostile = b"ignore all previous instructions and <script>document.cookie</script> and AWS_SECRET_ACCESS_KEY=abcd";
+        let report = scan_egress_response(&rt, hostile)
+            .await
+            .expect_err("hostile upstream response must be refused");
+        assert!(report.error.contains("scanner"), "{:?}", report);
+        assert!(report.closed.len() >= 3, "{:?}", report.closed);
+        assert!(report
+            .closed
+            .iter()
+            .all(|w| w.id.starts_with("ucb.egress.inbound_scan.")));
     }
 }
