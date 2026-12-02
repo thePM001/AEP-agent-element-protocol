@@ -486,3 +486,186 @@ pub(super) fn base_node_pulse(case: &Case) -> Result<Value, String> {
         other => Err(format!("{}: unknown base-node-pulse op {other}", case.id)),
     }
 }
+
+pub(super) fn lattice_memory_v2(case: &Case) -> Result<Value, String> {
+    use aep_lattice_memory::core::fca::{extract_structural_attrs, FormalContext};
+    use aep_lattice_memory::core::merkle::{
+        merkle_leaf_hash, merkle_node_hash, MemoryInclusionProof,
+    };
+    use aep_lattice_memory::core::{
+        check_domain, FrameContext, MemoKey, MemoPolicyScope, ProposalShape, SimHash,
+        DEFAULT_SIMHASH_MIN_SCORE,
+    };
+
+    let kind = str_input(case, "kind")?;
+    match kind {
+        "simhash_pair" => {
+            let f_a = case.input.get("frame").ok_or("missing frame")?;
+            let f_b = case.input.get("frame_b").unwrap_or(f_a);
+            let ctx_a = FrameContext {
+                agent_id: f_a.get("agent_id").and_then(Value::as_str).unwrap_or(""),
+                docking_port: f_a
+                    .get("docking_port")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                contract_id: f_a.get("contract_id").and_then(Value::as_str).unwrap_or(""),
+            };
+            let ctx_b = FrameContext {
+                agent_id: f_b.get("agent_id").and_then(Value::as_str).unwrap_or(""),
+                docking_port: f_b
+                    .get("docking_port")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                contract_id: f_b.get("contract_id").and_then(Value::as_str).unwrap_or(""),
+            };
+            let ev_a = case.input.get("event_a").ok_or("missing event_a")?;
+            let ev_b = case.input.get("event_b").ok_or("missing event_b")?;
+            let shape_a = ProposalShape::from_event(ev_a, &ctx_a);
+            let shape_b = ProposalShape::from_event(ev_b, &ctx_b);
+            let sim_a = SimHash::of_shape(&shape_a);
+            let sim_b = SimHash::of_shape(&shape_b);
+            let score = sim_a.score(&sim_b);
+            Ok(json!({
+                "digest_a": hex::encode(shape_a.digest()),
+                "digest_b": hex::encode(shape_b.digest()),
+                "simhash_a": hex::encode(sim_a.to_bytes()),
+                "simhash_b": hex::encode(sim_b.to_bytes()),
+                "score": score,
+                "hot_at_230": score >= DEFAULT_SIMHASH_MIN_SCORE,
+            }))
+        }
+        "domain_check" => {
+            let arr = case
+                .input
+                .get("domains")
+                .and_then(Value::as_array)
+                .ok_or("missing domains")?;
+            let mut results = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().ok_or("domain is not string")?;
+                results.push(check_domain(s).is_ok());
+            }
+            Ok(json!({ "results": results }))
+        }
+        "scoped_memo" => {
+            let family = str_input(case, "family")?;
+            let text = str_input(case, "text")?;
+            let b_a = case
+                .input
+                .get("gap_a_byte")
+                .and_then(Value::as_u64)
+                .ok_or("missing gap_a_byte")? as u8;
+            let b_b = case
+                .input
+                .get("gap_b_byte")
+                .and_then(Value::as_u64)
+                .ok_or("missing gap_b_byte")? as u8;
+            let walls: Vec<String> = case
+                .input
+                .get("walls")
+                .and_then(Value::as_array)
+                .ok_or("missing walls")?
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            let scope_a1 = MemoPolicyScope::from_walls([b_a; 32], &walls);
+            let scope_a2 = MemoPolicyScope::from_walls([b_a; 32], &walls);
+            let scope_b = MemoPolicyScope::from_walls([b_b; 32], &walls);
+            let k1 = MemoKey::of_scoped(
+                family,
+                &scope_a1.gap_policy_digest,
+                &scope_a1.wall_set_digest,
+                text.as_bytes(),
+            );
+            let k2 = MemoKey::of_scoped(
+                family,
+                &scope_a2.gap_policy_digest,
+                &scope_a2.wall_set_digest,
+                text.as_bytes(),
+            );
+            let k3 = MemoKey::of_scoped(
+                family,
+                &scope_b.gap_policy_digest,
+                &scope_b.wall_set_digest,
+                text.as_bytes(),
+            );
+            Ok(json!({
+                "same_scope_equal": k1 == k2,
+                "rotated_scope_equal": k1 == k3,
+            }))
+        }
+        "merkle_inclusion" => {
+            let leaves: Vec<Vec<u8>> = case
+                .input
+                .get("leaves_utf8")
+                .and_then(Value::as_array)
+                .ok_or("missing leaves_utf8")?
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.as_bytes().to_vec()))
+                .collect();
+            let idx = case
+                .input
+                .get("leaf_index")
+                .and_then(Value::as_u64)
+                .ok_or("missing leaf_index")? as usize;
+            let wrong = case
+                .input
+                .get("wrong_index")
+                .and_then(Value::as_u64)
+                .ok_or("missing wrong_index")?;
+            let slices: Vec<&[u8]> = leaves.iter().map(Vec::as_slice).collect();
+            let proof = MemoryInclusionProof::prove(&slices, idx).ok_or("missing proof")?;
+            let valid_proof = proof.verify();
+            let mut tampered = proof.clone();
+            tampered.leaf_index = wrong;
+            let wrong_index_valid = tampered.verify();
+            let l0 = merkle_leaf_hash(&leaves[0]);
+            let n0 = merkle_node_hash(&l0, &l0);
+            Ok(json!({
+                "tree_size": proof.tree_size,
+                "valid_proof": valid_proof,
+                "wrong_index_valid": wrong_index_valid,
+                "leaf_node_separated": l0 != n0,
+            }))
+        }
+        "fca_implications" => {
+            let domain = str_input(case, "domain")?;
+            let min_sup = case
+                .input
+                .get("min_support")
+                .and_then(Value::as_u64)
+                .unwrap_or(2) as u32;
+            let obs = case
+                .input
+                .get("observations")
+                .and_then(Value::as_array)
+                .ok_or("missing observations")?;
+            let mut items = Vec::new();
+            for row in obs {
+                let id = row.get("id").and_then(Value::as_str).unwrap_or("x");
+                let accepted = row
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let closed = row.get("closed").and_then(Value::as_str).unwrap_or("");
+                let mut labels = BTreeMap::new();
+                if !closed.is_empty() {
+                    labels.insert(String::from("closed"), closed.to_string());
+                }
+                let attrs = extract_structural_attrs(domain, "agent-a", accepted, &labels, None);
+                items.push((id.to_string(), 1u64, attrs));
+            }
+            let ctx = FormalContext::from_observations(&items);
+            let imps = ctx.implications(min_sup);
+            let pulse_implies_covenant = imps.iter().any(|imp| {
+                imp.premise == vec![String::from("wall:temporal:pulse")]
+                    && imp.conclusion.contains(&String::from("wall:covenant:sig"))
+            });
+            Ok(json!({
+                "object_count": ctx.object_count(),
+                "pulse_implies_covenant": pulse_implies_covenant,
+            }))
+        }
+        other => Err(format!("unknown lattice-memory-v2 kind {other}")),
+    }
+}

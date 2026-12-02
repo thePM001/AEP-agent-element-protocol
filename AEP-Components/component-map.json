@@ -254,11 +254,11 @@
       "readme": "AEP-Components/lattice-memory/README.md",
       "summary": "The record of every verdict of the Admit Gate with attractors of the accepted shapes, kept for audit, health telemetry and a route hint.",
       "folders": [],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 55,
-      "readiness_note": "Pure-Rust append-only logs, snapshots and in-process ExactMemo are live in Base Node; shutdown anchoring order, full-chain prefix verification, single-pass writing walls, unused background attractor scans and 2x novel-shape scaling remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 93,
+      "readiness_note": "Zero-unsafe pure-Rust aep-lattice-memory-core (wasm32-wasip2 and WIT aep:memory@2.9.0) and aep-lattice-memory plus strict TypeScript @aep/lattice-memory ship 13-band round-stratified Multi-Index Hashing, 8-pivot discrete shells and Cauchy-Schwarz int8 bounds passing all 5 record_flat_cost_vs_n scaling gates under 2.0x at 100000 attractors, Bitset256 Ganter FCA concept closures, RFC 6962 Merkle proofs, full-chain prefix-tamper anchor verification, online segmented epoch retention, 16-shard GAP-policy-scoped ExactMemo, dynAEP 2.0 CausalStamp trajectory coupling, native Rust Intent Ledger knot linkage, dual-signed Ed25519/ML-DSA-65 Double-Helix Evidence Ledger anchoring, GAP v1.3 reference policy, cross-language conformance vectors, proptest proofs, TLC-verified LatticeMemorySafety.tla.md and live Layer 21 E2E proof; distributed cross-node attractor gossip remains deployment-scoped.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "02.12.2026"
     },
     {
       "number": "16",

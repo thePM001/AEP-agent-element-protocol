@@ -35,6 +35,7 @@ pub const SUITES: &[&str] = &[
     "economics-governance",
     "evidence-ledger-helix",
     "intent-ledger-geometry",
+    "lattice-memory-v2",
     "mesh-mode",
     "writing",
 ];
@@ -521,6 +522,7 @@ pub fn kernel_answer(case: &Case) -> Result<Value, String> {
         "economics-governance" => economics_governance(case),
         "evidence-ledger-helix" => evidence_ledger_helix(case),
         "intent-ledger-geometry" => intent_ledger_geometry(case),
+        "lattice-memory-v2" => lattice_memory_v2(case),
         "mesh-mode" => mesh_mode(case),
         "writing" => writing(case),
         other => Err(format!("unknown suite {other}")),

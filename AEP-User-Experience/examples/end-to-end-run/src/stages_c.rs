@@ -514,3 +514,256 @@ pub(super) fn economics_stage(ctx: &Ctx, now_ms: i64) -> Result<(Step, Step, boo
     };
     Ok((refuse_step, pass_step, ok))
 }
+
+pub(super) fn lattice_memory_stage(ctx: &Ctx, now_ms: i64) -> Result<(Step, Step, bool), String> {
+    use aep_lattice_memory::core::{
+        CausalStamp, CoreConfig, Fingerprint, FrameContext, MemoKey, MemoPolicyScope,
+        ProposalShape, RouteHint, ShardedExactMemo, SimHash, WallRow,
+    };
+    use aep_lattice_memory::helix_bridge::anchor_store_ephemeral;
+    use aep_lattice_memory::{
+        DomainAnchor, LogBackend, MemoryBackend, MemoryError, NewRecord, OpenOptionsLog,
+    };
+
+    const LABEL: &str = "21 lattice memory";
+    let base_dir = ctx.run_dir.join("lattice-memory-e2e");
+    let _ = fs::remove_dir_all(&base_dir);
+    fs::create_dir_all(&base_dir).map_err(|e| format!("mkdir lattice-memory-e2e: {e}"))?;
+
+    let refuse_dir = base_dir.join("refuse");
+    let mut refuse_backend =
+        LogBackend::open(&refuse_dir, OpenOptionsLog::new(CoreConfig::default()))
+            .map_err(|e| format!("open refuse backend: {e}"))?;
+
+    let frame = FrameContext {
+        agent_id: "e2e-agent",
+        docking_port: "validation_engine",
+        contract_id: "c-lm-21",
+    };
+    let refuse_ev = serde_json::json!({
+        "action_path": "ucb:ingest",
+        "payload": {"probe": "judged-body"}
+    });
+    let refuse_shape = ProposalShape::from_event(&refuse_ev, &frame);
+    let refuse_sim = SimHash::of_shape(&refuse_shape);
+
+    let body_on_judged = NewRecord {
+        entry_id: String::from("lm-refuse-body"),
+        domain: String::from("admit.validation_engine"),
+        element_id: String::from("e2e-agent"),
+        accepted: true,
+        recorded_at_unix: now_ms / 1000,
+        shape_digest: refuse_shape.digest(),
+        fingerprint: Fingerprint::SimHash(refuse_sim),
+        labels: BTreeMap::new(),
+        body: Some(String::from("{\"raw\":\"forbidden\"}")),
+    };
+    let body_refused = refuse_backend.record(&body_on_judged).is_err();
+
+    let deny_rec = NewRecord {
+        entry_id: String::from("lm-refuse-deny"),
+        domain: String::from("admit.validation_engine"),
+        element_id: String::from("e2e-agent"),
+        accepted: false,
+        recorded_at_unix: now_ms / 1000,
+        shape_digest: refuse_shape.digest(),
+        fingerprint: Fingerprint::SimHash(refuse_sim),
+        labels: BTreeMap::from([(String::from("wall"), String::from("gap:agent_permission"))]),
+        body: None,
+    };
+    let deny_receipt = refuse_backend
+        .record(&deny_rec)
+        .map_err(|e| format!("record deny: {e}"))?;
+    let deny_counts = refuse_backend
+        .counts()
+        .map_err(|e| format!("counts after deny: {e}"))?;
+    let deny_zero_attractors = deny_receipt.attractor_key.is_none() && deny_counts.attractors == 0;
+
+    let mut head_hash = deny_receipt.hash;
+    for seq in 2..=3u64 {
+        let ev = serde_json::json!({
+            "action_path": format!("ucb:allow-{seq}"),
+            "payload": {"seq": seq}
+        });
+        let sh = ProposalShape::from_event(&ev, &frame);
+        let sm = SimHash::of_shape(&sh);
+        let rec = NewRecord {
+            entry_id: format!("lm-refuse-{seq}"),
+            domain: String::from("admit.validation_engine"),
+            element_id: String::from("e2e-agent"),
+            accepted: true,
+            recorded_at_unix: (now_ms / 1000) + seq as i64,
+            shape_digest: sh.digest(),
+            fingerprint: Fingerprint::SimHash(sm),
+            labels: BTreeMap::new(),
+            body: None,
+        };
+        head_hash = refuse_backend
+            .record(&rec)
+            .map_err(|e| format!("record {seq}: {e}"))?
+            .hash;
+    }
+    let anchor = DomainAnchor {
+        domain: String::from("admit.validation_engine"),
+        records: 3,
+        head_hash,
+    };
+    drop(refuse_backend);
+    let log_file = refuse_dir.join("admit.validation_engine.lmlog");
+    let raw = fs::read(&log_file).map_err(|e| format!("read lmlog: {e}"))?;
+    let first_body_len = u32::from_le_bytes(
+        raw[16..20]
+            .try_into()
+            .map_err(|_| String::from("short lmlog header"))?,
+    ) as usize;
+    let first_frame_end = 16 + 4 + first_body_len + 32;
+    let mut spliced = Vec::with_capacity(raw.len());
+    spliced.extend_from_slice(&raw[..16]);
+    spliced.extend_from_slice(&raw[first_frame_end..]);
+    fs::write(&log_file, spliced).map_err(|e| format!("write spliced lmlog: {e}"))?;
+    let prefix_tamper_caught = matches!(
+        LogBackend::check_anchor(&refuse_dir, &anchor),
+        Err(MemoryError::Corrupt(_))
+    );
+
+    let scope_a = MemoPolicyScope::from_walls([0x31; 32], &[String::from("writing:clean")]);
+    let scope_b = MemoPolicyScope::from_walls([0x32; 32], &[String::from("writing:clean")]);
+    let memo = ShardedExactMemo::with_scope(64, 8192, scope_a);
+    let key_a = MemoKey::of_scoped(
+        "writing",
+        &scope_a.gap_policy_digest,
+        &scope_a.wall_set_digest,
+        b"governed prose sample",
+    );
+    let _ = memo.insert_scoped(
+        "writing",
+        b"governed prose sample",
+        vec![WallRow {
+            id: String::from("writing:clean"),
+            family: String::from("writing"),
+            closed: false,
+            reason: String::new(),
+        }],
+    );
+    memo.set_policy_scope(scope_b);
+    let stale_memo_isolated = memo.get(&key_a).is_none()
+        && memo
+            .get_scoped("writing", b"governed prose sample")
+            .is_none();
+
+    let refuse_ok =
+        body_refused && deny_zero_attractors && prefix_tamper_caught && stale_memo_isolated;
+
+    let pass_dir = base_dir.join("pass");
+    let mut opts = OpenOptionsLog::new(CoreConfig::default());
+    opts.max_segment_records = 4;
+    opts.retain_sealed_segments = 2;
+    let mut pass_backend =
+        LogBackend::open(&pass_dir, opts).map_err(|e| format!("open pass backend: {e}"))?;
+
+    let mut target_sim = SimHash([0; 4]);
+    let mut target_digest = [0u8; 32];
+    for idx in 1..=10u64 {
+        let ev = serde_json::json!({
+            "action_path": "intent:solidify",
+            "tool": "knot-sealer",
+            "payload": {"knot_seq": idx % 5, "family": "coherent"}
+        });
+        let shape = ProposalShape::from_event(&ev, &frame);
+        let sim = SimHash::of_shape(&shape);
+        if idx == 10 {
+            target_sim = sim;
+            target_digest = shape.digest();
+        }
+        let stamp = CausalStamp {
+            hlc_wall_ms: now_ms.saturating_add(idx as i64),
+            hlc_logical: idx as u32,
+            hlc_node_id: String::from("e2e-node-1"),
+            tim_state: String::from("Locked"),
+            tim_confidence: String::from("A"),
+            vector_clock_digest: format!("{:064x}", idx),
+            parent_digest: String::new(),
+        };
+        let mut labels = BTreeMap::new();
+        stamp.write_into_labels(&mut labels);
+        labels.insert(String::from("action_path"), String::from("intent:solidify"));
+        labels.insert(String::from("dock"), String::from("validation_engine"));
+        let rec = NewRecord {
+            entry_id: format!("lm-pass-{idx}"),
+            domain: String::from("intent"),
+            element_id: String::from("e2e-agent"),
+            accepted: true,
+            recorded_at_unix: (now_ms / 1000) + idx as i64,
+            shape_digest: shape.digest(),
+            fingerprint: Fingerprint::SimHash(sim),
+            labels,
+            body: Some(format!("{{\"knot\":{idx}}}")),
+        };
+        pass_backend
+            .record(&rec)
+            .map_err(|e| format!("pass record {idx}: {e}"))?;
+    }
+
+    let hint = pass_backend
+        .route_hint("intent", &Fingerprint::SimHash(target_sim), &target_digest)
+        .map_err(|e| format!("route_hint: {e}"))?;
+    let hot_ok = matches!(hint, RouteHint::Hot { .. });
+    let hits = pass_backend
+        .search("intent", &Fingerprint::SimHash(target_sim), 5, 230)
+        .map_err(|e| format!("search: {e}"))?;
+    let search_ok = hits
+        .first()
+        .is_some_and(|m| m.score >= 230 && m.attractor.support >= 2);
+    let summary = pass_backend
+        .concept_summary("intent", 64, 2)
+        .map_err(|e| format!("concept_summary: {e}"))?;
+    let fca_ok = !summary.concepts.is_empty();
+    let receipts = anchor_store_ephemeral(
+        &mut pass_backend,
+        "e2e-lm-helix",
+        "e2e-agent",
+        now_ms / 1000,
+        Some("gap-scope-v29"),
+    )
+    .map_err(|e| format!("anchor_store_ephemeral: {e}"))?;
+    let helix_ok = receipts.len() == 1 && receipts[0].domain == "intent";
+    let verify_rep = pass_backend.verify().map_err(|e| format!("verify: {e}"))?;
+    let manifest_exists = pass_dir.join("intent.lmmanifest").exists();
+    let pass_ok =
+        hot_ok && search_ok && fca_ok && helix_ok && manifest_exists && verify_rep.records == 10;
+    let ok = refuse_ok && pass_ok;
+
+    let refuse_step = if refuse_ok {
+        Step::refuse(
+            LABEL,
+            String::from(
+                "refused proposal body on judged domain admit.validation_engine, kept 0 attractors on DENY, caught prefix-deleted .lmlog via check_anchor and isolated rotated GAP policy memo scope",
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            String::from("lattice memory refuse path did not enforce all four safety walls"),
+        )
+    };
+
+    let pass_step = if pass_ok {
+        Step::pass(
+            LABEL,
+            format!(
+                "segmented log verified 10 causal-stamped intent records across epoch rotation, reinforced attractor support {}, closed {} FCA concepts and anchored Ed25519 + ML-DSA-65 Double-Helix receipt",
+                hits.first().map(|m| m.attractor.support).unwrap_or(0),
+                summary.concepts.len()
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            format!(
+                "lattice memory pass path incomplete (hot={hot_ok} search={search_ok} fca={fca_ok} helix={helix_ok} manifest={manifest_exists} records={})",
+                verify_rep.records
+            ),
+        )
+    };
+    Ok((refuse_step, pass_step, ok))
+}

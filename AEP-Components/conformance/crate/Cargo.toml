@@ -16,6 +16,8 @@ aep-agentmesh = { path = "../../agentmesh/crate" }
 aep-economics = { path = "../../economics/crate" }
 aep-evidence-ledger = { path = "../../evidence-ledger/crate" }
 aep-intent-ledger = { path = "../../intent-ledger/crate" }
+aep-lattice-memory = { path = "../../lattice-memory/crate" }
+hex.workspace = true
 aep-base-node-pulse = { path = "../../base-node-pulse/crate" }
 aep-dock-post-beat-collect = { path = "../../dock-post-beat-collect/crate" }
 aep-potomitan = { path = "../../../AEP-Base-Node/AEP-Potomitan/crate" }

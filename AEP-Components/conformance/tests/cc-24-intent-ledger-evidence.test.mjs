@@ -42,6 +42,12 @@ afterEach(() => {
 });
 
 function solidify(intentId, extra = {}) {
+  const declDir = join(dataDir, "intents", intentId);
+  mkdirSync(declDir, { recursive: true });
+  writeFileSync(
+    join(declDir, "intent-declaration.json"),
+    JSON.stringify({ intent_id: intentId, statement: `conformance intent ${intentId}` }) + "\n",
+  );
   return appendSolidifyRecord(dataDir, {
     intent_id: intentId,
     statement: `conformance intent ${intentId}`,

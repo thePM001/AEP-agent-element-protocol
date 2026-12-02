@@ -22,6 +22,7 @@
     "AEP-Components/intent-ledger",
     "AEP-Components/intercept",
     "AEP-Components/lattice-channels",
+    "AEP-Components/lattice-memory",
     "AEP-Components/mcp-security",
     "AEP-Components/model-gateway",
     "AEP-Components/permissions",

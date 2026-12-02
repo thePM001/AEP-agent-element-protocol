@@ -12,6 +12,9 @@
     "memory:record",
     "memory:search",
     "memory:attractor",
+    "memory:fca",
+    "memory:helix-anchor",
+    "memory:segmented-retention",
     "memory:verify"
   ],
   "actions": [
@@ -26,6 +29,24 @@
       "description": "Read one page of the verdicts the Base Node recorded for a docking port",
       "runtime": "cli",
       "method": "aep-lattice-memory verdicts"
+    },
+    {
+      "id": "memory_concepts",
+      "description": "Compute observational Formal Concept Analysis concepts and implications for a domain",
+      "runtime": "cli",
+      "method": "aep-lattice-memory concepts"
+    },
+    {
+      "id": "memory_helix_anchor",
+      "description": "Seal dual-signed Ed25519 and ML-DSA-65 Coupled Double-Helix Evidence Ledger anchor receipts",
+      "runtime": "cli",
+      "method": "aep-lattice-memory helix-anchor"
+    },
+    {
+      "id": "memory_serve_stdio",
+      "description": "Run a persistent JSON-lines request loop over standard input and output",
+      "runtime": "cli",
+      "method": "aep-lattice-memory serve-stdio"
     },
     {
       "id": "memory_verify",
@@ -62,17 +83,22 @@
   "conformance": {
     "tests": [
       "AEP-Components/lattice-memory/core/tests/golden.rs",
+      "AEP-Components/lattice-memory/core/tests/algebraic_props.rs",
       "AEP-Components/lattice-memory/core/tests/wasm_build.rs",
       "AEP-Components/lattice-memory/crate/src/logstore_tests.rs",
       "AEP-Components/lattice-memory/crate/tests/processes.rs",
       "AEP-Components/lattice-memory/crate/benches/record_flat_cost_vs_n.rs",
+      "AEP-Components/lattice-memory/tests/lattice-memory.test.ts",
       "AEP-Base-Node/AEP-Crate/src/lattice_memory_tests.rs",
       "AEP-Base-Node/AEP-Crate/src/docking_memory_tests.rs",
       "AEP-Base-Node/AEP-Crate/src/docking_corpus_tests.rs",
       "AEP-Base-Node/AEP-Crate/tests/memory_dependency.rs",
       "AEP-Components/conformance/crate/tests/memory_verdict_identity.rs",
+      "AEP-Components/conformance/vectors/v1/lattice-memory-v2.json",
+      "AEP-Components/conformance/vectors/v2/lattice-memory-v2.json",
       "AEP-Components/conformance/tests/cc-26-intent-knots-memory.test.mjs",
       "AEP-Components/graph-engine/tests/checkpoint-memory.test.mjs",
+      "AEP-Components/tla/specs/LatticeMemorySafety.tla.md",
       "AEP-Components/conformance/runner/run.sh",
       "AEP-Components/conformance/tests/manifest.json"
     ]

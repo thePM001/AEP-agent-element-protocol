@@ -1,0 +1,12 @@
+{
+  "name": "@aep/lattice-memory",
+  "version": "2.9.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./lib/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run --root ../.. --dir AEP-Components/lattice-memory"
+  }
+}

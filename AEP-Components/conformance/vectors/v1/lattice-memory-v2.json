@@ -1,0 +1,159 @@
+{
+  "format": "aep-conformance-vectors",
+  "format_version": 1,
+  "normative": "rust",
+  "suite": "lattice-memory-v2",
+  "cases": [
+    {
+      "id": "lm-01-near-shape-simhash",
+      "input": {
+        "kind": "simhash_pair",
+        "frame": {
+          "agent_id": "agent-a",
+          "docking_port": "validation_engine",
+          "contract_id": "PM-DYNAEP-001"
+        },
+        "event_a": {
+          "type": "CUSTOM",
+          "action_path": "action:write",
+          "target_id": "scene-a",
+          "tool": "editor",
+          "timestamp": 1000000,
+          "_sequenceNumber": 7,
+          "payload": {
+            "note": "rename the parser module and update every caller in the workspace",
+            "files": ["src/parser.rs", "src/lexer.rs", "src/lib.rs"],
+            "mode": "write",
+            "priority": 3
+          }
+        },
+        "event_b": {
+          "type": "CUSTOM",
+          "action_path": "action:write",
+          "target_id": "scene-a",
+          "tool": "editor",
+          "timestamp": 2000000,
+          "_sequenceNumber": 8,
+          "payload": {
+            "note": "rename the parser module and update every caller in the repository",
+            "files": ["src/parser.rs", "src/lexer.rs", "src/lib.rs"],
+            "mode": "write",
+            "priority": 3
+          }
+        }
+      },
+      "expect": {
+        "digest_a": "fde659efeea91c481ee351171a0ce6de72d0bd90c07c995680e35bdf96806c9a",
+        "digest_b": "f073a5a22194a26cb6c3d79b62b778c0afa95ce406e462482548bd8920684302",
+        "simhash_a": "c114e24f31136615fbfbad69272b71d50ae8f27733928b03eaca56e4a73d2ef2",
+        "simhash_b": "c194e24b31136e15fafbad6927ab70d50eecf27733938b83eaca50e4a33d2e72",
+        "score": 242,
+        "hot_at_230": true
+      }
+    },
+    {
+      "id": "lm-02-unrelated-shape-simhash",
+      "input": {
+        "kind": "simhash_pair",
+        "frame": {
+          "agent_id": "agent-a",
+          "docking_port": "validation_engine",
+          "contract_id": "PM-DYNAEP-001"
+        },
+        "event_a": {
+          "type": "CUSTOM",
+          "action_path": "action:write",
+          "target_id": "scene-a",
+          "tool": "editor",
+          "payload": {
+            "note": "rename the parser module and update every caller in the workspace",
+            "files": ["src/parser.rs", "src/lexer.rs", "src/lib.rs"],
+            "mode": "write",
+            "priority": 3
+          }
+        },
+        "event_b": {
+          "type": "STATE_DELTA",
+          "action_path": "billing:refund",
+          "delta": [{"op": "replace", "path": "/registry/CN-7/amount", "value": 4200}],
+          "payload": {"reason": "customer asked for a refund after the trial ended"}
+        },
+        "frame_b": {
+          "agent_id": "agent-z",
+          "docking_port": "inference_engine",
+          "contract_id": "PM-BILLING-002"
+        }
+      },
+      "expect": {
+        "digest_a": "fde659efeea91c481ee351171a0ce6de72d0bd90c07c995680e35bdf96806c9a",
+        "digest_b": "50cf473d42d0794f6b03c83667e9d023cf71de2d3a50b1546d80405e420ea844",
+        "score": 143,
+        "hot_at_230": false
+      }
+    },
+    {
+      "id": "lm-03-domain-validation",
+      "input": {
+        "kind": "domain_check",
+        "domains": [
+          "admit.validation_engine",
+          "dynaep.trajectory",
+          ".leading",
+          "trailing.",
+          "double..dot",
+          "UpperCase"
+        ]
+      },
+      "expect": {
+        "results": [true, true, false, false, false, false]
+      }
+    },
+    {
+      "id": "lm-04-policy-scoped-memo",
+      "input": {
+        "kind": "scoped_memo",
+        "family": "writing",
+        "text": "clean governed text",
+        "gap_a_byte": 17,
+        "gap_b_byte": 34,
+        "walls": ["writing:no_em_dashes", "writing:no_oxford_comma"]
+      },
+      "expect": {
+        "same_scope_equal": true,
+        "rotated_scope_equal": false
+      }
+    },
+    {
+      "id": "lm-05-rfc6962-merkle-inclusion",
+      "input": {
+        "kind": "merkle_inclusion",
+        "leaves_utf8": ["rec-1", "rec-2", "rec-3", "rec-4", "rec-5"],
+        "leaf_index": 3,
+        "wrong_index": 1
+      },
+      "expect": {
+        "tree_size": 5,
+        "valid_proof": true,
+        "wrong_index_valid": false,
+        "leaf_node_separated": true
+      }
+    },
+    {
+      "id": "lm-06-fca-wall-implication",
+      "input": {
+        "kind": "fca_implications",
+        "domain": "admit.validation_engine",
+        "observations": [
+          {"id": "d1", "accepted": false, "closed": "temporal:pulse,covenant:sig"},
+          {"id": "d2", "accepted": false, "closed": "temporal:pulse,covenant:sig"},
+          {"id": "d3", "accepted": true, "closed": ""}
+        ],
+        "min_support": 2
+      },
+      "expect": {
+        "object_count": 3,
+        "pulse_implies_covenant": true
+      }
+    }
+  ]
+}

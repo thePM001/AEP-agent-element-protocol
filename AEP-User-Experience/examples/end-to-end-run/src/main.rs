@@ -417,6 +417,11 @@ fn run_main() -> Result<(), String> {
     // durable WAL hierarchical/velocity budgets, ML-DSA-65 x402 upto settle and Evidence Ledger audit.
     let (econ_refuse, econ_pass, econ_ok) = economics_stage(&ctx, now_ms)?;
 
+    // Lattice Memory stage (Layer 21): judged-domain body refusal, DENY zero-attractor isolation,
+    // prefix-deletion tamper detection, policy-scoped memo rotation, segmented retention, FCA
+    // concept closure and dual-signed Double-Helix Evidence Ledger anchoring.
+    let (lm_refuse, lm_pass, lm_ok) = lattice_memory_stage(&ctx, now_ms)?;
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -556,6 +561,7 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(bnp_refuse);
     refuse_steps.push(dynaep_refuse);
     refuse_steps.push(econ_refuse);
+    refuse_steps.push(lm_refuse);
     ok &= caw_ok
         && graph_ok
         && mg_ok
@@ -568,7 +574,8 @@ fn run_main() -> Result<(), String> {
         && gap_ok
         && bnp_ok
         && dynaep_ok
-        && econ_ok;
+        && econ_ok
+        && lm_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -719,6 +726,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(bnp_pass);
     pass_steps.push(dynaep_pass);
     pass_steps.push(econ_pass);
+    pass_steps.push(lm_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -1192,5 +1200,29 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("Double-Helix Evidence Ledger verified")));
+    }
+
+    #[test]
+    fn lattice_memory_stage_refuses_body_tamper_stale_memo_and_passes_segmented_helix() {
+        let dir = env::temp_dir().join(format!("aep-e2e-lm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut ctx = test_ctx();
+        ctx.run_dir = dir.clone();
+        let (refuse_step, pass_step, ok) = lattice_memory_stage(&ctx, 1_700_000_000_000).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(refuse_step
+            .lines
+            .iter()
+            .any(|l| l.contains("caught prefix-deleted .lmlog")));
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("Double-Helix receipt")));
     }
 }
