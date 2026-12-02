@@ -2,8 +2,8 @@
 name = "aep-policy-system-admit"
 version = "0.1.0"
 edition = "2021"
-description = "the earlier law change. Load AEP-Policy-System GAP files as live Admit walls bound to wrap or prefix."
-license = "UNLICENSED"
+description = "Load AEP-Policy-System GAP files as live Admit walls bound to wrap or prefix."
+license = "Apache-2.0"
 publish = false
 
 [[bin]]
@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 aep-admit = { path = "../../admit/crate" }
 aep-admit-channel-order-walls = { path = "../../admit-channel-order-walls/crate" }
+aep-gap = { path = "../../gap/crate" }
 aep-scanners = { path = "../../scanners/crate" }
 gap-schema-profile-v13 = { path = "../../gap-schema-profile-v13/crate" }
 serde_json = "1"

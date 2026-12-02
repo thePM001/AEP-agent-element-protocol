@@ -115,11 +115,11 @@
         "AEP-Components/policy-leftover-skins",
         "AEP-Policy-System"
       ],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 65,
-      "readiness_note": "GAP v1.3 profile crate, CAW profile compiler and byte-pinned gapc check are live; full runtime schema validation, top-level .gap normalization and policy-engine plus transpiler wiring remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 92,
+      "readiness_note": "Native Rust aep-gap runtime crate (full Draft 2020-12 v1.3 JSON Schema validation, pure-std gapdsl parser/evaluator and 6-type composition checks), live policy-system-admit wiring, normalized top-level AEP-Policy-System .gap instructions, policy-engine Cedar/Rego/GAP bridge and Rust/JS golden conformance vectors are live; Layer 1 constrained decoding and autonomous LRT/MLE self-generation remain planned.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "02.12.2026"
     },
     {
       "number": "07",

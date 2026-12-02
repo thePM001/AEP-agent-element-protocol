@@ -6,5 +6,4 @@
 AEP-Base-Node/AEP-Docks/docs/AEP-PORT-POLICY.md	3	the node scan law refuses this file because a prohibited port number holds a banned digit pair
 AEP-Components/lattice-channels/lib/lattice-transport.mjs	1	the node scan law refuses a new landing of this file because it spawns a process
 AEP-User-Experience/harness/protocols/AEP-2.6-Anti-Stub-Protocol.md	5	the node scan law refuses this file for banned words
-AEP-Policy-System/public-plain-english.gap	1	the node scan law refuses this file because the policy names a banned word
 AEP-Policy-System/reference/eu-ai-act.gap	1	the node scan law refuses this file because it holds a banned key

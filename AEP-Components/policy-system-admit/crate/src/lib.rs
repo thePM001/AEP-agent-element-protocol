@@ -937,7 +937,7 @@ fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileI
 
 fn evaluate_closed_rest(
     gap: &LoadedGap,
-    _item: &GapItem,
+    item: &GapItem,
     input: &PolicySystemCompileInput,
     slug: &str,
     text: &str,
@@ -1186,8 +1186,16 @@ fn evaluate_closed_rest(
                 true
             }
         }
-        // Unknown policy stem closes (DENY on miss).
-        _ => true,
+        // Custom or additional GAP stems: evaluate operator `gapdsl` expressions deterministically
+        // against the live Admit context, closing on false, unbound identifier or bare unknown slug
+        // (DENY on miss).
+        _ => {
+            if aep_gap::is_operator_gapdsl_expr(&item.expr) {
+                !matches!(evaluate_gapdsl_invariant(&item.expr, input), Ok(true))
+            } else {
+                true
+            }
+        }
     }
 }
 
@@ -1285,28 +1293,74 @@ fn has_malformed_slash_permission(doc: &Value) -> bool {
     false
 }
 
-/// Validates required top-level fields declared by `gap_schema_profile_v13::SCHEMA_V13_JSON`.
+/// Build a `gapdsl` evaluation context from live `PolicySystemCompileInput` fields and event data.
+pub fn gapdsl_eval_context(input: &PolicySystemCompileInput) -> aep_gap::EvalContext {
+    let mut ctx = aep_gap::eval_context_from_json(&input.event);
+    let wrapped = serde_json::json!({ "event": input.event });
+    let event_ctx = aep_gap::eval_context_from_json(&wrapped);
+    // Re-bind nested `event.*` keys alongside top-level keys from `input.event`.
+    if let Some(obj) = input.event.as_object() {
+        for (k, v) in obj {
+            let nested = format!("event.{k}");
+            if let Some(val) = event_ctx.get(&nested) {
+                ctx.bind(nested, val.clone());
+            }
+            let _ = v;
+        }
+    }
+    ctx.bind(
+        "agent_id",
+        aep_gap::GapDslValue::Str(input.agent_id.clone()),
+    );
+    ctx.bind("action", aep_gap::GapDslValue::Str(input.action.clone()));
+    ctx.bind(
+        "action_path",
+        aep_gap::GapDslValue::Str(input.action_path.clone()),
+    );
+    ctx.bind("wrap", aep_gap::GapDslValue::Str(input.wrap.clone()));
+    ctx.bind("text", aep_gap::GapDslValue::Str(input.text.clone()));
+    ctx.bind(
+        "docking_wire",
+        aep_gap::GapDslValue::Str(input.docking_wire.clone()),
+    );
+    ctx.bind(
+        "docking_port",
+        aep_gap::GapDslValue::Str(input.docking_port.clone()),
+    );
+    ctx.bind(
+        "event_type",
+        aep_gap::GapDslValue::Str(input.event_type.clone()),
+    );
+    ctx
+}
+
+/// Evaluate a `gapdsl` invariant expression deterministically against live Admit input.
+/// Returns `Ok(true)` when satisfied, `Ok(false)` when violated and `Err` on parse, type or
+/// unbound-identifier failure.
+pub fn evaluate_gapdsl_invariant(
+    expr: &str,
+    input: &PolicySystemCompileInput,
+) -> Result<bool, String> {
+    let ctx = gapdsl_eval_context(input);
+    aep_gap::evaluate_gapdsl_bool(expr, &ctx)
+}
+
+/// Validates a GAP v1.3 instruction against the full pinned Draft 2020-12 JSON Schema,
+/// load-time guard wall, `gapdsl` syntax rules and composition checks.
 pub fn compile_schema_v13_required_wall(doc: &Value) -> Option<AdmitWall> {
-    let schema: Value = serde_json::from_str(gap_schema_profile_v13::SCHEMA_V13_JSON).ok()?;
-    let required = schema.get("required").and_then(Value::as_array)?;
-    let obj = doc.as_object();
-    let Some(map) = obj else {
+    if !doc.is_object() {
         return Some(AdmitWall::close(
             WALL_PROFILE_PARSED,
             "GAP v1.3 document must be a mapping",
         ));
-    };
-    for req in required {
-        if let Some(field) = req.as_str() {
-            if !map.contains_key(field) {
-                return Some(AdmitWall::close(
-                    WALL_PROFILE_PARSED,
-                    format!("GAP v1.3 schema requires top-level field '{field}'"),
-                ));
-            }
-        }
     }
-    None
+    match aep_gap::validate_instruction_v13(doc) {
+        Ok(()) => None,
+        Err(problems) => Some(AdmitWall::close(
+            WALL_PROFILE_PARSED,
+            format!("GAP v1.3 validation failed: {}", problems.join("; ")),
+        )),
+    }
 }
 
 /// GAP-285-P15. The agent permission wall from the instruction object.
@@ -2462,5 +2516,67 @@ mod tests {
                 .iter()
                 .any(|w| w.id == policy_wall_id("writing", "min_brightness_f0f0f0") && !w.closed),
         );
+    }
+
+    #[test]
+    fn gap_v13_full_schema_and_live_gapdsl_evaluator_enforce_deny_on_miss() {
+        let valid_doc = serde_json::json!({
+            "address": { "domain": "com.example.live", "id": "gate.v1" },
+            "pattern": {
+                "guard": { "expr": "wrap == \"ops\"", "lang": "gapdsl" },
+                "invariants": [
+                    { "expr": "risk_score < 5 && approved == true", "lang": "gapdsl", "severity": "hard" }
+                ]
+            },
+            "action": { "type": "template", "content": "allow" },
+            "weight": 1.0,
+            "composition": { "type": "atomic" },
+            "metadata": {
+                "provenance": "system.seed",
+                "version": "1.0.0",
+                "stability": "stable",
+                "wrap": "ops",
+                "agent_permission": ["*"]
+            }
+        });
+        must(compile_schema_v13_required_wall(&valid_doc).is_none());
+
+        let bad_meta = serde_json::json!({
+            "address": { "domain": "com.example.live", "id": "bad.v1" },
+            "pattern": { "guard": "true" },
+            "action": { "type": "template", "content": "x" },
+            "weight": 1.0,
+            "composition": { "type": "atomic" },
+            "metadata": {
+                "provenance": "system.seed",
+                "version": "1.0.0",
+                "stability": "stable",
+                "undeclared_key": 1
+            }
+        });
+        must(compile_schema_v13_required_wall(&bad_meta).is_some_and(|w| w.closed));
+
+        let pass_input = PolicySystemCompileInput {
+            wrap: String::from("ops"),
+            event: serde_json::json!({ "risk_score": 2, "approved": true }),
+            ..Default::default()
+        };
+        must(matches!(
+            evaluate_gapdsl_invariant("risk_score < 5 && approved == true", &pass_input),
+            Ok(true)
+        ));
+
+        let fail_input = PolicySystemCompileInput {
+            wrap: String::from("ops"),
+            event: serde_json::json!({ "risk_score": 9, "approved": true }),
+            ..Default::default()
+        };
+        must(matches!(
+            evaluate_gapdsl_invariant("risk_score < 5 && approved == true", &fail_input),
+            Ok(false)
+        ));
+
+        let missing_input = PolicySystemCompileInput::default();
+        must(evaluate_gapdsl_invariant("risk_score < 5", &missing_input).is_err());
     }
 }

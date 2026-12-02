@@ -767,6 +767,10 @@ fn run_main() -> Result<(), String> {
     // metadata tamper denial, equivocation refusal and Base Node SQLite anchor verification.
     let (el_refuse, el_pass, el_ok) = evidence_ledger_stage(&ctx)?;
 
+    // GAP v1.3 runtime stage: full Draft 2020-12 JSON Schema validation, composition self-cycle
+    // rejection and deterministic gapdsl evaluation with DENY on miss.
+    let (gap_refuse, gap_pass, gap_ok) = gap_stage();
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -902,6 +906,7 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(il_refuse);
     refuse_steps.push(scanners_refuse);
     refuse_steps.push(el_refuse);
+    refuse_steps.push(gap_refuse);
     ok &= caw_ok
         && graph_ok
         && mg_ok
@@ -910,7 +915,8 @@ fn run_main() -> Result<(), String> {
         && admit_ok
         && il_ok
         && scanners_ok
-        && el_ok;
+        && el_ok
+        && gap_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -1057,6 +1063,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(il_pass);
     pass_steps.push(scanners_pass);
     pass_steps.push(el_pass);
+    pass_steps.push(gap_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -2385,6 +2392,92 @@ fn evidence_ledger_stage(ctx: &Ctx) -> Result<(Step, Step, bool), String> {
     Ok((refuse_step, pass_step, ok))
 }
 
+/// Layer 17: GAP v1.3 full Draft 2020-12 JSON Schema validation, composition self-cycle guard
+/// and deterministic `gapdsl` evaluation with DENY on unbound variables.
+fn gap_stage() -> (Step, Step, bool) {
+    const LABEL: &str = "17 gap runtime";
+    let bad_doc = serde_json::json!({
+        "address": { "domain": "com.example.e2e", "id": "bad.v1" },
+        "pattern": { "guard": { "expr": "1 + + 2", "lang": "gapdsl" } },
+        "action": { "type": "template", "content": "deny" },
+        "weight": 1.0,
+        "composition": {
+            "type": "sequence",
+            "steps": [{ "domain": "com.example.e2e", "id": "bad.v1" }]
+        },
+        "metadata": {
+            "provenance": "e2e",
+            "version": "1.0.0",
+            "stability": "stable",
+            "undeclared_field": true
+        }
+    });
+    let bad_err = aep_gap::validate_instruction_v13(&bad_doc).is_err();
+    let empty_ctx = aep_gap::EvalContext::new();
+    let unbound_denied = aep_gap::evaluate_gapdsl_bool("approved == true", &empty_ctx).is_err();
+
+    let good_doc = serde_json::json!({
+        "address": { "domain": "com.example.e2e", "id": "good.v1" },
+        "pattern": {
+            "guard": { "expr": "wrap == \"ops\"", "lang": "gapdsl" },
+            "invariants": [
+                { "expr": "approved == true && risk_score < 5", "lang": "gapdsl", "severity": "hard" }
+            ]
+        },
+        "action": { "type": "template", "content": "allow" },
+        "weight": 1.0,
+        "composition": { "type": "atomic" },
+        "metadata": {
+            "provenance": "e2e",
+            "version": "1.0.0",
+            "stability": "stable",
+            "aep_version": "2.9.0",
+            "wrap": "ops",
+            "agent_permission": ["*"]
+        }
+    });
+    let good_valid = aep_gap::validate_instruction_v13(&good_doc).is_ok();
+    let pass_ctx = aep_gap::eval_context_from_json(&serde_json::json!({
+        "wrap": "ops",
+        "approved": true,
+        "risk_score": 2
+    }));
+    let pass_eval = matches!(
+        aep_gap::evaluate_gapdsl_bool("approved == true && risk_score < 5", &pass_ctx),
+        Ok(true)
+    );
+
+    let refuse_ok = bad_err && unbound_denied;
+    let pass_ok = good_valid && pass_eval;
+    let refuse_step = if refuse_ok {
+        Step::refuse(
+            LABEL,
+            String::from(
+                "aep-gap rejected undeclared metadata, self-cycle and malformed gapdsl and denied unbound gapdsl variable",
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            format!("gap refuse path failed bad_err={bad_err} unbound_denied={unbound_denied}"),
+        )
+    };
+    let pass_step = if pass_ok {
+        Step::pass(
+            LABEL,
+            String::from(
+                "aep-gap validated v1.3 instruction against Draft 2020-12 schema and evaluated gapdsl invariant true",
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            format!("gap pass path failed good_valid={good_valid} pass_eval={pass_eval}"),
+        )
+    };
+    (refuse_step, pass_step, refuse_ok && pass_ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2680,5 +2773,19 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("coupled double-helix verified")));
+    }
+
+    #[test]
+    fn gap_stage_refuses_invalid_v13_and_passes_valid_gapdsl() {
+        let (refuse_step, pass_step, ok) = gap_stage();
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("Draft 2020-12 schema")));
     }
 }

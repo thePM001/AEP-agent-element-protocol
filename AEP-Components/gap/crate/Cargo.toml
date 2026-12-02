@@ -1,0 +1,19 @@
+[package]
+name = "aep-gap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AEP 2.9 runtime GAP v1.3 validator, gapdsl parser/evaluator and composition checker."
+publish = false
+
+[[bin]]
+name = "aep-gap"
+path = "src/main.rs"
+
+[dependencies]
+gap-schema-profile-v13 = { path = "../../gap-schema-profile-v13/crate" }
+jsonschema = { version = "0.30", default-features = false }
+serde_json.workspace = true
+
+[lints]
+workspace = true

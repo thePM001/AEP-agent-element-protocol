@@ -4,20 +4,35 @@
   "version": "2.9.0",
   "kind": "protocol",
   "path": "AEP-Components/gap/",
-  "description": "Governed Agentic Programming meta-schemas and reference policies.",
+  "description": "Governed Agentic Programming runtime validator (aep-gap), gapdsl parser/evaluator, byte-pinned meta-schemas, CAW profile compiler and reference policies.",
   "requires": [
     "aep-base-node"
   ],
   "capabilities": [
     "gap:meta-schema",
-    "gap:reference-policies"
+    "gap:runtime-schema-validation",
+    "gap:gapdsl-evaluator",
+    "gap:reference-policies",
+    "gap:policy-engine-bridge"
   ],
   "actions": [
     {
       "id": "validate_gap_schema",
-      "description": "Validate a GAP document against meta-schema",
+      "description": "Validate a GAP v1.3 document against the pinned Draft 2020-12 meta-schema, gapdsl grammar and composition rules",
       "runtime": "cli",
-      "method": "gap validate"
+      "method": "aep-gap validate"
+    },
+    {
+      "id": "check_gap_tree",
+      "description": "Validate every .gap file in a directory with the native aep-gap binary",
+      "runtime": "cli",
+      "method": "aep-gap check"
+    },
+    {
+      "id": "eval_gapdsl",
+      "description": "Evaluate a gapdsl expression deterministically against explicit key=value bindings",
+      "runtime": "cli",
+      "method": "aep-gap eval"
     },
     {
       "id": "check_gap_pin",
@@ -39,7 +54,7 @@
     "AEP-Components/gap/schemas/gap-meta-schema-v1.3.json"
   ],
   "cca": {
-    "summary": "GAP Governed Agentic Programming: .gap YAML instructions and meta-schema.",
+    "summary": "GAP Governed Agentic Programming: .gap v1.3 instructions, Draft 2020-12 runtime validator and gapdsl evaluator.",
     "use_when": [
       "all governed agent workflows",
       "GAP policies",
@@ -58,7 +73,8 @@
     ]
   },
   "implementation": {
-    "path": "AEP-Components/gap/"
+    "path": "AEP-Components/gap/",
+    "crate": "AEP-Components/gap/crate/"
   },
   "role": "kernel"
 }

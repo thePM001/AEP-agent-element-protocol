@@ -752,6 +752,135 @@ export function validateWorkspaceDefinitionDoc(doc, knownProfiles = null) {
 }
 
 /**
+ * Load the pinned GAP meta-schema v1.3 keys so JS validation stays synced with schemas/gap-meta-schema-v1.3.json.
+ */
+let _v13SchemaCache = null;
+function loadV13Schema() {
+  if (_v13SchemaCache === null) {
+    _v13SchemaCache = JSON.parse(
+      readFileSync(join(GAP_ROOT, "schemas/gap-meta-schema-v1.3.json"), "utf8"),
+    );
+  }
+  return _v13SchemaCache;
+}
+
+const GAP_V13_COMPOSITION_TYPES = new Set([
+  "atomic",
+  "sequence",
+  "conditional",
+  "loop",
+  "parallel",
+  "abstraction",
+]);
+
+const GAP_V13_ACTION_TYPES = new Set([
+  "template",
+  "structured",
+  "code",
+  "reference",
+  "pipeline",
+]);
+
+/**
+ * Validate a GAP v1.3 instruction document against the pinned v1.3 meta-schema closed keys,
+ * required fields, weight range and composition self-cycle guard.
+ * @param {unknown} doc
+ * @returns {{ valid: boolean, errors: string[] }}
+ */
+export function validateGapInstructionV13(doc) {
+  const errors = [];
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return { valid: false, errors: ["GAP instruction must be an object"] };
+  }
+  const schema = loadV13Schema();
+  const allowedTop = new Set(Object.keys(schema.properties ?? {}));
+  const requiredTop = Array.isArray(schema.required) ? schema.required : [];
+  const allowedMeta = new Set(Object.keys(schema.$defs?.Metadata?.properties ?? {}));
+  const requiredMeta = Array.isArray(schema.$defs?.Metadata?.required)
+    ? schema.$defs.Metadata.required
+    : [];
+
+  for (const key of Object.keys(doc)) {
+    if (!allowedTop.has(key)) errors.push(`unknown top-level property '${key}'`);
+  }
+  for (const req of requiredTop) {
+    if (!Object.prototype.hasOwnProperty.call(doc, req)) {
+      errors.push(`missing required field '${req}'`);
+    }
+  }
+  let selfAddr = "";
+  if (doc.address && typeof doc.address === "object" && !Array.isArray(doc.address)) {
+    if (typeof doc.address.domain !== "string" || doc.address.domain.trim() === "") {
+      errors.push("address.domain must be a non-empty string");
+    }
+    if (typeof doc.address.id !== "string" || doc.address.id.trim() === "") {
+      errors.push("address.id must be a non-empty string");
+    }
+    if (typeof doc.address.domain === "string" && typeof doc.address.id === "string") {
+      selfAddr = `${doc.address.domain}/${doc.address.id}`;
+    }
+  }
+  if (typeof doc.weight !== "number" || Number.isNaN(doc.weight) || doc.weight < 0 || doc.weight > 1) {
+    errors.push("weight must be a number in [0, 1]");
+  }
+  if (doc.action && typeof doc.action === "object" && !Array.isArray(doc.action)) {
+    if (!GAP_V13_ACTION_TYPES.has(doc.action.type)) {
+      errors.push(`invalid action.type '${String(doc.action.type)}'`);
+    }
+  }
+  if (doc.composition && typeof doc.composition === "object" && !Array.isArray(doc.composition)) {
+    const compType = doc.composition.type;
+    if (!GAP_V13_COMPOSITION_TYPES.has(compType)) {
+      errors.push(`invalid composition.type '${String(compType)}'`);
+    } else if (Array.isArray(doc.composition.steps)) {
+      for (const [idx, step] of doc.composition.steps.entries()) {
+        if (!step || typeof step !== "object" || typeof step.domain !== "string" || typeof step.id !== "string") {
+          errors.push(`composition.steps[${idx}] must be an address object {domain, id}`);
+        } else if (`${step.domain}/${step.id}` === selfAddr && compType !== "loop") {
+          errors.push(`composition.steps[${idx}] contains forbidden self-reference '${selfAddr}'`);
+        }
+      }
+    }
+  }
+  if (doc.metadata && typeof doc.metadata === "object" && !Array.isArray(doc.metadata)) {
+    for (const req of requiredMeta) {
+      if (typeof doc.metadata[req] !== "string" || doc.metadata[req].trim() === "") {
+        errors.push(`metadata.${req} is required`);
+      }
+    }
+    for (const key of Object.keys(doc.metadata)) {
+      if (!allowedMeta.has(key)) errors.push(`undeclared metadata property '${key}'`);
+    }
+  }
+  if (doc.extensions !== undefined) {
+    if (!doc.extensions || typeof doc.extensions !== "object" || Array.isArray(doc.extensions)) {
+      errors.push("extensions must be an object");
+    } else {
+      for (const [host, val] of Object.entries(doc.extensions)) {
+        if (!/^[a-z][a-z0-9_]*$/.test(host)) errors.push(`invalid extensions host key '${host}'`);
+        if (!val || typeof val !== "object" || Array.isArray(val)) {
+          errors.push(`extensions.${host} must be an object`);
+        }
+      }
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Parse and validate a `.gap` file against GAP meta-schema v1.3.
+ * @param {string} filePath
+ */
+export function validateGapFile(filePath) {
+  const parsed = parseGapFile(filePath);
+  if (!parsed.instruction) {
+    return { valid: false, path: filePath, errors: ["no GAP instruction document found"] };
+  }
+  const res = validateGapInstructionV13(parsed.instruction);
+  return { ...res, path: filePath, address: `${parsed.instruction.address.domain}/${parsed.instruction.address.id}` };
+}
+
+/**
  * List GAP CAW profiles for registry/API.
  * @param {string} [repoRoot]
  */
@@ -787,6 +916,11 @@ if (isMain(import.meta.url)) {
       console.log(JSON.stringify(resolveCawProfile(args[1], repoRoot), null, 2));
       process.exit(0);
     }
+    if (args[0] === "--validate" && args[1]) {
+      const res = validateGapFile(args[1]);
+      console.log(JSON.stringify(res, null, 2));
+      process.exit(res.valid ? 0 : 1);
+    }
     if (args[0] === "--materialize" && args[1]) {
       console.log(JSON.stringify(materializeCawProfilesFromGap(args[1], repoRoot), null, 2));
       process.exit(0);
@@ -798,6 +932,6 @@ if (isMain(import.meta.url)) {
     }
     throw err;
   }
-  console.error("Usage: gap-compile.mjs --list-profiles | --resolve <profile> | --materialize <AEP_DATA>");
+  console.error("Usage: gap-compile.mjs --list-profiles | --resolve <profile> | --validate <path> | --materialize <AEP_DATA>");
   process.exit(1);
 }

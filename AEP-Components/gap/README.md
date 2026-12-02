@@ -12,32 +12,37 @@ An operator writes GAP files. The Admit Gate (04) receives them as walls, the CA
 
 ## What ships in 2.9
 
-- The GAP meta-schema in version 1.3 as the live authoring constraint, pinned to its upstream commit and checked byte for byte.
-- Reference instructions for coding governance, CAW sandbox profiles, task manifests and implementation plans.
-- `lib/gap-compile.mjs`, the compiler from GAP profiles to the resolved profile records of the CAW.
-- The live policy files, presets, the Policy Builder and the Schema Builder in `AEP-Policy-System/`.
-- Transpilers to OPA Rego and Cedar and a YAML policy importer in `AEP-Components/policy-engine/`.
-- The schema has the fields for self-generation, for example `self_generate` and `lrt`. The Schema Builder estimates fields with MLE and the Policy Builder detects invariants in data. A runtime with self-generation of new policies through LRT and MLE, as the page describes it, is planned.
+- The GAP meta-schema in version 1.3 as the live schema, pinned to its upstream commit and checked byte for byte.
+- `AEP-Components/gap/crate/` (`aep-gap`), the native Rust runtime validator and CLI binary (`aep-gap check`, `aep-gap validate`, `aep-gap eval`) implementing full Draft 2020-12 JSON Schema v1.3 validation, pure-std `gapdsl` parsing, static type checking and deterministic evaluation plus 6-type composition checks, wired directly into `AEP-Components/policy-system-admit/`.
+- Normalized GAP v1.3 instructions across `AEP-Components/gap/policies/reference/` and `AEP-Policy-System/` (all top-level and reference `.gap` policies pass `aep-gap check`).
+- `lib/gap-compile.mjs`, the compiler and validator (`--validate`) from GAP profiles to resolved CAW profile records.
+- `AEP-Components/policy-engine/lib/policy/gap-bridge.ts`, bridging `.gap` v1.3 instructions and Cedar/Rego transpilers directly into `PolicyEvaluator` (`loadPolicyFromSource`).
+- Cross-language golden conformance vectors in `AEP-Components/gap/vectors/gap-v13-golden.json` verified by both Rust (`aep-gap`) and Vitest (`tests/gap-golden.test.mjs`).
+- The schema has the fields for self-generation, for example `self_generate` and `lrt`. The Schema Builder estimates fields with MLE and the Policy Builder detects invariants in data. Layer 1 constrained decoding and an autonomous runtime for self-generation through LRT and MLE remain planned.
 
 ## Layout
 
 | Path | Role |
 |------|------|
+| `crate/` | Native Rust `aep-gap` runtime validator, `gapdsl` parser/evaluator and CLI binary |
 | `schemas/` | The GAP meta-schema files |
 | `policies/reference/` | Reference instructions |
-| `lib/gap-compile.mjs` | The profile compiler |
+| `vectors/gap-v13-golden.json` | Cross-language Rust and JS/TS golden conformance vectors |
+| `lib/gap-compile.mjs` | The profile compiler and v1.3 validator |
 | `bin/check-gap-pin.mjs` | The check of the pinned upstream bytes |
 | `gap-pin.txt`, `gap-versions.toml` | The upstream pin |
 | `FILE-FORMAT.md` | Notes on the file format |
-| `tests/` | vitest suites for the compiler and the pin check |
-| `AEP-Components/gap-schema-profile-v13/` | The live Admit profile of schema version 1.3 as a crate |
-| `AEP-Components/policy-engine/` | Policy loading, evaluation and transpilers |
+| `tests/` | Vitest suites for the compiler, pin check and golden conformance |
+| `AEP-Components/gap-schema-profile-v13/` | The byte-pinned live Admit profile of schema version 1.3 as a crate |
+| `AEP-Components/policy-engine/` | Policy loading, `gap-bridge.ts`, evaluation and Cedar/Rego transpilers |
 | `AEP-Components/policy-leftover-skins/` | Source check: only GAP reference documents load as live walls |
-| `AEP-Policy-System/` | Live policy files, presets and builders |
+| `AEP-Policy-System/` | Live normalized v1.3 policy files, presets and builders |
 
 ## Interfaces
 
-- Command: `node AEP-Components/gap/lib/gap-compile.mjs` with `--list-profiles`, `--resolve <profile>` and `--materialize <data folder>`.
+- Rust CLI: `aep-gap check <path>...`, `aep-gap validate <file>`, `aep-gap eval <expr> [--env k=v]...`, `aep-gap schema` and `aep-gap version`.
+- Node CLI: `node AEP-Components/gap/lib/gap-compile.mjs` with `--list-profiles`, `--resolve <profile>`, `--validate <path>` and `--materialize <data folder>`.
+- TypeScript bridge: `loadGapInstruction`, `validateGapInstructionV13`, `gapInstructionToPolicy`, `loadPolicyFromSource`, `parseGapDsl` and `evaluateGapDslBool` in `AEP-Components/policy-engine/lib/policy/index.ts`.
 - File format: one `.gap` file per instruction, with an optional second YAML document for a runtime profile. See `FILE-FORMAT.md`.
 - Compile targets: one resolved CAW profile record per profile under `$AEP_DATA/caw-framework/profiles/`, `task-manifest-v1.json` and `implementation-plan-v1.json`.
 - Agent permission is the field `agent_permission`.
@@ -561,10 +566,10 @@ GAP template authority: `AEP-Components/gap/policies/reference/task-manifest-v1.
 ## Run and test
 
 ```bash
+cargo test -p aep-gap -p gap-schema-profile-v13 -p aep-policy-system-admit -p aep-policy-leftover-skins
 node AEP-Components/gap/lib/gap-compile.mjs --list-profiles
 node AEP-Components/gap/bin/check-gap-pin.mjs
 npx vitest run AEP-Components/gap AEP-Components/policy-engine
-cargo test -p gap-schema-profile-v13 -p aep-policy-leftover-skins
 ```
 
 ## Related documents

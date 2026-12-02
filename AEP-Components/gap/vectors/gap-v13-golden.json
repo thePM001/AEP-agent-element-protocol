@@ -1,0 +1,177 @@
+{
+  "schema_id": "aep.gap.golden-vectors.v1",
+  "meta_schema_version": "1.3",
+  "instructions": [
+    {
+      "name": "valid-minimal-v13",
+      "expect_valid": true,
+      "doc": {
+        "address": { "domain": "com.example.finance", "id": "pay.v1" },
+        "pattern": { "guard": "true" },
+        "action": { "type": "template", "content": "pay" },
+        "weight": 1.0,
+        "composition": { "type": "atomic" },
+        "metadata": {
+          "provenance": "system.seed",
+          "version": "1.0.0",
+          "stability": "stable",
+          "wrap": "finance",
+          "agent_permission": ["finance.pay"]
+        }
+      }
+    },
+    {
+      "name": "valid-with-extensions-and-gapdsl",
+      "expect_valid": true,
+      "doc": {
+        "address": { "domain": "com.example.ops", "id": "deploy.v1" },
+        "pattern": {
+          "guard": { "expr": "wrap == \"ops\" && risk_score < 5", "lang": "gapdsl", "severity": "hard" },
+          "invariants": [
+            { "expr": "human_approval_required == true", "lang": "gapdsl", "severity": "hard" },
+            { "expr": "action in [\"deploy\", \"rollback\"]", "lang": "gapdsl", "severity": "hard" }
+          ]
+        },
+        "action": { "type": "pipeline", "steps": ["check", "apply"] },
+        "weight": 0.9,
+        "composition": {
+          "type": "sequence",
+          "steps": [
+            { "domain": "com.example.ops", "id": "precheck.v1" },
+            { "domain": "com.example.ops", "id": "apply.v1" }
+          ]
+        },
+        "metadata": {
+          "provenance": "system.seed",
+          "version": "1.0.0",
+          "stability": "stable",
+          "aep_version": "2.9.0",
+          "wrap": "ops",
+          "agent_permission": ["*"]
+        },
+        "extensions": {
+          "aep": { "mandatory": true, "lane": "release" }
+        }
+      }
+    },
+    {
+      "name": "invalid-missing-required-fields",
+      "expect_valid": false,
+      "doc": {
+        "address": { "domain": "com.example.bad", "id": "missing.v1" },
+        "pattern": { "guard": "true" }
+      }
+    },
+    {
+      "name": "invalid-unknown-top-level-field",
+      "expect_valid": false,
+      "doc": {
+        "address": { "domain": "com.example.bad", "id": "extra.v1" },
+        "pattern": { "guard": "true" },
+        "action": { "type": "template", "content": "x" },
+        "weight": 1.0,
+        "composition": { "type": "atomic" },
+        "metadata": { "provenance": "seed", "version": "1.0.0", "stability": "stable" },
+        "rogue_field": true
+      }
+    },
+    {
+      "name": "invalid-weight-out-of-range",
+      "expect_valid": false,
+      "doc": {
+        "address": { "domain": "com.example.bad", "id": "weight.v1" },
+        "pattern": { "guard": "true" },
+        "action": { "type": "template", "content": "x" },
+        "weight": 1.5,
+        "composition": { "type": "atomic" },
+        "metadata": { "provenance": "seed", "version": "1.0.0", "stability": "stable" }
+      }
+    },
+    {
+      "name": "invalid-undeclared-metadata-field",
+      "expect_valid": false,
+      "doc": {
+        "address": { "domain": "com.example.bad", "id": "meta.v1" },
+        "pattern": { "guard": "true" },
+        "action": { "type": "template", "content": "x" },
+        "weight": 1.0,
+        "composition": { "type": "atomic" },
+        "metadata": {
+          "provenance": "seed",
+          "version": "1.0.0",
+          "stability": "stable",
+          "trust_ring": 1
+        }
+      }
+    },
+    {
+      "name": "invalid-gapdsl-syntax-in-invariant",
+      "expect_valid": false,
+      "doc": {
+        "address": { "domain": "com.example.bad", "id": "syntax.v1" },
+        "pattern": {
+          "guard": "true",
+          "invariants": [
+            { "expr": "a == && b", "lang": "gapdsl", "severity": "hard" }
+          ]
+        },
+        "action": { "type": "template", "content": "x" },
+        "weight": 1.0,
+        "composition": { "type": "atomic" },
+        "metadata": { "provenance": "seed", "version": "1.0.0", "stability": "stable" }
+      }
+    },
+    {
+      "name": "invalid-sequence-self-cycle",
+      "expect_valid": false,
+      "doc": {
+        "address": { "domain": "com.example.bad", "id": "cycle.v1" },
+        "pattern": { "guard": "true" },
+        "action": { "type": "template", "content": "x" },
+        "weight": 1.0,
+        "composition": {
+          "type": "sequence",
+          "steps": [
+            { "domain": "com.example.bad", "id": "cycle.v1" }
+          ]
+        },
+        "metadata": { "provenance": "seed", "version": "1.0.0", "stability": "stable" }
+      }
+    }
+  ],
+  "gapdsl_eval": [
+    {
+      "name": "boolean-conjunction-true",
+      "expr": "approved == true && risk_score < 5",
+      "env": { "approved": true, "risk_score": 2 },
+      "expect_ok": true,
+      "expect_bool": true
+    },
+    {
+      "name": "boolean-conjunction-false",
+      "expr": "approved == true && risk_score < 5",
+      "env": { "approved": true, "risk_score": 9 },
+      "expect_ok": true,
+      "expect_bool": false
+    },
+    {
+      "name": "membership-in-list",
+      "expr": "action in [\"read\", \"list\"] && !(wrap == \"restricted\")",
+      "env": { "action": "read", "wrap": "finance" },
+      "expect_ok": true,
+      "expect_bool": true
+    },
+    {
+      "name": "unbound-identifier-denies",
+      "expr": "missing_var == true",
+      "env": { "approved": true },
+      "expect_ok": false
+    },
+    {
+      "name": "malformed-syntax-denies",
+      "expr": "1 + + * 2",
+      "env": {},
+      "expect_ok": false
+    }
+  ]
+}

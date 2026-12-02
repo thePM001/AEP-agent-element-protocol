@@ -349,6 +349,7 @@ dependencies = [
  "aep-envelope",
  "aep-evaluation-chain",
  "aep-evidence-ledger",
+ "aep-gap",
  "aep-graph-engine",
  "aep-intent-ledger",
  "aep-lattice-crypto",
@@ -413,6 +414,15 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-gap"
+version = "2.9.0"
+dependencies = [
+ "gap-schema-profile-v13",
+ "jsonschema",
+ "serde_json",
 ]
 
 [[package]]
@@ -585,6 +595,7 @@ version = "0.1.0"
 dependencies = [
  "aep-admit",
  "aep-admit-channel-order-walls",
+ "aep-gap",
  "aep-lattice-crypto",
  "aep-scanners",
  "aep-ucm-core",

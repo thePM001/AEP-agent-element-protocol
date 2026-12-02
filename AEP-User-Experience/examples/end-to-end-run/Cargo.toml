@@ -17,6 +17,7 @@ aep-covenant = { path = "../../../AEP-Components/covenant/crate" }
 aep-envelope = { path = "../../../AEP-Components/envelope/crate" }
 aep-evaluation-chain = { path = "../../../AEP-Components/evaluation-chain/crate" }
 aep-evidence-ledger = { path = "../../../AEP-Components/evidence-ledger/crate" }
+aep-gap = { path = "../../../AEP-Components/gap/crate" }
 aep-graph-engine = { path = "../../../AEP-Components/graph-engine/crate" }
 aep-intent-ledger = { path = "../../../AEP-Components/intent-ledger/crate" }
 aep-live-entry = { path = "../../../AEP-Components/live-entry/crate" }

@@ -116,7 +116,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 03 | Unified Validation Envelope | Active - Hardening | 92 % | The single container in which every validation target of an action is checked in a single pass | `AEP-Components/envelope/` | [README](AEP-Components/envelope/README.md) |
 | 04 | Admit Gate | Active - Hardening | 93 % | The pass in which every wall of an action is collected and judged together, with deny as the default | `AEP-Components/admit/` | [README](AEP-Components/admit/README.md) |
 | 05 | Graph Engine | Active - Hardening | 86 % | The workflow runner behind every run, with parallel joins and hash-chained checkpoints after each node | `AEP-Components/graph-engine/` | [README](AEP-Components/graph-engine/README.md) |
-| 06 | GAP | Active - Partial | 65 % | Governed Agentic Programming, the instruction language of every policy and agent profile | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
+| 06 | GAP | Active - Hardening | 92 % | Governed Agentic Programming, the instruction language of every policy and agent profile, with native Rust `aep-gap` Draft 2020-12 v1.3 validator, `gapdsl` evaluator and `policy-engine` bridge | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
 | 07 | dynAEP | Active - Partial | 40 % | The runtime for time rules and causal event order, with the hyperlattice as its policy wrap | `AEP-Components/dynAEP/` | [README](AEP-Components/dynAEP/README.md) |
 | 08 | Lattice Channels | Active - Hardening | 80 % | The encrypted transport on which every message travels to the Base Node as a sealed capsule | `AEP-Components/lattice-channels/` | [README](AEP-Components/lattice-channels/README.md) |
 | 09 | Evidence Ledger | Active - Hardening | 92 % | Coupled Double-Helix Dual-DAG audit and attestation layer (EntryDAG + VerificationDAG), 5-axis product-poset coordinates, RFC 6962 Merkle consistency proofs, native ML-DSA-65 + Ed25519 witnesses and read-only Base Node anchor bridge | `AEP-Components/evidence-ledger/` | [README](AEP-Components/evidence-ledger/README.md) |
@@ -305,13 +305,13 @@ flowchart LR
   TM --> UCB[UCB ingest 02]
 ```
 
-**What ships in 2.9:** The GAP meta-schema in version 1.3 with six composition types: atomic, sequence, conditional, loop, parallel and abstraction. The tree ships reference policies, a compiler from GAP profiles to CAW sandbox settings, transpilers to OPA Rego and Cedar, a YAML policy importer, the Policy Builder and the Schema Builder. The schema has the fields for self-generation and the builders estimate rules from data. A runtime with self-generation of policies through LRT and MLE is planned.
+**What ships in 2.9:** The GAP meta-schema in version 1.3 with six composition types: atomic, sequence, conditional, loop, parallel and abstraction. The tree ships the native Rust `aep-gap` runtime crate (full Draft 2020-12 JSON Schema v1.3 validation, pure-std `gapdsl` parser, static type checker and deterministic evaluator, plus 6-type composition checks), live `aep-policy-system-admit` integration, normalized v1.3 policies across `AEP-Policy-System/`, a compiler from GAP profiles to CAW sandbox settings (`gap-compile.mjs`), Cedar and OPA Rego transpilers wired into `PolicyEvaluator` (`gap-bridge.ts`), cross-language golden conformance vectors, the Policy Builder and the Schema Builder. A runtime for Layer 1 constrained decoding and autonomous self-generation of policies through LRT and MLE remains planned.
 
-**Readiness vs plan:** Active - Partial (65 %, estimated by Gemini 4 Neon on 29.11.2026) - GAP v1.3 profile crate, CAW profile compiler and byte-pinned gapc check are live; full runtime schema validation, top-level .gap normalization and policy-engine plus transpiler wiring remain open.
+**Readiness vs plan:** Active - Hardening (92 %, estimated by Gemini 4 Neon on 02.12.2026) - Native Rust `aep-gap` Draft 2020-12 v1.3 validator and `gapdsl` evaluator, `policy-system-admit` wiring, normalized top-level `.gap` policies, `policy-engine` Cedar/Rego/GAP bridge and Rust/JS golden conformance vectors are live; Layer 1 constrained decoding and autonomous LRT/MLE self-generation remain planned.
 
-**Where it lives:** [`AEP-Components/gap/`](AEP-Components/gap/) and [`AEP-Policy-System/`](AEP-Policy-System/), plus `AEP-Components/gap-schema-profile-v13/`, `AEP-Components/policy-engine/` and `AEP-Components/policy-leftover-skins/`.
+**Where it lives:** [`AEP-Components/gap/`](AEP-Components/gap/) (crate in `AEP-Components/gap/crate/`) and [`AEP-Policy-System/`](AEP-Policy-System/), plus `AEP-Components/gap-schema-profile-v13/`, `AEP-Components/policy-engine/` and `AEP-Components/policy-leftover-skins/`.
 
-**Run and test:** `node AEP-Components/gap/lib/gap-compile.mjs --list-profiles`, `npx vitest run AEP-Components/gap AEP-Components/policy-engine` and `cargo test -p gap-schema-profile-v13`. The component README has the detail: [`AEP-Components/gap/README.md`](AEP-Components/gap/README.md).
+**Run and test:** `cargo test -p aep-gap -p gap-schema-profile-v13 -p aep-policy-system-admit`, `node AEP-Components/gap/lib/gap-compile.mjs --list-profiles` and `npx vitest run AEP-Components/gap AEP-Components/policy-engine`. The component README has the detail: [`AEP-Components/gap/README.md`](AEP-Components/gap/README.md).
 
 ## 07 / dynAEP
 

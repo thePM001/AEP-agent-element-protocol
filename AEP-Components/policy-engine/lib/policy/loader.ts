@@ -1,6 +1,15 @@
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
 import { PolicySchema, type Policy } from "./types.js";
+export {
+  evaluateGapDslBool,
+  gapInstructionToPolicy,
+  loadGapInstruction,
+  loadPolicyFromSource,
+  parseGapDsl,
+  validateGapInstructionV13,
+  type GapInstructionV13,
+} from "./gap-bridge.js";
 
 export function loadPolicy(path: string): Policy {
   const raw = readFileSync(path, "utf-8");
