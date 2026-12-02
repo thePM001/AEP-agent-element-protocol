@@ -605,10 +605,23 @@ fn handle_frame(
     }
 
     // Lock order: the manifests guard is released before record.db is taken.
+    let staging_lease: Option<String> = serde_json::from_slice::<Value>(&plaintext)
+        .ok()
+        .filter(|v| v.get("event_type").and_then(Value::as_str) == Some("UCB_INGEST"))
+        .and_then(|v| {
+            v.get("payload")
+                .and_then(|p| p.get("manifest_staging_lease"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
     let manifest_check = {
         let mut manifests = dock_lock!(&runtime.admit.manifests, "manifests");
         manifests.reload_if_stale();
-        manifests.validate_agent(&frame.agent_id, Some(frame.session_id.as_str()))
+        manifests.validate_agent_with_lease(
+            &frame.agent_id,
+            Some(frame.session_id.as_str()),
+            staging_lease.as_deref(),
+        )
     };
     {
         if let Err(err) = manifest_check {

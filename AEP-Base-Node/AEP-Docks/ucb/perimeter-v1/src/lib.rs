@@ -16,7 +16,10 @@ pub mod scanner;
 
 pub use auth::{ct_eq, AgentKey, AuthError, AuthIdentity, AuthRegistry, Scope};
 pub use error::PredicateError;
-pub use journal::{chain_append, rollback_named, verify_chain, ChainedDiffRecord, JournalError};
+pub use journal::{
+    chain_append, chain_append_keyed, hmac_sha256, rollback_named, verify_chain,
+    verify_chain_keyed, ChainedDiffRecord, JournalError,
+};
 pub use limits::{reject_over_cap, WireLimits};
 pub use manifest::{
     digest_canonical, egress_power_allowed, manifest_signing_message, verify_manifest_signature,

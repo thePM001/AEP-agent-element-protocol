@@ -200,7 +200,7 @@ impl ManifestRegistry {
 
     /// Identity / session registration gate for docking.
     ///
-    /// Branches (all fail-closed when `strict`):
+    /// Branches (all DENY on miss when `strict`):
     /// 1. missing manifest
     /// 2. provisional manifest
     /// 3. session_id mismatch when manifest binds a session
@@ -209,17 +209,57 @@ impl ManifestRegistry {
         agent_id: &str,
         session_id: Option<&str>,
     ) -> Result<(), BaseNodeError> {
+        self.validate_agent_with_lease(agent_id, session_id, None)
+    }
+
+    /// Identity / session registration gate that also accepts an ephemeral UCB
+    /// `.staging/lease-<hex>.json` candidate manifest for a single in-flight
+    /// `UCB_INGEST` frame without inserting it into the shared registry cache
+    /// (Paper 005 Invariant S4, AEP29-UCB-005).
+    pub fn validate_agent_with_lease(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        staging_lease: Option<&str>,
+    ) -> Result<(), BaseNodeError> {
         if !self.strict {
             // Non-strict only via ManifestRegistry::new(..., false) for isolated unit fixtures.
             // Production from_env() never sets strict=false.
             return Ok(());
         }
-        let manifest = self
-            .get(agent_id)
-            .ok_or_else(|| BaseNodeError::ManifestMissing {
-                agent_id: agent_id.to_string(),
-            })?;
+        let staged_owned = staging_lease.and_then(|id| self.load_staged_lease(id, agent_id));
+        let manifest = if let Some(ref m) = staged_owned {
+            m
+        } else {
+            self.get(agent_id)
+                .ok_or_else(|| BaseNodeError::ManifestMissing {
+                    agent_id: agent_id.to_string(),
+                })?
+        };
+        self.check_manifest_binding(manifest, agent_id, session_id)
+    }
 
+    fn load_staged_lease(&self, lease_id: &str, agent_id: &str) -> Option<TaskManifestV1> {
+        let valid_hex =
+            (16..=64).contains(&lease_id.len()) && lease_id.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid_hex {
+            return None;
+        }
+        let path = self
+            .dir
+            .join(".staging")
+            .join(format!("lease-{lease_id}.json"));
+        let text = fs::read_to_string(&path).ok()?;
+        let manifest: TaskManifestV1 = serde_json::from_str(&text).ok()?;
+        (manifest.agent_id == agent_id).then_some(manifest)
+    }
+
+    fn check_manifest_binding(
+        &self,
+        manifest: &TaskManifestV1,
+        agent_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<(), BaseNodeError> {
         if manifest.provisional {
             return Err(BaseNodeError::ManifestProvisional {
                 agent_id: agent_id.to_string(),

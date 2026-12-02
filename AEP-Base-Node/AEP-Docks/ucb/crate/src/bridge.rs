@@ -3,7 +3,7 @@
 use crate::auth::load_manifest_signers;
 use crate::config::UcbConfig;
 use crate::ingress::ForeignIngestBody;
-use crate::journal::{persist_journal_if_admit, DiffJournal};
+use crate::journal::{persist_journal_if_admit, DiffJournal, DiffRecord, ReplayIndex};
 use crate::lattice::{
     admit_allow, DockResponse, LatticeDeny, LatticeRuntime, ACTION_ROLLBACK, BRIDGE_AGENT,
 };
@@ -65,6 +65,8 @@ pub struct UcbRuntime {
     pub config: UcbConfig,
     pub lattice: LatticeRuntime,
     pub journal: DiffJournal,
+    /// Persistent bounded replay window with atomic in-flight reservation (AEP29-UCB-005).
+    pub replay: ReplayIndex,
     pub manifests: ManifestStore,
     /// The registered manifest signer key of each agent.
     pub signers: ManifestSigners,
@@ -89,6 +91,7 @@ impl UcbRuntime {
         let lattice = LatticeRuntime::from_env(&config.data_dir);
         let journal =
             DiffJournal::with_max_bytes(&config.data_dir, config.wire_limits.journal_max_bytes);
+        let replay = ReplayIndex::open(&config.data_dir);
         let manifests = ManifestStore::new(config.manifest_dir.clone())?;
         let signers = load_manifest_signers(&config.data_dir);
         let health = RwLock::new(crate::http::health_document(
@@ -108,6 +111,7 @@ impl UcbRuntime {
             config,
             lattice,
             journal,
+            replay,
             manifests,
             signers,
             validate_slots,
@@ -334,7 +338,7 @@ pub async fn ingest_foreign_payload(rt: &Arc<UcbRuntime>, body: ForeignIngestBod
     if let Err(e) = reject_over_cap(encoded.len(), rt.config.wire_limits) {
         return deny_to_value(DenyReport::from_error(&e.to_string()));
     }
-    let prior = rt.journal.prior_fingerprints(200);
+    let prior = rt.replay.snapshot(200);
     let profile = rt.config.predicate_profile;
     let request = match encode_request(&body, &prior, profile) {
         Ok(r) => r,
@@ -427,30 +431,57 @@ pub async fn ingest_validated_foreign_payload(
     if let Err(report) = manifest::bind_session(&manifest, &event.session_id) {
         return deny_to_value(report);
     }
-    // Stage a newly validated provided manifest so Base Node Admit can verify it
-    // from the shared manifest directory, and roll back if Admit refuses the frame.
-    let previous_manifest = if persist_manifest {
-        let prev = rt.manifests.load(&event.agent_id);
-        if let Err(e) = rt.manifests.save(&manifest) {
-            return deny_to_value(DenyReport::from_error(&format!(
-                "manifest persist failed: {e}"
-            )));
+    // Atomically reserve the payload replay fingerprint BEFORE Base Node Admit so
+    // concurrent duplicate ingests cannot race past P_R (AEP29-UCB-005).
+    let replay_fp = event
+        .payload
+        .get("binding_fingerprint")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            crate::ingress::binding_fingerprint(&crate::ingress::effective_payload(&body))
+        });
+    let replay_guard = match rt.replay.reserve(&replay_fp) {
+        Ok(g) => g,
+        Err(reason) => {
+            let mut val = deny_to_value(DenyReport::from_error_and_closed(
+                &reason,
+                &[ClosedWall::with_class(
+                    "ucb.perimeter.P_R",
+                    reason.clone(),
+                    CLASS_SECURITY,
+                )],
+            ));
+            if let Value::Object(map) = &mut val {
+                map.insert(
+                    String::from("predicate"),
+                    Value::String(String::from("P_R")),
+                );
+            }
+            return val;
         }
-        Some(prev)
-    } else {
-        None
     };
-    let rollback_manifest = |prev_opt: Option<Option<crate::store::TaskManifestV1>>| {
-        if let Some(prev) = prev_opt {
-            match prev {
-                Some(old) => {
-                    let _ = rt.manifests.save(&old);
+    // Stage a newly validated inline manifest in an isolated `.staging/` lease that
+    // `ManifestStore::load` never sees until Base Node Admit returns ALLOW (Paper 005 S4).
+    let staged_lease = if persist_manifest {
+        match rt.manifests.stage(&manifest) {
+            Ok(lease) => {
+                if let Value::Object(map) = &mut event.payload {
+                    map.insert(
+                        String::from("manifest_staging_lease"),
+                        Value::String(lease.lease_id().to_string()),
+                    );
                 }
-                None => {
-                    let _ = rt.manifests.remove(&event.agent_id);
-                }
+                Some(lease)
+            }
+            Err(e) => {
+                return deny_to_value(DenyReport::from_error(&format!(
+                    "manifest stage failed: {e}"
+                )));
             }
         }
+    } else {
+        None
     };
     // The task manifest, never the foreign agent, says which payload fields are computed.
     // Admit checks each of them for a valid UCM receipt (policy ucm-computed-claims).
@@ -458,14 +489,12 @@ pub async fn ingest_validated_foreign_payload(
     let socket_path = match rt.lattice.dock_path(&event.docking_port) {
         Ok(p) => p,
         Err(e) => {
-            rollback_manifest(previous_manifest);
             return deny_to_value(DenyReport::from_error(&e));
         }
     };
     let built = match rt.lattice.build_frame(&event).await {
         Ok(b) => b,
         Err(e) => {
-            rollback_manifest(previous_manifest);
             return deny_to_value(DenyReport::from_error(&e));
         }
     };
@@ -480,13 +509,19 @@ pub async fn ingest_validated_foreign_payload(
     {
         Ok(d) => d,
         Err(e) => {
-            rollback_manifest(previous_manifest);
             return ingest_from_lattice_deny(e);
         }
     };
     if persist_journal_if_admit(admit_allow(&docked), || ()).is_none() {
-        rollback_manifest(previous_manifest);
         return dock_denied_ack(&docked, vec![admit_ledger_row(&docked)]);
+    }
+    // Admit returned ALLOW: atomically promote staged manifest into ManifestStore now.
+    if let Some(lease) = staged_lease {
+        if let Err(e) = lease.commit() {
+            return deny_to_value(DenyReport::from_error(&format!(
+                "manifest commit failed after Admit: {e}"
+            )));
+        }
     }
     // The dock Admit of the frame is the one Admit of this ingest and its ledger row
     // is the one ledger row. Nothing records the event a second time.
@@ -546,6 +581,11 @@ pub async fn ingest_validated_foreign_payload(
         Ok(d) => d,
         Err(e) => return deny_to_value(DenyReport::from_error(&e.to_string())),
     };
+    if let Err(e) = replay_guard.commit() {
+        return deny_to_value(DenyReport::from_error(&format!(
+            "replay index persist failed: {e}"
+        )));
+    }
     let mut out = serde_json::Map::new();
     if let Some(id) = event_id {
         out.insert(String::from("event_id"), Value::from(id));
@@ -562,8 +602,47 @@ pub async fn ingest_validated_foreign_payload(
     ingest_ok(out)
 }
 
-/// Roll back the tail diff. `acting_agent` is the agent of an agent key: such a key
-/// rolls back only a diff of its own agent. The operator key passes None.
+fn build_inverse_delta(rec: &DiffRecord) -> Value {
+    let mut delta = serde_json::Map::new();
+    delta.insert(
+        String::from("op"),
+        Value::String(String::from("inverse_extend_write")),
+    );
+    delta.insert(
+        String::from("reverts_diff_id"),
+        Value::String(rec.diff_id.clone()),
+    );
+    delta.insert(
+        String::from("reverts_record_digest"),
+        Value::String(rec.record_digest.clone()),
+    );
+    if let Some(id) = rec.event_id {
+        delta.insert(String::from("reverts_event_id"), Value::from(id));
+    }
+    if let Some(fd) = &rec.frame_digest {
+        delta.insert(
+            String::from("reverts_frame_digest"),
+            Value::String(fd.clone()),
+        );
+    }
+    if let Some(fp) = &rec.binding_fingerprint {
+        delta.insert(String::from("binding_fingerprint"), fp.clone());
+    }
+    if let Some(snap) = &rec.snapshot {
+        if let Some(agent_id) = snap.get("agent_id").and_then(Value::as_str) {
+            delta.insert(
+                String::from("agent_id"),
+                Value::String(agent_id.to_string()),
+            );
+        }
+        delta.insert(String::from("inverse_snapshot"), snap.clone());
+    }
+    Value::Object(delta)
+}
+
+/// Roll back the tail diff atomically while holding the journal lock across Base Node
+/// ACK and emitting the Paper 005 S2 inverse delta (`delta_inv`) (AEP29-UCB-005).
+/// `acting_agent` is the agent of an agent key; the operator key passes None.
 pub async fn rollback_foreign_integrations(
     rt: &Arc<UcbRuntime>,
     diff_ids: Vec<String>,
@@ -575,22 +654,29 @@ pub async fn rollback_foreign_integrations(
         ));
     }
     let diff_id = diff_ids[0].clone();
+    // Hold the journal lock across validation, Base Node ACK and local tail pop so
+    // concurrent ingests or rollbacks cannot diverge UCB from Base Node (Paper 005 S2).
+    let _journal_guard = rt.journal.lock_guard().await;
     if let Err(e) = rt
         .journal
-        .with_lock(|| {
-            rt.journal.check_rollback_named(&diff_ids)?;
-            rt.journal.check_diff_agent(&diff_id, acting_agent)
-        })
-        .await
+        .check_rollback_named(&diff_ids)
+        .and_then(|()| rt.journal.check_diff_agent(&diff_id, acting_agent))
     {
         return deny_to_value(DenyReport::from_error(&e));
     }
+    let tail_record = match rt.journal.tail_record() {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return deny_to_value(DenyReport::from_error("unknown diff id")),
+        Err(e) => return deny_to_value(DenyReport::from_error(&e)),
+    };
+    let delta_inv = build_inverse_delta(&tail_record);
     let mut payload = serde_json::Map::new();
     payload.insert(String::from("diff_id"), Value::String(diff_id.clone()));
     payload.insert(
         String::from("bridge"),
         Value::String(String::from(crate::BRIDGE_ID)),
     );
+    payload.insert(String::from("delta_inv"), delta_inv.clone());
     let rollback_event = crate::translator::LatticeEvent {
         agent_id: BRIDGE_AGENT.into(),
         channel_id: "ch-ucb-rollback".into(),
@@ -629,11 +715,7 @@ pub async fn rollback_foreign_integrations(
     if persist_journal_if_admit(admit_allow(&docked), || ()).is_none() {
         return deny_to_value(DenyReport::from_error("collect-all Admit refused"));
     }
-    let popped = rt
-        .journal
-        .with_lock(|| rt.journal.rollback_tail(&diff_id))
-        .await;
-    let popped = match popped {
+    let popped = match rt.journal.rollback_tail(&diff_id) {
         Ok(d) => d,
         Err(e) => return deny_to_value(DenyReport::from_error(&e)),
     };
@@ -644,6 +726,7 @@ pub async fn rollback_foreign_integrations(
         Value::String(String::from("rolled_back")),
     );
     out.insert(String::from("diff_id"), Value::String(popped.diff_id));
+    out.insert(String::from("delta_inv"), delta_inv);
     if let Some(id) = docked.event_id {
         out.insert(String::from("event_id"), Value::from(id));
     }
@@ -1203,6 +1286,145 @@ mod tests {
             .and_then(|v| v.as_array())
             .expect("admit rows");
         assert_eq!(rows.len(), 1);
+        assert!(rt.journal.list(10).is_empty());
+    }
+
+    /// AEP29-UCB-005 (Paper 005 S4): inline manifests stage in an isolated `.staging/`
+    /// lease invisible to `ManifestStore::load` while Base Node Admit is in flight, and
+    /// promote ONLY after Admit returns ALLOW.
+    #[tokio::test]
+    async fn staged_manifest_is_invisible_during_in_flight_admit() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("sockets/validation");
+        std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<bool>();
+
+        let dock = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (r, mut w) = stream.into_split();
+            let mut reader = tokio::io::BufReader::new(r);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line).await;
+            let _ = entered_tx.send(());
+            let allow = release_rx.await.unwrap_or(false);
+            let reply = if allow {
+                "{\"ok\":true,\"event_id\":9,\"digest\":\"d-allow\",\"allow\":true}\n"
+            } else {
+                "{\"ok\":false,\"error\":\"admit deny\",\"allow\":false}\n"
+            };
+            let _ = w.write_all(reply.as_bytes()).await;
+            let _ = w.flush().await;
+        });
+
+        let rt = runtime_with_fake_lattice(dir.path());
+        assert!(rt.manifests.load("agent-a").is_none());
+
+        let rt_bg = Arc::clone(&rt);
+        let handle =
+            tokio::spawn(async move { ingest_foreign_payload(&rt_bg, sample_ingest_body()).await });
+        entered_rx.await.unwrap();
+        // While Admit is stalled in flight, concurrent egress/delegate MUST NOT see the staged manifest.
+        assert!(
+            rt.manifests.load("agent-a").is_none(),
+            "staged manifest must remain invisible before Admit ALLOW"
+        );
+        // Release dock with DENY -> staged lease drops cleanly and store remains empty.
+        let _ = release_tx.send(false);
+        let res = handle.await.unwrap();
+        dock.abort();
+        assert_eq!(res.get("ok"), Some(&Value::Bool(false)), "{res}");
+        assert!(rt.manifests.load("agent-a").is_none());
+    }
+
+    /// AEP29-UCB-005: simultaneous duplicate ingests race-free via atomic in-flight
+    /// replay reservation - exactly one succeeds and the duplicate refuses with P_R.
+    #[tokio::test]
+    async fn concurrent_duplicate_ingests_allow_exactly_one_via_replay_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("sockets/validation");
+        std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
+        let dock = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut reader = tokio::io::BufReader::new(r);
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    let _ = w
+                        .write_all(
+                            b"{\"ok\":true,\"event_id\":11,\"digest\":\"d-11\",\"allow\":true}\n",
+                        )
+                        .await;
+                    let _ = w.flush().await;
+                });
+            }
+        });
+
+        let rt = runtime_with_fake_lattice(dir.path());
+        let body1 = sample_ingest_body();
+        let body2 = sample_ingest_body();
+        let (r1, r2) = tokio::join!(
+            ingest_foreign_payload(&rt, body1),
+            ingest_foreign_payload(&rt, body2)
+        );
+        dock.abort();
+        let ok_count = [&r1, &r2]
+            .iter()
+            .filter(|r| r.get("ok") == Some(&Value::Bool(true)))
+            .count();
+        assert_eq!(ok_count, 1, "r1={r1}, r2={r2}");
+        let loser = if r1.get("ok") == Some(&Value::Bool(true)) {
+            &r2
+        } else {
+            &r1
+        };
+        assert_eq!(
+            loser.get("predicate").and_then(Value::as_str),
+            Some("P_R"),
+            "{loser}"
+        );
+    }
+
+    /// AEP29-UCB-005 (Paper 005 S2): rollback holds the journal lock across Base Node ACK
+    /// and emits a structured inverse delta (`delta_inv`) on the lattice event and reply.
+    #[tokio::test]
+    async fn rollback_emits_inverse_delta_and_pops_tail_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let dock = crate::test_support::allowing_dock(&dir.path().join("sockets/validation"));
+        let rt = runtime_with_fake_lattice(dir.path());
+        let diff = rt
+            .journal
+            .append(serde_json::json!({
+                "operation": "extend_write",
+                "event_id": 42,
+                "frame_digest": "fd-42",
+                "snapshot": {"agent_id": "agent-a", "payload": {"k": "v"}}
+            }))
+            .unwrap();
+        let res =
+            rollback_foreign_integrations(&rt, vec![diff.diff_id.clone()], Some("agent-a")).await;
+        dock.abort();
+        assert_eq!(res.get("ok"), Some(&Value::Bool(true)), "{res}");
+        assert_eq!(
+            res["delta_inv"]["op"].as_str(),
+            Some("inverse_extend_write")
+        );
+        assert_eq!(
+            res["delta_inv"]["reverts_diff_id"].as_str(),
+            Some(diff.diff_id.as_str())
+        );
+        let inputs = crate::test_support::lattice_inputs(dir.path());
+        assert_eq!(
+            inputs[0]["payload"]["delta_inv"]["reverts_diff_id"].as_str(),
+            Some(diff.diff_id.as_str())
+        );
         assert!(rt.journal.list(10).is_empty());
     }
 }

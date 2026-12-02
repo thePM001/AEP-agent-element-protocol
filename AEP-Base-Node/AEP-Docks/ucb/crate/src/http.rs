@@ -390,7 +390,7 @@ async fn ingest_handler(
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    let prior = state.runtime.journal.prior_fingerprints(200);
+    let prior = state.runtime.replay.snapshot(200);
     let request = match encode_raw_ingest_request(
         &raw_body,
         content_type,

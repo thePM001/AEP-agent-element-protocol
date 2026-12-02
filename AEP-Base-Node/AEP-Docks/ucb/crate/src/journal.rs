@@ -1,17 +1,27 @@
-//! Hash-chained Extend-Write evidence log.
+//! Node-keyed HMAC-SHA256 hash-chained Extend-Write evidence log and persistent
+//! bounded replay index (AEP29-UCB-005).
 
 use aep_ucb_perimeter_v1::{
-    chain_append, rollback_named, verify_chain as verify_chained, ChainedDiffRecord, JournalError,
+    chain_append_keyed, rollback_named, verify_chain_keyed, ChainedDiffRecord, JournalError,
     WireLimits,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tokio::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use tokio::sync::{Mutex, MutexGuard};
 
 const JOURNAL_FILE: &str = "ucb-diff-journal.jsonl";
+const JOURNAL_KEY_FILE: &str = ".ucb-journal.key";
+const REPLAY_LOG_FILE: &str = "ucb-replay-window.log";
+/// Bounded persistent replay window capacity (AEP29-UCB-005).
+pub const MAX_REPLAY_ENTRIES: usize = 10_000;
+
+static ROTATION_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffRecord {
@@ -34,11 +44,34 @@ pub struct DiffRecord {
     pub prev_digest: String,
     #[serde(default)]
     pub record_digest: String,
+    /// Tail digest of the immediately preceding rotated journal segment when this
+    /// record starts a new segment after rotation (AEP29-UCB-005).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_segment_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified_ns: u128,
+    ino: u64,
+}
+
+#[derive(Debug, Default)]
+struct TailCache {
+    initialized: bool,
+    last_digest: Option<String>,
+    /// Carried across rotation so the first record of the new segment links back
+    /// to the tail of the rotated segment.
+    pending_segment_anchor: Option<String>,
+    stamp: Option<FileStamp>,
 }
 
 pub struct DiffJournal {
     path: PathBuf,
+    hmac_key: [u8; 32],
     lock: Mutex<()>,
+    tail: StdMutex<TailCache>,
     max_bytes: usize,
 }
 
@@ -48,15 +81,24 @@ impl DiffJournal {
     }
 
     pub fn with_max_bytes(data_dir: &Path, max_bytes: usize) -> Self {
+        let hmac_key = load_or_create_journal_key(data_dir);
         Self {
             path: data_dir.join(JOURNAL_FILE),
+            hmac_key,
             lock: Mutex::new(()),
+            tail: StdMutex::new(TailCache::default()),
             max_bytes,
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Acquire the async journal lock directly so rollback can hold it atomically
+    /// across Base Node ACK and local tail removal (AEP29-UCB-005).
+    pub async fn lock_guard(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().await
     }
 
     pub async fn with_lock<F, T>(&self, f: F) -> T
@@ -67,13 +109,53 @@ impl DiffJournal {
         f()
     }
 
+    /// Return the current tail `DiffRecord` without modifying the journal.
+    pub fn tail_record(&self) -> Result<Option<DiffRecord>, String> {
+        let entries = read_entries_checked(&self.path)?;
+        Ok(entries.into_iter().last())
+    }
+
+    /// O(1) amortized append using cached tail state with external-tamper stamp detection,
+    /// node-keyed HMAC-SHA256 chaining, `0o600` permissions, `fsync` durability and
+    /// `prev_segment_digest` linkage across 32 MiB rotations.
     pub fn append(&self, record: Value) -> std::io::Result<DiffRecord> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        self.rotate_if_at_cap()?;
-        let entries = read_entries_checked(&self.path)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let mut cache = self
+            .tail
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // Hydrate or re-check on first write or if on-disk metadata changed externally.
+        let disk_stamp = read_file_stamp(&self.path);
+        if !cache.initialized || cache.stamp != disk_stamp {
+            let entries = read_entries_checked(&self.path)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            if let Some(last) = last_digest(&entries) {
+                cache.last_digest = Some(last.to_string());
+            } else if cache.pending_segment_anchor.is_none() {
+                cache.last_digest = self.latest_rotated_tail_digest();
+                cache.pending_segment_anchor = cache.last_digest.clone();
+            }
+            cache.stamp = disk_stamp;
+            cache.initialized = true;
+        }
+
+        // Rotate when active segment reaches cap, carrying tail digest to the new segment.
+        if let Some(st) = cache.stamp {
+            if st.len as usize >= self.max_bytes {
+                let seq = ROTATION_SEQ.fetch_add(1, Ordering::Relaxed);
+                let rotated =
+                    self.path
+                        .with_file_name(format!("{}-{}-{seq}", JOURNAL_FILE, now_ms()));
+                fs::rename(&self.path, &rotated)?;
+                sync_parent_dir(&self.path);
+                cache.pending_segment_anchor = cache.last_digest.clone();
+                cache.stamp = None;
+            }
+        }
+
         let operation = record
             .get("operation")
             .and_then(|v| v.as_str())
@@ -81,8 +163,15 @@ impl DiffJournal {
             .to_string();
         let diff_id = format!("ucb-diff-{}-{}", now_ms(), rand_suffix());
         let payload = snapshot_from_record(&record);
-        let chained = chain_append(last_digest(&entries), &diff_id, &operation, payload)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        let prev_opt = cache.last_digest.as_deref();
+        let chained =
+            chain_append_keyed(&self.hmac_key, prev_opt, &diff_id, &operation, payload)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        let segment_anchor = if cache.stamp.is_none() {
+            cache.pending_segment_anchor.clone()
+        } else {
+            None
+        };
         let entry = DiffRecord {
             diff_id: chained.diff_id.clone(),
             recorded_at: rfc3339_now(),
@@ -103,14 +192,25 @@ impl DiffJournal {
                 .map(str::to_string),
             snapshot: record.get("snapshot").cloned(),
             prev_digest: chained.prev_digest,
-            record_digest: chained.record_digest,
+            record_digest: chained.record_digest.clone(),
+            prev_segment_digest: segment_anchor,
         };
         let line = serde_json::to_string(&entry)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&self.path)?;
         writeln!(file, "{line}")?;
+        file.sync_all()?;
+        enforce_mode_0600(&self.path);
+
+        cache.last_digest = Some(chained.record_digest);
+        cache.pending_segment_anchor = None;
+        cache.stamp = read_file_stamp(&self.path);
         Ok(entry)
     }
 
@@ -132,16 +232,32 @@ impl DiffJournal {
         (n, records)
     }
 
+    /// Verify the node-keyed HMAC-SHA256 chain across all rotated segments and the
+    /// active segment in chronological order (AEP29-UCB-005).
     pub fn verify_chain(&self) -> Result<(), String> {
-        let entries = read_entries_checked(&self.path)?;
-        let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
-        verify_chained(&chained).map_err(|e| e.to_string())
+        let mut expected_prev: Option<String> = None;
+        for seg in self.rotated_segments() {
+            let entries = read_entries_checked(&seg)?;
+            if entries.is_empty() {
+                continue;
+            }
+            verify_segment(&self.hmac_key, expected_prev.as_deref(), &entries)?;
+            expected_prev = entries.last().map(|r| r.record_digest.clone());
+        }
+        let active = read_entries_checked(&self.path)?;
+        if !active.is_empty() {
+            let initial = expected_prev
+                .as_deref()
+                .or_else(|| active[0].prev_segment_digest.as_deref());
+            verify_segment(&self.hmac_key, initial, &active)?;
+        }
+        Ok(())
     }
 
     pub fn check_rollback_named(&self, ids: &[String]) -> Result<(), String> {
+        self.verify_chain()?;
         let entries = read_entries_checked(&self.path)?;
         let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
-        verify_chained(&chained).map_err(|e| e.to_string())?;
         rollback_named(&chained, ids)
             .map(|_| ())
             .map_err(rollback_err)
@@ -174,9 +290,9 @@ impl DiffJournal {
     }
 
     pub fn rollback_tail(&self, diff_id: &str) -> Result<DiffRecord, String> {
+        self.verify_chain()?;
         let entries = read_entries_checked(&self.path)?;
         let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
-        verify_chained(&chained).map_err(|e| e.to_string())?;
         rollback_named(&chained, &[diff_id.to_string()]).map_err(rollback_err)?;
         let Some(last) = entries.last().cloned() else {
             return Err("unknown diff id".into());
@@ -188,6 +304,7 @@ impl DiffJournal {
                     return Err(format!("rollback remove failed: {e}"));
                 }
             }
+            sync_parent_dir(&self.path);
         } else {
             let mut lines = Vec::with_capacity(remaining.len());
             for e in &remaining {
@@ -203,17 +320,40 @@ impl DiffJournal {
                 std::process::id(),
                 rand_suffix()
             ));
-            let mut f = OpenOptions::new()
-                .create_new(true)
-                .write(true)
+            let mut opts = OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts
                 .open(&tmp)
                 .map_err(|err| format!("rollback temp open failed: {err}"))?;
             f.write_all(format!("{text}\n").as_bytes())
                 .and_then(|_| f.sync_all())
                 .map_err(|err| format!("rollback temp write failed: {err}"))?;
             drop(f);
+            enforce_mode_0600(&tmp);
             fs::rename(&tmp, &self.path).map_err(|err| format!("rollback rename failed: {err}"))?;
+            sync_parent_dir(&self.path);
         }
+        // Refresh cached tail state after rollback.
+        let mut cache = self
+            .tail
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.last_digest = remaining
+            .last()
+            .map(|r| r.record_digest.clone())
+            .or_else(|| self.latest_rotated_tail_digest());
+        cache.pending_segment_anchor = if remaining.is_empty() {
+            cache.last_digest.clone()
+        } else {
+            None
+        };
+        cache.stamp = read_file_stamp(&self.path);
+        cache.initialized = true;
         Ok(last)
     }
 
@@ -225,24 +365,234 @@ impl DiffJournal {
             .filter_map(|r| parse_fingerprint(r.binding_fingerprint))
             .collect()
     }
+
+    fn rotated_segments(&self) -> Vec<PathBuf> {
+        let Some(parent) = self.path.parent() else {
+            return Vec::new();
+        };
+        let prefix = format!("{JOURNAL_FILE}-");
+        let mut out: Vec<(u64, u64, PathBuf)> = fs::read_dir(parent)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let rest = name.strip_prefix(&prefix)?;
+                let mut parts = rest.split('-');
+                let ts = parts.next()?.parse::<u64>().ok()?;
+                let seq = parts
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                Some((ts, seq, entry.path()))
+            })
+            .collect();
+        out.sort_by_key(|(ts, seq, _)| (*ts, *seq));
+        out.into_iter().map(|(_, _, p)| p).collect()
+    }
+
+    fn latest_rotated_tail_digest(&self) -> Option<String> {
+        let last_seg = self.rotated_segments().into_iter().last()?;
+        let entries = read_entries_checked(&last_seg).ok()?;
+        entries.last().map(|r| r.record_digest.clone())
+    }
 }
 
-fn rotate_if_at_cap_path(path: &Path, max_bytes: usize) -> std::io::Result<()> {
-    if !path.is_file() {
-        return Ok(());
-    }
-    let len = fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
-    if len < max_bytes {
-        return Ok(());
-    }
-    let rotated = path.with_file_name(format!("{}-{}", JOURNAL_FILE, now_ms()));
-    fs::rename(path, rotated)?;
-    Ok(())
+/// Persistent bounded replay window with atomic in-flight reservation (AEP29-UCB-005).
+/// Survives journal rotations and process restarts, and blocks concurrent duplicate
+/// ingests before Base Node Admit is called.
+#[derive(Clone)]
+pub struct ReplayIndex {
+    path: PathBuf,
+    max_entries: usize,
+    state: Arc<StdMutex<ReplayState>>,
 }
 
-impl DiffJournal {
-    fn rotate_if_at_cap(&self) -> std::io::Result<()> {
-        rotate_if_at_cap_path(&self.path, self.max_bytes)
+struct ReplayState {
+    committed: VecDeque<String>,
+    committed_set: HashSet<String>,
+    in_flight: HashSet<String>,
+    disk_lines: usize,
+}
+
+/// RAII in-flight replay reservation. Automatically releases the fingerprint on drop
+/// unless [`commit`](Self::commit) succeeds after Base Node Admit ALLOW.
+pub struct ReplayReservation {
+    index: ReplayIndex,
+    fingerprint: String,
+    committed: bool,
+}
+
+impl ReplayIndex {
+    pub fn open(data_dir: &Path) -> Self {
+        Self::with_capacity(data_dir, MAX_REPLAY_ENTRIES)
+    }
+
+    pub fn with_capacity(data_dir: &Path, max_entries: usize) -> Self {
+        let cap = max_entries.max(1);
+        let path = data_dir.join(REPLAY_LOG_FILE);
+        let mut committed = VecDeque::new();
+        let mut committed_set = HashSet::new();
+        let mut disk_lines = 0usize;
+        if let Ok(text) = fs::read_to_string(&path) {
+            for raw in text.lines() {
+                let fp = raw.trim();
+                if fp.is_empty() {
+                    continue;
+                }
+                disk_lines += 1;
+                if committed_set.insert(fp.to_string()) {
+                    committed.push_back(fp.to_string());
+                    while committed.len() > cap {
+                        if let Some(evicted) = committed.pop_front() {
+                            committed_set.remove(&evicted);
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            path,
+            max_entries: cap,
+            state: Arc::new(StdMutex::new(ReplayState {
+                committed,
+                committed_set,
+                in_flight: HashSet::new(),
+                disk_lines,
+            })),
+        }
+    }
+
+    /// Atomically reserve `fingerprint` while an ingest is in flight. Refuses any
+    /// fingerprint already committed OR currently reserved by another concurrent task.
+    pub fn reserve(&self, fingerprint: &str) -> Result<ReplayReservation, String> {
+        let fp = fingerprint.trim();
+        if fp.is_empty() {
+            return Err(String::from("empty replay fingerprint"));
+        }
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if st.committed_set.contains(fp) || st.in_flight.contains(fp) {
+            return Err(String::from("P_R replay window duplicate"));
+        }
+        st.in_flight.insert(fp.to_string());
+        Ok(ReplayReservation {
+            index: self.clone(),
+            fingerprint: fp.to_string(),
+            committed: false,
+        })
+    }
+
+    /// Return up to `limit` most recent committed plus in-flight fingerprints for
+    /// validator `P_R` evaluation.
+    pub fn snapshot(&self, limit: usize) -> Vec<String> {
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut out: Vec<String> = st.in_flight.iter().cloned().collect();
+        for fp in st.committed.iter().rev().take(limit) {
+            if out.len() >= limit {
+                break;
+            }
+            out.push(fp.clone());
+        }
+        out
+    }
+
+    /// Check whether `fingerprint` is currently committed in the persistent window.
+    pub fn contains(&self, fingerprint: &str) -> bool {
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        st.committed_set.contains(fingerprint.trim())
+    }
+
+    fn commit_fp(&self, fp: &str) -> std::io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        st.in_flight.remove(fp);
+        if st.committed_set.insert(fp.to_string()) {
+            st.committed.push_back(fp.to_string());
+            while st.committed.len() > self.max_entries {
+                if let Some(evicted) = st.committed.pop_front() {
+                    st.committed_set.remove(&evicted);
+                }
+            }
+        }
+        st.disk_lines += 1;
+        if st.disk_lines >= self.max_entries.saturating_mul(2) {
+            // Compact log atomically to keep bounded disk footprint.
+            let tmp = self.path.with_file_name(format!(
+                ".{REPLAY_LOG_FILE}.{}-{}.tmp",
+                std::process::id(),
+                rand_suffix()
+            ));
+            let mut opts = OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            for item in &st.committed {
+                writeln!(f, "{item}")?;
+            }
+            f.sync_all()?;
+            drop(f);
+            enforce_mode_0600(&tmp);
+            fs::rename(&tmp, &self.path)?;
+            sync_parent_dir(&self.path);
+            st.disk_lines = st.committed.len();
+        } else {
+            let mut opts = OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&self.path)?;
+            writeln!(f, "{fp}")?;
+            f.sync_all()?;
+            enforce_mode_0600(&self.path);
+        }
+        Ok(())
+    }
+
+    fn release_in_flight(&self, fp: &str) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        st.in_flight.remove(fp);
+    }
+}
+
+impl ReplayReservation {
+    /// Persist the reserved fingerprint to the replay index after Base Node Admit ALLOW.
+    pub fn commit(mut self) -> std::io::Result<()> {
+        self.index.commit_fp(&self.fingerprint)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for ReplayReservation {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.index.release_in_flight(&self.fingerprint);
+        }
     }
 }
 
@@ -256,6 +606,127 @@ pub fn persist_journal_if_admit<T>(admit_ok: bool, persist: impl FnOnce() -> T) 
     } else {
         None
     }
+}
+
+fn verify_segment(
+    key: &[u8; 32],
+    expected_initial_prev: Option<&str>,
+    entries: &[DiffRecord],
+) -> Result<(), String> {
+    if let Some(want) = expected_initial_prev {
+        if let Some(first) = entries.first() {
+            if first.prev_digest != want {
+                return Err(format!("chain break across rotation at {}", first.diff_id));
+            }
+            if let Some(anchor) = first.prev_segment_digest.as_deref() {
+                if anchor != want {
+                    return Err(format!("prev_segment_digest mismatch at {}", first.diff_id));
+                }
+            }
+        }
+    }
+    let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
+    verify_chain_keyed(key, expected_initial_prev, &chained).map_err(|e| e.to_string())
+}
+
+fn load_or_create_journal_key(data_dir: &Path) -> [u8; 32] {
+    let key_path = data_dir.join(JOURNAL_KEY_FILE);
+    if let Ok(raw) = fs::read_to_string(&key_path) {
+        if let Ok(bytes) = hex::decode(raw.trim()) {
+            if bytes.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&bytes);
+                return key;
+            }
+        }
+    }
+    use rand::RngCore;
+    let mut key = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    if fs::create_dir_all(data_dir).is_ok() {
+        let tmp = data_dir.join(format!(
+            ".{JOURNAL_KEY_FILE}.{}-{}.tmp",
+            std::process::id(),
+            rand_suffix()
+        ));
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        if let Ok(mut f) = opts.open(&tmp) {
+            let encoded = format!("{}\n", hex::encode(key));
+            if f.write_all(encoded.as_bytes())
+                .and_then(|_| f.sync_all())
+                .is_ok()
+            {
+                drop(f);
+                enforce_mode_0600(&tmp);
+                // Re-check if another starter raced and won; preserve existing key if present.
+                if !key_path.exists() {
+                    let _ = fs::rename(&tmp, &key_path);
+                    sync_parent_dir(&key_path);
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                    if let Ok(raw) = fs::read_to_string(&key_path) {
+                        if let Ok(bytes) = hex::decode(raw.trim()) {
+                            if bytes.len() == 32 {
+                                key.copy_from_slice(&bytes);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+    }
+    key
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0u64;
+    Some(FileStamp {
+        len: meta.len(),
+        modified_ns,
+        ino,
+    })
+}
+
+fn enforce_mode_0600(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn rollback_err(err: JournalError) -> String {
@@ -428,8 +899,9 @@ mod tests {
     fn journal_rotates_at_byte_cap() {
         let dir = tempfile::tempdir().unwrap();
         let j = DiffJournal::with_max_bytes(dir.path(), 80);
-        let _a = j.append(sample(1)).unwrap();
-        let _b = j.append(sample(2)).unwrap();
+        let a = j.append(sample(1)).unwrap();
+        let b = j.append(sample(2)).unwrap();
+        let c = j.append(sample(3)).unwrap();
         let names: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
@@ -439,6 +911,61 @@ mod tests {
             .any(|n| n.starts_with(JOURNAL_FILE) && n.as_str() != JOURNAL_FILE);
         assert!(rotated, "{names:?}");
         assert!(dir.path().join(JOURNAL_FILE).is_file());
+        // Cross-rotation HMAC continuity: b links to a's tail digest, c links to b's tail digest.
+        assert_eq!(b.prev_digest, a.record_digest);
+        assert_eq!(
+            b.prev_segment_digest.as_deref(),
+            Some(a.record_digest.as_str())
+        );
+        assert_eq!(c.prev_digest, b.record_digest);
+        j.verify_chain().unwrap();
+    }
+
+    #[test]
+    fn keyed_hmac_journal_refuses_wrong_key_and_enforces_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = DiffJournal::new(dir.path());
+        let _a = j.append(sample(1)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let key_mode = fs::metadata(dir.path().join(JOURNAL_KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let journal_mode = fs::metadata(j.path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(key_mode, 0o600);
+            assert_eq!(journal_mode, 0o600);
+        }
+        // Rotating the key out from under the journal breaks verification immediately.
+        fs::write(
+            dir.path().join(JOURNAL_KEY_FILE),
+            format!("{}\n", "11".repeat(32)),
+        )
+        .unwrap();
+        let wrong_key_journal = DiffJournal::new(dir.path());
+        assert!(wrong_key_journal.verify_chain().is_err());
+    }
+
+    #[test]
+    fn replay_index_persists_across_reopen_and_blocks_concurrent_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx = ReplayIndex::with_capacity(dir.path(), 4);
+        let r1 = idx.reserve("fp-1").unwrap();
+        // Second concurrent reservation for the same fingerprint is refused immediately.
+        assert!(idx.reserve("fp-1").is_err());
+        // Dropping uncommitted reservation releases the in-flight slot.
+        drop(r1);
+        let r2 = idx.reserve("fp-1").unwrap();
+        r2.commit().unwrap();
+        assert!(idx.reserve("fp-1").is_err());
+        assert!(idx.contains("fp-1"));
+
+        // Reopen from disk: committed fingerprint survives restart and journal rotation.
+        let reopened = ReplayIndex::with_capacity(dir.path(), 4);
+        assert!(reopened.contains("fp-1"));
+        assert!(reopened.reserve("fp-1").is_err());
     }
 
     #[test]
