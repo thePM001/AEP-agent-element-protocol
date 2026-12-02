@@ -781,6 +781,10 @@ fn run_main() -> Result<(), String> {
     // causal reorder drain, replay denial and 3-phase SQLite WAL recovery.
     let (dynaep_refuse, dynaep_pass, dynaep_ok) = dynaep_stage(&ctx)?;
 
+    // Economics stage (Layer 20): unknown-model DENY, SSRF facilitator deny, dynAEP causal deny,
+    // durable WAL hierarchical/velocity budgets, ML-DSA-65 x402 upto settle and Evidence Ledger audit.
+    let (econ_refuse, econ_pass, econ_ok) = economics_stage(&ctx, now_ms)?;
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -919,6 +923,7 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(gap_refuse);
     refuse_steps.push(bnp_refuse);
     refuse_steps.push(dynaep_refuse);
+    refuse_steps.push(econ_refuse);
     ok &= caw_ok
         && graph_ok
         && mg_ok
@@ -930,7 +935,8 @@ fn run_main() -> Result<(), String> {
         && el_ok
         && gap_ok
         && bnp_ok
-        && dynaep_ok;
+        && dynaep_ok
+        && econ_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -1080,6 +1086,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(gap_pass);
     pass_steps.push(bnp_pass);
     pass_steps.push(dynaep_pass);
+    pass_steps.push(econ_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -2765,6 +2772,250 @@ fn dynaep_stage(ctx: &Ctx) -> Result<(Step, Step, bool), String> {
     Ok((refuse_step, pass_step, ok))
 }
 
+/// Layer 20: Component 14 Economics refuse-then-pass proof covering unknown-model DENY,
+/// facilitator SSRF deny, dynAEP causal-order deny, GAP v1.3 economics.gap collect-all walls,
+/// ML-DSA-65 x402 upto settlement with headroom refund and Double-Helix Evidence Ledger audit.
+fn economics_stage(ctx: &Ctx, now_ms: i64) -> Result<(Step, Step, bool), String> {
+    const LABEL: &str = "20 economics";
+    let econ_dir = ctx.run_dir.join("economics-stage");
+    fs::create_dir_all(&econ_dir).map_err(|e| format!("create economics stage dir: {e}"))?;
+
+    let policy_raw = include_str!("../../../../AEP-Policy-System/reference/economics.gap");
+    let policy = aep_economics::parse_economics_gap_policy(policy_raw)
+        .map_err(|e| format!("parse economics.gap: {e}"))?;
+    let wal = aep_economics::EconomicsWalStore::open(&econ_dir, "budget.jsonl")
+        .map_err(|e| format!("open budget wal: {e}"))?;
+    let mut budget = policy
+        .build_budget_enforcer()
+        .with_wal(wal)
+        .map_err(|e| format!("attach budget wal: {e}"))?;
+
+    let price = aep_economics::ModelPrice::from_usd_per_million(3.0, 15.0, Some(0.3), Some(3.75))
+        .map_err(|e| format!("model price: {e}"))?;
+    let catalog = aep_economics::PriceCatalog::new(vec![aep_economics::PriceCatalogEntry {
+        provider: String::from("anthropic"),
+        model: String::from("claude-sonnet-4"),
+        price,
+        context_window: Some(200_000),
+        max_output_tokens: Some(8_192),
+        capabilities: vec![String::from("streaming")],
+    }]);
+
+    // Refuse path: unknown model, SSRF metadata facilitator URL and out-of-order dynAEP settle
+    let unknown_denied = catalog.resolve_strict("openai", "shadow-unlisted").is_err();
+    let ssrf_denied =
+        aep_economics::validate_facilitator_url("http://169.254.169.254/latest/meta-data").is_err();
+    let mut dynaep = aep_economics::EconomicsDynAepGuard::new(
+        "e2e-econ-sess",
+        now_ms,
+        &[String::from("e2e-agent")],
+    );
+    let causal_denied = dynaep
+        .evaluate_and_apply(
+            aep_economics::PATH_ECONOMICS_SETTLE,
+            "e2e-agent",
+            now_ms,
+            serde_json::json!({}),
+        )
+        .is_err();
+
+    let scope_ctx = aep_economics::BudgetScopeContext {
+        request_id: String::from("req-1"),
+        session_id: String::from("e2e-econ-sess"),
+        agent_id: String::from("e2e-agent"),
+        user_id: String::from("e2e-user"),
+        workspace_id: String::from("e2e-ws"),
+        wrap_id: String::from("governance"),
+    };
+    let refuse_admit = aep_economics::evaluate_economics_admit(
+        Some(&policy),
+        &budget,
+        &aep_economics::EconomicsAdmitInput {
+            model_priced: false,
+            proposed_micro_usd: aep_economics::MicroUsd::new(500_000),
+            x402_proposed_unsettled_micro_usd: Some(aep_economics::MicroUsd::new(250_000)),
+            scanner_clean: false,
+            scanner_reason: Some(String::from("SSRF metadata facilitator blocked")),
+            causal_parent_satisfied: false,
+            causal_reason: Some(String::from("economics:reserve parent missing")),
+            scope_ctx: scope_ctx.clone(),
+            now_ms,
+        },
+    );
+    let refuse_ok = unknown_denied
+        && ssrf_denied
+        && causal_denied
+        && !refuse_admit.allow
+        && refuse_admit.closed.len() >= 4;
+
+    // Pass path: valid dynAEP chain, priced reservation, ML-DSA-65 x402 upto settle + Evidence Ledger rung
+    let entry = catalog
+        .resolve_strict("anthropic", "claude-sonnet-4")
+        .map_err(|e| format!("resolve model: {e}"))?;
+    let est = aep_economics::estimate_cost_from_usage(1_000, 500, 2_000, 1_000, &entry);
+    let est_dyn_ok = dynaep
+        .evaluate_and_apply(
+            aep_economics::PATH_ECONOMICS_ESTIMATE,
+            "e2e-agent",
+            now_ms,
+            serde_json::json!({}),
+        )
+        .is_ok();
+    let res_dyn_ok = dynaep
+        .evaluate_and_apply(
+            aep_economics::PATH_ECONOMICS_RESERVE,
+            "e2e-agent",
+            now_ms,
+            serde_json::json!({}),
+        )
+        .is_ok();
+    let pass_admit = aep_economics::evaluate_economics_admit(
+        Some(&policy),
+        &budget,
+        &aep_economics::EconomicsAdmitInput {
+            model_priced: true,
+            proposed_micro_usd: est.total_micro_usd,
+            x402_proposed_unsettled_micro_usd: Some(aep_economics::MicroUsd::new(2_000)),
+            scanner_clean: true,
+            scanner_reason: None,
+            causal_parent_satisfied: true,
+            causal_reason: None,
+            scope_ctx: scope_ctx.clone(),
+            now_ms,
+        },
+    );
+    let reserve_ok = budget
+        .check_and_reserve(est.total_micro_usd, &scope_ctx, now_ms)
+        .map(|s| s.allowed)
+        .unwrap_or(false);
+    let set_dyn_ok = dynaep
+        .evaluate_and_apply(
+            aep_economics::PATH_ECONOMICS_SETTLE,
+            "e2e-agent",
+            now_ms,
+            serde_json::json!({}),
+        )
+        .is_ok();
+
+    let x402_wal = aep_economics::EconomicsWalStore::open(&econ_dir, "x402.jsonl")
+        .map_err(|e| format!("open x402 wal: {e}"))?;
+    let mut x402 = aep_economics::X402Gateway::new(aep_economics::X402Config {
+        enabled: true,
+        facilitator_url: String::from("https://pay.example.com"),
+        hmac_secret: Some(String::from("e2e-local-hmac")),
+        facilitator_token: Some(String::from("e2e-remote-bearer")),
+        default_scheme: aep_economics::PaymentScheme::UpTo,
+        max_unsettled_micro_usd: aep_economics::MicroUsd::new(10_000),
+        ..Default::default()
+    })
+    .with_wal(x402_wal)
+    .map_err(|e| format!("attach x402 wal: {e}"))?;
+    let sess = x402
+        .create_session(
+            "e2e-agent",
+            Some(aep_economics::PaymentScheme::UpTo),
+            now_ms,
+        )
+        .map_err(|e| format!("x402 session: {e}"))?;
+    let pq_key = aep_evidence_ledger::MlDsaWitnessKey::generate("e2e-agent");
+    let mut xreq = aep_economics::X402VerifyRequest {
+        session_id: sess.session_id.clone(),
+        agent_id: String::from("e2e-agent"),
+        amount_micro_usd: aep_economics::MicroUsd::new(2_000),
+        scheme: aep_economics::PaymentScheme::UpTo,
+        signature_format: aep_economics::SignatureFormat::MlDsa65,
+        signature: String::new(),
+        public_key_hex: Some(pq_key.public_hex.clone()),
+        did_document: None,
+        nonce: Some(String::from("e2e-nonce-1")),
+        expires_at_ms: Some(now_ms + 60_000),
+    };
+    let payload = xreq.canonical_signing_payload("e2e-agent");
+    xreq.signature = pq_key
+        .sign(payload.as_bytes())
+        .map_err(|e| format!("sign x402: {e}"))?
+        .signature_hex;
+    let fac = aep_economics::LocalDeterministicFacilitator;
+    let vres = x402.verify(&xreq, now_ms, &fac);
+    let pid = vres.payment_id.clone().unwrap_or_default();
+    let sres = x402.settle_upto(
+        "e2e-agent",
+        &pid,
+        aep_economics::MicroUsd::new(750),
+        now_ms + 50,
+        &fac,
+    );
+
+    let mut auditor = aep_economics::HelicalEconomicsAuditor::in_memory("e2e-econ-sess", true)
+        .map_err(|e| format!("init auditor: {e}"))?
+        .with_mldsa_witness(pq_key);
+    let _ = aep_economics::EconomicsAuditSink::emit(
+        &mut auditor,
+        &aep_economics::EconomicsAuditRecord {
+            ts: String::from("2026-12-02T12:00:00Z"),
+            actor_id: String::from("e2e-agent"),
+            kind: aep_economics::EconomicsAuditEventKind::X402Settle,
+            estimate: Some(est.clone()),
+            amount_micro_usd: Some(aep_economics::MicroUsd::new(750)),
+            metadata: serde_json::json!({ "settlement_id": sres.settlement_id }),
+            compensates_vertex_id: None,
+            policy_scope_hash: None,
+        },
+    )
+    .map_err(|e| format!("audit emit: {e}"))?;
+    let _rung = auditor
+        .seal_settlement_rung(
+            "2026-12-02T12:00:01Z",
+            "e2e-agent",
+            serde_json::json!({ "stage": "layer-20" }),
+        )
+        .map_err(|e| format!("seal rung: {e}"))?;
+    let helix_ok = auditor
+        .verify_audit_trail(&aep_evidence_ledger::HelixVerifyOptions::default())
+        .valid;
+
+    let pass_ok = est_dyn_ok
+        && res_dyn_ok
+        && set_dyn_ok
+        && pass_admit.allow
+        && reserve_ok
+        && vres.authorized
+        && sres.settled
+        && sres.refunded_headroom_micro_usd == aep_economics::MicroUsd::new(1_250)
+        && helix_ok;
+    let ok = refuse_ok && pass_ok;
+
+    let refuse_step = if refuse_ok {
+        Step::refuse(
+            LABEL,
+            format!(
+                "refused unlisted model, SSRF metadata facilitator, out-of-order dynAEP settle and closed {} collect-all economics walls",
+                refuse_admit.closed.len()
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            String::from("economics refuse path did not close all expected walls"),
+        )
+    };
+    let pass_step = if pass_ok {
+        Step::pass(
+            LABEL,
+            format!(
+                "exact {} charge admitted with dynAEP causal chain, ML-DSA-65 x402 upto settled 750 micro-USD (refunded 1250) and Double-Helix Evidence Ledger verified",
+                est.total_micro_usd
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            String::from("economics pass path did not complete cleanly"),
+        )
+    };
+    Ok((refuse_step, pass_step, ok))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3107,5 +3358,25 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("GLiNER2.5-Decide wall and SQLite 3-phase recovery verified")));
+    }
+
+    #[test]
+    fn economics_stage_refuses_bypass_ssrf_causal_violation_and_passes_audited_x402() {
+        let dir = env::temp_dir().join(format!("aep-e2e-econ-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut ctx = test_ctx();
+        ctx.run_dir = dir.clone();
+        let (refuse_step, pass_step, ok) = economics_stage(&ctx, 1_700_000_000_000).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("Double-Helix Evidence Ledger verified")));
     }
 }

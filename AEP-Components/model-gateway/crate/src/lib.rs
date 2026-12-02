@@ -583,58 +583,57 @@ impl LatencyRouter {
     }
 }
 
-/// Exact micro-USD spend tracker separating provider token spend from content blocks.
+/// Exact micro-USD spend tracker backed by `aep-economics::MicroUsd`, separating
+/// provider token spend from governed content blocks.
 #[derive(Debug, Clone, Default)]
 pub struct BudgetLedger {
-    hard_cap_micro_usd: Option<u64>,
-    spent_micro_usd: u64,
+    hard_cap_micro_usd: Option<aep_economics::MicroUsd>,
+    spent_micro_usd: aep_economics::MicroUsd,
 }
 
 impl BudgetLedger {
     pub fn with_cap_usd(cap_usd: Option<f64>) -> Self {
-        let hard_cap_micro_usd = cap_usd.and_then(|c| {
-            if c.is_finite() && c >= 0.0 {
-                Some((c * 1_000_000.0).round() as u64)
-            } else {
-                None
-            }
-        });
+        let hard_cap_micro_usd =
+            cap_usd.and_then(|c| aep_economics::MicroUsd::from_usd_f64(c).ok());
         Self {
             hard_cap_micro_usd,
-            spent_micro_usd: 0,
+            spent_micro_usd: aep_economics::MicroUsd::ZERO,
         }
     }
 
     pub fn reserve_micro_usd(&mut self, estimate_micro_usd: u64) -> Result<(), GatewayError> {
+        let est = aep_economics::MicroUsd::new(estimate_micro_usd as u128);
         if let Some(cap) = self.hard_cap_micro_usd {
-            if self.spent_micro_usd.saturating_add(estimate_micro_usd) > cap {
+            if self.spent_micro_usd.saturating_add(est) > cap {
                 return Err(GatewayError::BudgetExceeded(format!(
                     "budget cap {} micro-USD exceeded",
-                    cap
+                    cap.raw()
                 )));
             }
         }
-        self.spent_micro_usd = self.spent_micro_usd.saturating_add(estimate_micro_usd);
+        self.spent_micro_usd = self.spent_micro_usd.saturating_add(est);
         Ok(())
     }
 
     pub fn release_micro_usd(&mut self, estimate_micro_usd: u64) {
-        self.spent_micro_usd = self.spent_micro_usd.saturating_sub(estimate_micro_usd);
+        self.spent_micro_usd = self
+            .spent_micro_usd
+            .saturating_sub(aep_economics::MicroUsd::new(estimate_micro_usd as u128));
     }
 
     pub fn settle_actual_micro_usd(&mut self, reserved_micro_usd: u64, actual_micro_usd: u64) {
         self.spent_micro_usd = self
             .spent_micro_usd
-            .saturating_sub(reserved_micro_usd)
-            .saturating_add(actual_micro_usd);
+            .saturating_sub(aep_economics::MicroUsd::new(reserved_micro_usd as u128))
+            .saturating_add(aep_economics::MicroUsd::new(actual_micro_usd as u128));
     }
 
     pub fn spent_micro_usd(&self) -> u64 {
-        self.spent_micro_usd
+        u64::try_from(self.spent_micro_usd.raw()).unwrap_or(u64::MAX)
     }
 
     pub fn spent_usd(&self) -> f64 {
-        self.spent_micro_usd as f64 / 1_000_000.0
+        self.spent_micro_usd.to_usd_f64()
     }
 }
 

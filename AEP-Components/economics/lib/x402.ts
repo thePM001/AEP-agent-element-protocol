@@ -1,14 +1,38 @@
 /**
  * AEP Economics - X402 Nanopayments Gateway
- * HTTP 402 Payment Required integration for nanopayment-enabled API calls
+ * HTTP 402 Payment Required integration with header codec, exact/upto/batch semantics,
+ * Scanners + egress-address SSRF checks, secret redaction, native Ed25519 verification,
+ * strict replay protection, deterministic idempotency keys and optional durable WAL.
  * AEP 2.9
  */
 
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  createPublicKey,
+  randomUUID,
+  timingSafeEqual,
+  verify as cryptoVerify,
+} from "node:crypto";
+import {
+  redactBillingText,
+  scanX402Challenge,
+  validateFacilitatorUrl,
+} from "./scanner-guard.js";
+import type { EconomicsWalStore } from "./store.js";
 
-export enum PaymentScheme { Exact = "exact", UpTo = "upto", BatchSettlement = "batch-settlement" }
-// verifyPaymentSignature implements HMAC-SHA256 only; Ed25519 and Secp256k1 claims fail closed.
-export enum SignatureFormat { HmacSha256 = "hmac-sha256", Ed25519 = "ed25519", Secp256k1 = "secp256k1" }
+export enum PaymentScheme {
+  Exact = "exact",
+  UpTo = "upto",
+  BatchSettlement = "batch-settlement",
+}
+
+export enum SignatureFormat {
+  HmacSha256 = "hmac-sha256",
+  Ed25519 = "ed25519",
+  MlDsa65 = "ml-dsa-65",
+  Secp256k1 = "secp256k1",
+}
 
 export const DEFAULT_X402 = {
   FACILITATOR_URL: process.env.X402_FACILITATOR_URL ?? "https://x402.facilitator.example",
@@ -28,45 +52,178 @@ export interface X402Config {
   default_scheme: PaymentScheme;
   settlement_cache_seconds: number;
   max_unsettled_micro_usd: number;
+  /** Enforce mandatory nonce, expires_at and hmac_secret != facilitator_token separation. */
+  strict_replay?: boolean;
+  /** Max allowed future expiry horizon in ms when strict_replay is active (default 300000 ms). */
+  max_expiry_horizon_ms?: number;
+  /** Optional durable WAL store surviving process restarts. */
+  wal?: EconomicsWalStore;
+}
+
+export interface X402PaymentChallenge {
+  scheme: PaymentScheme;
+  amount_micro_usd: number;
+  resource: string;
+  facilitator_url: string;
+  expires_at_ms: number;
+}
+
+export interface X402AuthorizedPayment {
+  payment_id: string;
+  scheme: PaymentScheme;
+  authorized_micro_usd: number;
+  settled_micro_usd: number;
+  settled: boolean;
 }
 
 export interface X402Session {
-  session_id: string; agent_id: string; scheme: PaymentScheme;
-  unsettled_micro_usd: number; settled_micro_usd: number;
-  created_at: number; last_settled_at?: number;
+  session_id: string;
+  agent_id: string;
+  scheme: PaymentScheme;
+  unsettled_micro_usd: number;
+  settled_micro_usd: number;
+  created_at: number;
+  last_settled_at?: number;
+  batch_seq?: number;
 }
 
 export interface X402VerifyRequest {
-  session_id: string; agent_id: string; amount_micro_usd: number;
-  scheme: PaymentScheme; signature_format?: SignatureFormat; signature?: string;
+  session_id: string;
+  agent_id: string;
+  amount_micro_usd: number;
+  scheme: PaymentScheme;
+  signature_format?: SignatureFormat;
+  signature?: string;
+  /** Hex-encoded 32-byte raw Ed25519 public key or SPKI PEM when signature_format === "ed25519". */
+  public_key_hex?: string;
   nonce?: string;
   expires_at?: number;
 }
 
 export interface X402VerifyResponse {
-  authorized: boolean; payment_id?: string;
-  max_authorized_micro_usd?: number; reason?: string;
+  authorized: boolean;
+  payment_id?: string;
+  max_authorized_micro_usd?: number;
+  reason?: string;
 }
 
-export interface X402SettleRequest { session_id: string; agent_id: string; payment_ids: string[]; }
+export interface X402SettleRequest {
+  session_id: string;
+  agent_id: string;
+  payment_ids: string[];
+}
 
 export interface X402SettleResponse {
-  settled: boolean; total_settled_micro_usd: number;
-  settlement_id?: string; error?: string;
+  settled: boolean;
+  total_settled_micro_usd: number;
+  refunded_headroom_micro_usd?: number;
+  settlement_id?: string;
+  idempotency_key?: string;
+  error?: string;
 }
 
 export interface X402Metrics {
-  total_sessions: number; active_sessions: number;
-  total_verified_micro_usd: number; total_settled_micro_usd: number;
-  pending_settlements: number; failed_verifications: number; failed_settlements: number;
+  total_sessions: number;
+  active_sessions: number;
+  total_verified_micro_usd: number;
+  total_settled_micro_usd: number;
+  pending_settlements: number;
+  failed_verifications: number;
+  failed_settlements: number;
+}
+
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+/** Parse and scan an inbound HTTP 402 X-PAYMENT-REQUIRED header (JSON or key=value). */
+export function parsePaymentRequiredHeader(headerValue: string): X402PaymentChallenge {
+  const scanned = scanX402Challenge(headerValue);
+  if (!scanned.ok) {
+    throw new Error(scanned.reason);
+  }
+  const trimmed = headerValue.trim();
+  let schemeRaw = "";
+  let amount = 0;
+  let resource = "";
+  let facilitatorUrl = "";
+  let expiresAtMs = 0;
+
+  if (trimmed.startsWith("{")) {
+    const parsed = JSON.parse(trimmed) as Partial<X402PaymentChallenge>;
+    schemeRaw = String(parsed.scheme ?? "");
+    amount = Number(parsed.amount_micro_usd ?? 0);
+    resource = String(parsed.resource ?? "");
+    facilitatorUrl = String(parsed.facilitator_url ?? "");
+    expiresAtMs = Number(parsed.expires_at_ms ?? 0);
+  } else {
+    for (const part of trimmed.split(";")) {
+      const seg = part.trim();
+      if (!seg) continue;
+      const eq = seg.indexOf("=");
+      if (eq < 0) throw new Error("Malformed X-PAYMENT-REQUIRED header segment");
+      const k = seg.slice(0, eq).trim().toLowerCase();
+      const v = seg.slice(eq + 1).trim().replace(/^"|"$/g, "");
+      if (k === "scheme") schemeRaw = v;
+      else if (k === "amount_micro_usd" || k === "amount") amount = Number(v);
+      else if (k === "resource") resource = v;
+      else if (k === "facilitator" || k === "facilitator_url") facilitatorUrl = v;
+      else if (k === "expires_at_ms" || k === "expires") expiresAtMs = Number(v);
+    }
+  }
+
+  const validSchemes = Object.values(PaymentScheme) as string[];
+  if (!validSchemes.includes(schemeRaw)) {
+    throw new Error(`Unsupported x402 payment scheme: ${schemeRaw}`);
+  }
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Challenge amount_micro_usd must be positive");
+  }
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) {
+    throw new Error("Challenge expires_at_ms must be positive");
+  }
+  const urlCheck = validateFacilitatorUrl(facilitatorUrl);
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.reason);
+  }
+  return {
+    scheme: schemeRaw as PaymentScheme,
+    amount_micro_usd: amount,
+    resource,
+    facilitator_url: facilitatorUrl,
+    expires_at_ms: expiresAtMs,
+  };
+}
+
+export function formatPaymentHeader(req: X402VerifyRequest): string {
+  return [
+    `session_id=${req.session_id}`,
+    `agent_id=${req.agent_id}`,
+    `scheme=${req.scheme}`,
+    `amount_micro_usd=${req.amount_micro_usd}`,
+    `nonce=${req.nonce ?? ""}`,
+    `expires_at_ms=${req.expires_at ?? 0}`,
+    `sig_fmt=${req.signature_format ?? ""}`,
+    `sig=${req.signature ?? ""}`,
+  ].join("; ");
+}
+
+export function computeSettlementIdempotencyKey(
+  sessionId: string,
+  batchSeq: number,
+  amountMicroUsd: number,
+  paymentIds: string[],
+): string {
+  return createHash("sha256")
+    .update(`aep-x402-idempotency-v1|${sessionId}|${batchSeq}|${amountMicroUsd}|${paymentIds.join("|")}`)
+    .digest("hex");
 }
 
 export class X402Gateway {
   private config: X402Config;
   private sessions: Map<string, X402Session>;
+  private payments: Map<string, Map<string, X402AuthorizedPayment>>;
   private metrics: X402Metrics;
-  private usedNonces: Set<string>;
-  private settling: Map<string, Promise<X402SettleResponse>>;
+  private usedNonces: Map<string, number>;
+  private agentLocks: Map<string, Promise<unknown>>;
 
   constructor(config: Partial<X402Config> = {}) {
     this.config = {
@@ -79,28 +236,113 @@ export class X402Gateway {
       ...config,
     };
     this.sessions = new Map();
-    this.usedNonces = new Set();
-    this.settling = new Map();
-    this.metrics = { total_sessions: 0, active_sessions: 0, total_verified_micro_usd: 0, total_settled_micro_usd: 0, pending_settlements: 0, failed_verifications: 0, failed_settlements: 0 };
+    this.payments = new Map();
+    this.usedNonces = new Map();
+    this.agentLocks = new Map();
+    this.metrics = {
+      total_sessions: 0,
+      active_sessions: 0,
+      total_verified_micro_usd: 0,
+      total_settled_micro_usd: 0,
+      pending_settlements: 0,
+      failed_verifications: 0,
+      failed_settlements: 0,
+    };
+    if (this.config.wal) {
+      this.replayWal(this.config.wal);
+    }
+  }
+
+  private replayWal(wal: EconomicsWalStore): void {
+    const records = wal.loadAll();
+    for (const rec of records) {
+      if (rec.kind === "x402_session_open") {
+        this.sessions.set(rec.agent_id, {
+          session_id: rec.session_id,
+          agent_id: rec.agent_id,
+          scheme: rec.scheme as PaymentScheme,
+          unsettled_micro_usd: 0,
+          settled_micro_usd: 0,
+          created_at: rec.ts_ms,
+          batch_seq: 0,
+        });
+        this.payments.set(rec.agent_id, new Map());
+        this.metrics.total_sessions++;
+        this.metrics.active_sessions = this.sessions.size;
+      } else if (rec.kind === "x402_nonce_used") {
+        this.usedNonces.set(`${rec.session_id}:${rec.nonce}`, rec.expires_at_ms);
+      } else if (rec.kind === "x402_verified") {
+        const s = this.sessions.get(rec.agent_id);
+        if (s) {
+          s.unsettled_micro_usd += rec.amount_micro_usd;
+          this.metrics.total_verified_micro_usd += rec.amount_micro_usd;
+          this.payments.get(rec.agent_id)?.set(rec.payment_id, {
+            payment_id: rec.payment_id,
+            scheme: s.scheme,
+            authorized_micro_usd: rec.amount_micro_usd,
+            settled_micro_usd: 0,
+            settled: false,
+          });
+        }
+      } else if (rec.kind === "x402_settled") {
+        const s = this.sessions.get(rec.agent_id);
+        if (s) {
+          s.settled_micro_usd += rec.amount_micro_usd;
+          s.unsettled_micro_usd = Math.max(0, s.unsettled_micro_usd - rec.amount_micro_usd);
+          s.last_settled_at = rec.ts_ms;
+          s.batch_seq = (s.batch_seq ?? 0) + 1;
+          this.metrics.total_settled_micro_usd += rec.amount_micro_usd;
+        }
+      } else if (rec.kind === "x402_closed") {
+        this.sessions.delete(rec.agent_id);
+        this.payments.delete(rec.agent_id);
+        this.metrics.active_sessions = this.sessions.size;
+      }
+    }
+  }
+
+  private serializeForAgent<T>(agentKey: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.agentLocks.get(agentKey) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(task);
+    this.agentLocks.set(agentKey, next);
+    void next.finally(() => {
+      if (this.agentLocks.get(agentKey) === next) {
+        this.agentLocks.delete(agentKey);
+      }
+    });
+    return next;
   }
 
   createSession(agentId: string, scheme?: PaymentScheme): X402Session {
     const safeAgentId = X402Gateway.sanitizeAgentId(agentId);
     const existing = this.sessions.get(safeAgentId);
     if (existing) return existing;
+    const now = Date.now();
+    const chosen = scheme || this.config.default_scheme;
     const session: X402Session = {
       session_id: "x402-" + safeAgentId + "-" + randomUUID(),
       agent_id: safeAgentId,
-      scheme: scheme || this.config.default_scheme,
-      unsettled_micro_usd: 0, settled_micro_usd: 0, created_at: Date.now(),
+      scheme: chosen,
+      unsettled_micro_usd: 0,
+      settled_micro_usd: 0,
+      created_at: now,
+      batch_seq: 0,
     };
+    this.config.wal?.append({
+      kind: "x402_session_open",
+      ts_ms: now,
+      session_id: session.session_id,
+      agent_id: safeAgentId,
+      scheme: chosen,
+    });
     this.sessions.set(safeAgentId, session);
-    this.metrics.total_sessions++; this.metrics.active_sessions++;
+    this.payments.set(safeAgentId, new Map());
+    this.metrics.total_sessions++;
+    this.metrics.active_sessions++;
     return session;
   }
 
   async verify(request: X402VerifyRequest): Promise<X402VerifyResponse> {
-    // HIGH residual: disabled path must not authorize payment (was authorized:true)
     if (!this.config.enabled) {
       return { authorized: false, reason: "X402 disabled (fail-closed)" };
     }
@@ -111,10 +353,23 @@ export class X402Gateway {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Invalid agent_id" };
     }
+    return this.serializeForAgent(agentId, () => this.verifySerialized(request, agentId));
+  }
+
+  private async verifySerialized(
+    request: X402VerifyRequest,
+    agentId: string,
+  ): Promise<X402VerifyResponse> {
+    const urlCheck = validateFacilitatorUrl(this.config.facilitator_url);
+    if (!urlCheck.ok) {
+      this.metrics.failed_verifications++;
+      return { authorized: false, reason: urlCheck.reason };
+    }
     const session = this.sessions.get(agentId);
-    if (!session) { this.metrics.failed_verifications++; return { authorized: false, reason: "No active session" }; }
-    // The signed payload names a session; it must be the agent's live session, so a signature
-    // made for an earlier (closed) session of the same agent cannot be replayed here.
+    if (!session) {
+      this.metrics.failed_verifications++;
+      return { authorized: false, reason: "No active session" };
+    }
     if (request.session_id !== session.session_id) {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Session mismatch" };
@@ -123,23 +378,30 @@ export class X402Gateway {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Payment scheme mismatch" };
     }
-    if (request.expires_at !== undefined && (!Number.isFinite(request.expires_at) || Date.now() > request.expires_at)) {
+    const now = Date.now();
+    if (this.config.strict_replay) {
+      if (!request.nonce || !request.nonce.trim()) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Payment nonce required in strict replay mode" };
+      }
+      if (request.expires_at === undefined || !Number.isFinite(request.expires_at)) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Payment expires_at required in strict replay mode" };
+      }
+      const horizon = this.config.max_expiry_horizon_ms ?? 300_000;
+      if (request.expires_at > now + horizon) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Payment expires_at exceeds max allowed horizon" };
+      }
+    }
+    if (request.expires_at !== undefined && (!Number.isFinite(request.expires_at) || now > request.expires_at)) {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Payment authorization expired" };
-    }
-    if (request.nonce !== undefined) {
-      const nonceKey = `${session.session_id}:${request.nonce}`;
-      if (!request.nonce.trim() || this.usedNonces.has(nonceKey)) {
-        this.metrics.failed_verifications++;
-        return { authorized: false, reason: "Payment nonce replayed or empty" };
-      }
-      this.usedNonces.add(nonceKey);
     }
     if (!Number.isFinite(request.amount_micro_usd) || request.amount_micro_usd <= 0) {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "amount_micro_usd must be positive" };
     }
-    // SEC-22: payment signature mandatory when enabled
     if (!request.signature || !request.signature_format) {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Payment signature required" };
@@ -148,36 +410,77 @@ export class X402Gateway {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Payment signature invalid" };
     }
-    if (session.unsettled_micro_usd + request.amount_micro_usd > this.config.max_unsettled_micro_usd) {
-      const settled = await this.settle({ session_id: session.session_id, agent_id: agentId, payment_ids: [] });
-      if (!settled.settled) { this.metrics.failed_verifications++; return { authorized: false, reason: "Settlement required" }; }
+    if (request.nonce !== undefined) {
+      const nonceKey = `${session.session_id}:${request.nonce}`;
+      if (!request.nonce.trim() || this.usedNonces.has(nonceKey)) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Payment nonce replayed or empty" };
+      }
+      const exp = request.expires_at ?? now + (this.config.max_expiry_horizon_ms ?? 300_000);
+      this.config.wal?.append({
+        kind: "x402_nonce_used",
+        ts_ms: now,
+        session_id: session.session_id,
+        nonce: request.nonce,
+        expires_at_ms: exp,
+      });
+      this.usedNonces.set(nonceKey, exp);
     }
-    // H-10: re-check cap after auto-settlement
+
+    const batchWindowElapsed =
+      session.scheme === PaymentScheme.BatchSettlement &&
+      session.unsettled_micro_usd > 0 &&
+      this.config.settlement_cache_seconds > 0 &&
+      now - (session.last_settled_at ?? session.created_at) >=
+        this.config.settlement_cache_seconds * 1000;
+
+    if (
+      session.unsettled_micro_usd + request.amount_micro_usd > this.config.max_unsettled_micro_usd ||
+      batchWindowElapsed
+    ) {
+      const settled = await this.settleInner({
+        session_id: session.session_id,
+        agent_id: agentId,
+        payment_ids: [],
+      });
+      if (!settled.settled) {
+        this.metrics.failed_verifications++;
+        return { authorized: false, reason: "Settlement required" };
+      }
+    }
     if (session.unsettled_micro_usd + request.amount_micro_usd > this.config.max_unsettled_micro_usd) {
       this.metrics.failed_verifications++;
       return { authorized: false, reason: "Exceeds max unsettled after settlement" };
     }
+
+    const paymentId = "pay-" + randomUUID();
+    this.config.wal?.append({
+      kind: "x402_verified",
+      ts_ms: now,
+      session_id: session.session_id,
+      agent_id: agentId,
+      payment_id: paymentId,
+      amount_micro_usd: request.amount_micro_usd,
+    });
     session.unsettled_micro_usd += request.amount_micro_usd;
+    this.payments.get(agentId)?.set(paymentId, {
+      payment_id: paymentId,
+      scheme: request.scheme,
+      authorized_micro_usd: request.amount_micro_usd,
+      settled_micro_usd: 0,
+      settled: false,
+    });
     this.metrics.total_verified_micro_usd += request.amount_micro_usd;
     this.metrics.pending_settlements++;
     return {
       authorized: true,
-      payment_id: "pay-" + randomUUID(),
+      payment_id: paymentId,
       max_authorized_micro_usd: this.config.max_unsettled_micro_usd - session.unsettled_micro_usd,
     };
   }
 
   private verifyPaymentSignature(request: X402VerifyRequest, agentId: string): boolean {
-    // BM-20: only HMAC-SHA256 is implemented. Ed25519/Secp256k1 claims must fail closed.
     const fmt = String(request.signature_format ?? "").toLowerCase();
-    if (fmt === "ed25519" || fmt === "secp256k1") {
-      return false;
-    }
-    if (fmt && fmt !== "hmac-sha256" && fmt !== "hmac_sha256" && fmt !== "hmac") {
-      return false;
-    }
-    const hmacKey = this.config.hmac_secret || this.config.service_key;
-    if (!hmacKey) return false;
     const parts = [
       request.session_id,
       agentId,
@@ -187,6 +490,38 @@ export class X402Gateway {
     if (request.nonce !== undefined) parts.push(request.nonce);
     if (request.expires_at !== undefined) parts.push(String(request.expires_at));
     const payload = parts.join("|");
+
+    if (fmt === "ed25519") {
+      if (!request.public_key_hex || !request.signature) return false;
+      const pubHex = request.public_key_hex.trim().toLowerCase();
+      const sigHex = request.signature.trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(pubHex) || !/^[0-9a-f]{128}$/.test(sigHex)) return false;
+      try {
+        const spkiDer = Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(pubHex, "hex")]);
+        const keyObj = createPublicKey({ key: spkiDer, format: "der", type: "spki" });
+        return cryptoVerify(null, Buffer.from(payload, "utf8"), keyObj, Buffer.from(sigHex, "hex"));
+      } catch {
+        return false;
+      }
+    }
+
+    if (fmt === "secp256k1" || fmt === "ml-dsa-65") {
+      // ML-DSA-65 verification runs in native Rust aep-economics; Secp256k1 denies on miss.
+      return false;
+    }
+    if (fmt && fmt !== "hmac-sha256" && fmt !== "hmac_sha256" && fmt !== "hmac") {
+      return false;
+    }
+    if (
+      this.config.strict_replay &&
+      this.config.hmac_secret &&
+      this.config.facilitator_token &&
+      this.config.hmac_secret === this.config.facilitator_token
+    ) {
+      return false;
+    }
+    const hmacKey = this.config.hmac_secret || this.config.service_key;
+    if (!hmacKey) return false;
     const expected = createHmac("sha256", hmacKey).update(payload).digest("hex");
     const got = (request.signature ?? "").trim().toLowerCase();
     if (!/^[0-9a-f]+$/.test(got) || got.length !== expected.length) return false;
@@ -207,19 +542,73 @@ export class X402Gateway {
 
   async settle(request: X402SettleRequest): Promise<X402SettleResponse> {
     if (!this.config.enabled) return { settled: true, total_settled_micro_usd: 0 };
-    const existing = this.settling.get(request.agent_id);
-    if (existing) {
-      await existing;
-    }
-    const run = this.settleInner(request);
-    this.settling.set(request.agent_id, run);
-    try {
-      return await run;
-    } finally {
-      if (this.settling.get(request.agent_id) === run) {
-        this.settling.delete(request.agent_id);
+    return this.serializeForAgent(request.agent_id, () => this.settleInner(request));
+  }
+
+  /** Settle an `upto` payment for actual consumed micro-USD, refunding unused headroom. */
+  async settleUpTo(
+    agentId: string,
+    paymentId: string,
+    actualMicroUsd: number,
+  ): Promise<X402SettleResponse> {
+    if (!this.config.enabled) return { settled: true, total_settled_micro_usd: 0 };
+    return this.serializeForAgent(agentId, async () => {
+      const session = this.sessions.get(agentId);
+      if (!session) {
+        this.metrics.failed_settlements++;
+        return { settled: false, total_settled_micro_usd: 0, error: "No active session" };
       }
-    }
+      if (session.scheme !== PaymentScheme.UpTo) {
+        this.metrics.failed_settlements++;
+        return { settled: false, total_settled_micro_usd: 0, error: "Session scheme is not upto" };
+      }
+      const p = this.payments.get(agentId)?.get(paymentId);
+      if (!p || p.settled) {
+        this.metrics.failed_settlements++;
+        return { settled: false, total_settled_micro_usd: 0, error: "Unknown or already settled payment_id" };
+      }
+      if (!Number.isFinite(actualMicroUsd) || actualMicroUsd < 0 || actualMicroUsd > p.authorized_micro_usd) {
+        this.metrics.failed_settlements++;
+        return { settled: false, total_settled_micro_usd: 0, error: "actual_micro_usd exceeds upto ceiling" };
+      }
+      const headroom = p.authorized_micro_usd - actualMicroUsd;
+      const batchSeq = session.batch_seq ?? 0;
+      const idem = computeSettlementIdempotencyKey(session.session_id, batchSeq, actualMicroUsd, [paymentId]);
+      const settlement = await this.submitFacilitatorSettlement(
+        session,
+        { session_id: session.session_id, agent_id: agentId, payment_ids: [paymentId] },
+        actualMicroUsd,
+        idem,
+      );
+      if (!settlement.ok) {
+        this.metrics.failed_settlements++;
+        return { settled: false, total_settled_micro_usd: 0, error: settlement.error };
+      }
+      const now = Date.now();
+      this.config.wal?.append({
+        kind: "x402_settled",
+        ts_ms: now,
+        session_id: session.session_id,
+        agent_id: agentId,
+        settlement_id: settlement.settlementId,
+        amount_micro_usd: actualMicroUsd,
+      });
+      session.unsettled_micro_usd = Math.max(0, session.unsettled_micro_usd - p.authorized_micro_usd);
+      session.settled_micro_usd += actualMicroUsd;
+      session.last_settled_at = now;
+      session.batch_seq = batchSeq + 1;
+      p.settled_micro_usd = actualMicroUsd;
+      p.settled = true;
+      this.metrics.total_settled_micro_usd += actualMicroUsd;
+      this.metrics.pending_settlements = Math.max(0, this.metrics.pending_settlements - 1);
+      return {
+        settled: true,
+        total_settled_micro_usd: actualMicroUsd,
+        refunded_headroom_micro_usd: headroom,
+        settlement_id: settlement.settlementId,
+        idempotency_key: idem,
+      };
+    });
   }
 
   private async settleInner(request: X402SettleRequest): Promise<X402SettleResponse> {
@@ -230,10 +619,21 @@ export class X402Gateway {
     }
     const amount = session.unsettled_micro_usd;
     if (amount <= 0) {
-      return { settled: true, total_settled_micro_usd: 0, settlement_id: `noop-${session.session_id}` };
+      return {
+        settled: true,
+        total_settled_micro_usd: 0,
+        settlement_id: `noop-${session.session_id}`,
+      };
     }
 
-    const settlement = await this.submitFacilitatorSettlement(session, request, amount);
+    const batchSeq = session.batch_seq ?? 0;
+    const idem = computeSettlementIdempotencyKey(
+      session.session_id,
+      batchSeq,
+      amount,
+      request.payment_ids,
+    );
+    const settlement = await this.submitFacilitatorSettlement(session, request, amount, idem);
     if (!settlement.ok) {
       this.metrics.failed_settlements++;
       return {
@@ -242,9 +642,19 @@ export class X402Gateway {
         error: settlement.error || "Facilitator settlement failed",
       };
     }
+    const now = Date.now();
+    this.config.wal?.append({
+      kind: "x402_settled",
+      ts_ms: now,
+      session_id: session.session_id,
+      agent_id: request.agent_id,
+      settlement_id: settlement.settlementId,
+      amount_micro_usd: amount,
+    });
     session.settled_micro_usd += amount;
     session.unsettled_micro_usd = Math.max(0, session.unsettled_micro_usd - amount);
-    session.last_settled_at = Date.now();
+    session.last_settled_at = now;
+    session.batch_seq = batchSeq + 1;
     this.metrics.total_settled_micro_usd += amount;
     this.metrics.pending_settlements = Math.max(0, this.metrics.pending_settlements - 1);
     return {
@@ -258,7 +668,12 @@ export class X402Gateway {
     session: X402Session,
     request: X402SettleRequest,
     amount: number,
+    idempotencyKey: string,
   ): Promise<{ ok: true; settlementId: string } | { ok: false; error: string }> {
+    const urlCheck = validateFacilitatorUrl(this.config.facilitator_url);
+    if (!urlCheck.ok) {
+      return { ok: false, error: urlCheck.reason };
+    }
     const url = `${this.config.facilitator_url.replace(/\/$/, "")}/v1/settle`;
     const bearerToken = this.config.facilitator_token || this.config.service_key;
     try {
@@ -267,6 +682,7 @@ export class X402Gateway {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${bearerToken}`,
+          "Idempotency-Key": idempotencyKey,
         },
         body: JSON.stringify({
           session_id: request.session_id,
@@ -274,6 +690,7 @@ export class X402Gateway {
           payment_ids: request.payment_ids,
           amount_micro_usd: amount,
           scheme: session.scheme,
+          idempotency_key: idempotencyKey,
         }),
         signal: AbortSignal.timeout(12_000),
       });
@@ -288,47 +705,91 @@ export class X402Gateway {
             data.settlement_id ?? data.id ?? `facilitator-${session.session_id}-${Date.now()}`,
         };
       }
-      const body = await res.text().catch(() => "");
+      const rawBody = await res.text().catch(() => "");
+      const body = rawBody ? redactBillingText(rawBody) : "";
       return {
         ok: false,
-        error: `Facilitator returned HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ""}`,
+        error: `Facilitator returned HTTP ${res.status}${body ? `: ${body}` : ""}`,
       };
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Facilitator unreachable",
+        error: err instanceof Error ? redactBillingText(err.message) : "Facilitator unreachable",
       };
     }
   }
 
-  getMetrics(): X402Metrics { return { ...this.metrics }; }
+  getMetrics(): X402Metrics {
+    return { ...this.metrics };
+  }
 
   async closeSession(agentId: string): Promise<X402SettleResponse> {
     const session = this.sessions.get(agentId);
     if (!session) return { settled: true, total_settled_micro_usd: 0 };
-    const result = await this.settle({ session_id: session.session_id, agent_id: agentId, payment_ids: [] });
+    const result = await this.settle({
+      session_id: session.session_id,
+      agent_id: agentId,
+      payment_ids: [],
+    });
     if (!result.settled && session.unsettled_micro_usd > 0) {
-      // Do not wipe unpaid debt when settlement failed.
       return result;
     }
+    this.config.wal?.append({
+      kind: "x402_closed",
+      ts_ms: Date.now(),
+      session_id: session.session_id,
+      agent_id: agentId,
+    });
     this.sessions.delete(agentId);
+    this.payments.delete(agentId);
     this.metrics.active_sessions = Math.max(0, this.metrics.active_sessions - 1);
     return result;
   }
 
-  getSession(agentId: string): X402Session | null { return this.sessions.get(agentId) || null; }
-  get activeSessionCount(): number { return this.sessions.size; }
-  get isEnabled(): boolean { return this.config.enabled; }
+  getSession(agentId: string): X402Session | null {
+    return this.sessions.get(agentId) || null;
+  }
+  get activeSessionCount(): number {
+    return this.sessions.size;
+  }
+  get isEnabled(): boolean {
+    return this.config.enabled;
+  }
 
-  health(): { enabled: boolean; facilitator: string; active_sessions: number; metrics: X402Metrics } {
-    return { enabled: this.config.enabled, facilitator: this.config.facilitator_url, active_sessions: this.sessions.size, metrics: this.getMetrics() };
+  health(): {
+    enabled: boolean;
+    facilitator: string;
+    active_sessions: number;
+    metrics: X402Metrics;
+  } {
+    return {
+      enabled: this.config.enabled,
+      facilitator: this.config.facilitator_url,
+      active_sessions: this.sessions.size,
+      metrics: this.getMetrics(),
+    };
   }
 
   validate(): string[] {
     const errors: string[] = [];
     if (this.config.enabled) {
-      if (!this.config.facilitator_url) errors.push("facilitator_url is required when X402 is enabled");
-      if (!this.config.service_key) errors.push("service_key is required when X402 is enabled");
+      if (!this.config.facilitator_url) {
+        errors.push("facilitator_url is required when X402 is enabled");
+      } else {
+        const urlCheck = validateFacilitatorUrl(this.config.facilitator_url);
+        if (!urlCheck.ok) errors.push(urlCheck.reason);
+      }
+      if (!this.config.service_key && !this.config.facilitator_token) {
+        errors.push("service_key is required when X402 is enabled");
+      }
+      if (
+        this.config.strict_replay &&
+        this.config.hmac_secret &&
+        this.config.facilitator_token &&
+        this.config.hmac_secret === this.config.facilitator_token
+      ) {
+        errors.push("hmac_secret MUST differ from facilitator_token");
+      }
     }
     return errors;
   }

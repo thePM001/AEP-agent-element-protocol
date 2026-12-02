@@ -1,3 +1,11 @@
+/**
+ * AEP Economics - Balance Engine
+ * Deterministic smooth weighted round-robin, EWMA/p95 latency tracking
+ * and cost-aware / cost-latency-pareto routing.
+ * AEP 2.9
+ */
+
+import type { PriceCatalog } from "./pricing.js";
 import { BalanceConfig, ProviderId, ModelId } from "./types.js";
 
 function isLatencyStrategy(strat: string): boolean {
@@ -13,10 +21,14 @@ function isLatencyStrategy(strat: string): boolean {
 export class BalanceEngine {
   private configs: Map<string, BalanceConfig>;
   private latencyCache: Map<string, number[]>;
+  private ewmaCache: Map<string, number>;
+  private swrrState: Map<string, Map<string, number>>;
 
   constructor(configs: Record<string, BalanceConfig>) {
     this.configs = new Map(Object.entries(configs));
     this.latencyCache = new Map();
+    this.ewmaCache = new Map();
+    this.swrrState = new Map();
   }
 
   getMeanLatency(key: string): number | null {
@@ -25,9 +37,52 @@ export class BalanceEngine {
     return samples.reduce((a, b) => a + b, 0) / samples.length;
   }
 
+  getEwmaLatency(key: string): number | null {
+    return this.ewmaCache.get(key) ?? null;
+  }
+
+  getP95Latency(key: string): number | null {
+    const samples = this.latencyCache.get(key);
+    if (!samples || samples.length === 0) return null;
+    const sorted = [...samples].sort((a, b) => a - b);
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.95) - 1));
+    return sorted[idx] ?? null;
+  }
+
+  private pickDeterministicSwrr<T extends { weight: number }>(
+    bucketKey: string,
+    items: T[],
+    getId: (t: T) => string,
+  ): T | null {
+    const first = items[0];
+    if (!first) return null;
+    const total = items.reduce((s, x) => s + x.weight, 0);
+    if (total <= 0) return first;
+    let state = this.swrrState.get(bucketKey);
+    if (!state) {
+      state = new Map();
+      this.swrrState.set(bucketKey, state);
+    }
+    let best = first;
+    let bestVal = -Infinity;
+    for (const item of items) {
+      const id = getId(item);
+      const cur = (state.get(id) ?? 0) + item.weight;
+      state.set(id, cur);
+      if (cur > bestVal) {
+        bestVal = cur;
+        best = item;
+      }
+    }
+    const bestId = getId(best);
+    state.set(bestId, (state.get(bestId) ?? 0) - total);
+    return best;
+  }
+
   selectProvider(
     endpointType: string,
     isHealthy?: (provider: ProviderId) => boolean,
+    catalog?: PriceCatalog,
   ): ProviderId | null {
     const config = this.configs.get(endpointType);
     const rawProviders = config?.providers;
@@ -40,6 +95,43 @@ export class BalanceEngine {
     if (!first) return null;
 
     const strat = String(config.strategy);
+    if (strat === "cost-optimized" && catalog) {
+      let best: ProviderId | null = null;
+      let bestCost = Infinity;
+      for (const p of providers) {
+        const entries = catalog.listByProvider(p.provider);
+        const minCost = entries.reduce(
+          (m, e) => Math.min(m, e.price.prompt + e.price.completion),
+          Infinity,
+        );
+        if (minCost < bestCost) {
+          bestCost = minCost;
+          best = p.provider;
+        }
+      }
+      if (best !== null) return best;
+    }
+
+    if (strat === "cost-latency-pareto") {
+      let best: ProviderId | null = null;
+      let bestScore = Infinity;
+      for (const p of providers) {
+        const cost = catalog
+          ? catalog
+              .listByProvider(p.provider)
+              .reduce((m, e) => Math.min(m, e.price.prompt + e.price.completion), Infinity)
+          : 1;
+        const safeCost = Number.isFinite(cost) && cost > 0 ? cost : 1;
+        const lat = this.getEwmaLatency(p.provider) ?? this.getMeanLatency(p.provider) ?? 100;
+        const score = safeCost * Math.max(1, lat);
+        if (score < bestScore) {
+          bestScore = score;
+          best = p.provider;
+        }
+      }
+      if (best !== null) return best;
+    }
+
     if (isLatencyStrategy(strat)) {
       let bestProvider: ProviderId | null = null;
       let bestMean = Infinity;
@@ -51,6 +143,10 @@ export class BalanceEngine {
         }
       }
       if (bestProvider !== null) return bestProvider;
+    }
+
+    if (config.deterministic) {
+      return this.pickDeterministicSwrr(`prov:${endpointType}`, providers, (p) => p.provider)?.provider ?? first.provider;
     }
 
     const totalWeight = providers.reduce((sum, p) => sum + p.weight, 0);
@@ -65,10 +161,6 @@ export class BalanceEngine {
     return picked.provider;
   }
 
-  /**
-   * Ranks configured providers for an endpoint type by lowest mean latency
-   * (for latency strategies) or descending weight, optionally filtered by health.
-   */
   rankProviders(
     endpointType: string,
     isHealthy?: (provider: ProviderId) => boolean,
@@ -100,6 +192,7 @@ export class BalanceEngine {
   resolveModel(
     endpointType: string,
     isHealthy?: (provider: ProviderId) => boolean,
+    catalog?: PriceCatalog,
   ): ModelId | null {
     const config = this.configs.get(endpointType);
     const rawModels = config?.models;
@@ -107,7 +200,7 @@ export class BalanceEngine {
 
     const models = isHealthy
       ? rawModels.filter((m) => {
-          const provider = m.model.includes("/") ? m.model.split("/")[0] ?? "" : "";
+          const provider = m.model.includes("/") ? (m.model.split("/")[0] ?? "") : "";
           return provider === "" || isHealthy(provider);
         })
       : rawModels;
@@ -115,11 +208,16 @@ export class BalanceEngine {
     if (!first) return null;
 
     const strat = String(config.strategy);
+    if (strat === "cost-optimized" && catalog) {
+      const cheapest = catalog.findCheapest(models.map((m) => m.model));
+      if (cheapest) return `${cheapest.provider}/${cheapest.model}`;
+    }
+
     if (isLatencyStrategy(strat)) {
       let bestModel: ModelId | null = null;
       let bestMean = Infinity;
       for (const m of models) {
-        const provider = m.model.includes("/") ? m.model.split("/")[0] ?? m.model : m.model;
+        const provider = m.model.includes("/") ? (m.model.split("/")[0] ?? m.model) : m.model;
         const mean = this.getMeanLatency(m.model) ?? this.getMeanLatency(provider);
         if (mean !== null && mean < bestMean) {
           bestMean = mean;
@@ -127,6 +225,10 @@ export class BalanceEngine {
         }
       }
       if (bestModel !== null) return bestModel;
+    }
+
+    if (config.deterministic) {
+      return this.pickDeterministicSwrr(`model:${endpointType}`, models, (m) => m.model)?.model ?? first.model;
     }
 
     const totalWeight = models.reduce((sum, m) => sum + m.weight, 0);
@@ -147,6 +249,8 @@ export class BalanceEngine {
     latencies.push(latencyMs);
     if (latencies.length > 100) latencies.shift();
     this.latencyCache.set(provider, latencies);
+    const prev = this.ewmaCache.get(provider);
+    this.ewmaCache.set(provider, prev === undefined ? latencyMs : prev * 0.75 + latencyMs * 0.25);
   }
 
   validate(): string[] {

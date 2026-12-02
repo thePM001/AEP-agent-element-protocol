@@ -541,6 +541,71 @@ actions:
     children: []
     agent_permission: ["*"]
 
+  # -- Economics Actions (Component 14) --------------------------------
+  economics:estimate:
+    label: "Estimate exact micro-USD cost before dispatch"
+    category: agent_action
+    parents: []
+    children: [economics:reserve]
+    constraints: []
+    agent_permission: ["*"]
+
+  economics:reserve:
+    label: "Reserve micro-USD budget across hierarchical scopes"
+    category: agent_action
+    parents: [economics:estimate]
+    children: [economics:settle, economics:release]
+    constraints: []
+    agent_permission: ["*"]
+
+  economics:settle:
+    label: "Settle actual provider usage micro-USD against reservation"
+    category: output
+    parents: [economics:reserve]
+    children: []
+    constraints: []
+    agent_permission: ["*"]
+
+  economics:release:
+    label: "Release unused reservation after pre-call deny or transport error"
+    category: agent_action
+    parents: [economics:reserve]
+    children: []
+    constraints: []
+    agent_permission: ["*"]
+
+  economics:x402:verify:
+    label: "Verify signed HTTP 402 payment authorization with replay protection"
+    category: agent_action
+    parents: []
+    children: [economics:x402:settle, economics:x402:close]
+    constraints: []
+    agent_permission: ["*"]
+
+  economics:x402:settle:
+    label: "Settle verified x402 payment batch against scanned HTTPS facilitator"
+    category: output
+    parents: [economics:x402:verify]
+    children: [economics:x402:close]
+    constraints: []
+    agent_permission: ["*"]
+
+  economics:x402:close:
+    label: "Settle remaining debt and close x402 agent session"
+    category: agent_action
+    parents: [economics:x402:verify]
+    children: []
+    constraints: []
+    agent_permission: ["*"]
+
+  economics:budget:reset:
+    label: "System period rollover reset for economics budgets"
+    category: system_event
+    parents: []
+    children: []
+    constraints: []
+    agent_permission: ["*"]
+
 # ---------------------------------------------------------------------------
 # Agent Interest Registration (default)
 # ---------------------------------------------------------------------------

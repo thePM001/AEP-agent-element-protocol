@@ -242,6 +242,7 @@ dependencies = [
  "aep-base-node",
  "aep-base-node-pulse",
  "aep-dock-post-beat-collect",
+ "aep-economics",
  "aep-evidence-ledger",
  "aep-intent-ledger",
  "aep-lattice-channel",
@@ -321,6 +322,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-economics"
+version = "2.9.0"
+dependencies = [
+ "aep-admit",
+ "aep-agentmesh",
+ "aep-dynaep",
+ "aep-egress-address",
+ "aep-evidence-ledger",
+ "aep-gap",
+ "aep-kernel-types",
+ "aep-lattice-crypto",
+ "aep-scanners",
+ "clap",
+ "hex",
+ "proptest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aep-ede"
 version = "2.9.0"
 dependencies = [
@@ -358,6 +383,7 @@ dependencies = [
  "aep-caw-runtime",
  "aep-covenant",
  "aep-dynaep",
+ "aep-economics",
  "aep-envelope",
  "aep-evaluation-chain",
  "aep-evidence-ledger",
@@ -567,6 +593,7 @@ dependencies = [
 name = "aep-model-gateway"
 version = "2.9.0"
 dependencies = [
+ "aep-economics",
  "aep-egress-address",
  "aep-lattice-gated-fetch",
  "axum",

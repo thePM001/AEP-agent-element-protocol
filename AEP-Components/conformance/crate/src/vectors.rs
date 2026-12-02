@@ -29,6 +29,7 @@ pub const SUITES: &[&str] = &[
     "dock-deny",
     "dock-request",
     "dock-socket",
+    "economics-governance",
     "evidence-ledger-helix",
     "intent-ledger-geometry",
     "mesh-mode",
@@ -729,6 +730,124 @@ fn evidence_ledger_helix(case: &Case) -> Result<Value, String> {
     }
 }
 
+fn economics_governance(case: &Case) -> Result<Value, String> {
+    let kind = case
+        .input
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("{}: missing kind", case.id))?;
+    match kind {
+        "exact_usage_cost" => {
+            let provider = case.input["provider"].as_str().unwrap_or("");
+            let model = case.input["model"].as_str().unwrap_or("");
+            let p_usd = case.input["prompt_usd_per_m"].as_f64().unwrap_or(0.0);
+            let c_usd = case.input["completion_usd_per_m"].as_f64().unwrap_or(0.0);
+            let cr_usd = case.input["cache_read_usd_per_m"].as_f64();
+            let cw_usd = case.input["cache_write_usd_per_m"].as_f64();
+            let price =
+                aep_economics::ModelPrice::from_usd_per_million(p_usd, c_usd, cr_usd, cw_usd)
+                    .map_err(|e| format!("{}: {e}", case.id))?;
+            let entry = aep_economics::PriceCatalogEntry {
+                provider: provider.to_string(),
+                model: model.to_string(),
+                price,
+                context_window: None,
+                max_output_tokens: None,
+                capabilities: Vec::new(),
+            };
+            let est = aep_economics::estimate_cost_from_usage(
+                case.input["input_tokens"].as_u64().unwrap_or(0),
+                case.input["output_tokens"].as_u64().unwrap_or(0),
+                case.input["cache_read_tokens"].as_u64().unwrap_or(0),
+                case.input["cache_write_tokens"].as_u64().unwrap_or(0),
+                &entry,
+            );
+            Ok(json!({
+                "prompt_micro_usd": est.prompt_micro_usd.raw() as u64,
+                "completion_micro_usd": est.completion_micro_usd.raw() as u64,
+                "cache_read_micro_usd": est.cache_read_micro_usd.raw() as u64,
+                "cache_write_micro_usd": est.cache_write_micro_usd.raw() as u64,
+                "total_micro_usd": est.total_micro_usd.raw() as u64,
+                "formatted_usd": est.total_micro_usd.format_usd(),
+            }))
+        }
+        "unknown_model_lookup" => {
+            let catalog = aep_economics::PriceCatalog::default();
+            let provider = case.input["provider"].as_str().unwrap_or("");
+            let model = case.input["model"].as_str().unwrap_or("");
+            Ok(json!({ "allowed": catalog.resolve_strict(provider, model).is_ok() }))
+        }
+        "facilitator_url_guard" => {
+            let url = case.input["url"].as_str().unwrap_or("");
+            Ok(json!({ "allowed": aep_economics::validate_facilitator_url(url).is_ok() }))
+        }
+        "x402_challenge_scan" => {
+            let header = case.input["header"].as_str().unwrap_or("");
+            Ok(json!({ "allowed": aep_economics::parse_payment_required_header(header).is_ok() }))
+        }
+        "billing_redaction" => {
+            let text = case.input["text"].as_str().unwrap_or("");
+            let scrubbed = aep_economics::redact_billing_text(text);
+            Ok(json!({ "leaks_secret": scrubbed.contains("super-secret-token-99999") }))
+        }
+        "dynaep_causal_order" => {
+            let seq = case.input["sequence"]
+                .as_array()
+                .ok_or_else(|| format!("{}: missing sequence", case.id))?;
+            let mut guard = aep_economics::EconomicsDynAepGuard::new(
+                "sess-conf",
+                10_000,
+                &[String::from("agent-conf")],
+            );
+            let mut all_allowed = true;
+            for step in seq {
+                let path = step.as_str().unwrap_or("");
+                if guard
+                    .evaluate_and_apply(path, "agent-conf", 10_000, json!({}))
+                    .is_err()
+                {
+                    all_allowed = false;
+                    break;
+                }
+            }
+            Ok(json!({ "all_allowed": all_allowed }))
+        }
+        "x402_idempotency_key" => {
+            let sid = case.input["session_id"].as_str().unwrap_or("");
+            let seq = case.input["batch_seq"].as_u64().unwrap_or(0);
+            let amt = case.input["amount_micro_usd"].as_u64().unwrap_or(0);
+            let ids: Vec<String> = case.input["payment_ids"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let k1 = aep_economics::compute_settlement_idempotency_key(
+                sid,
+                seq,
+                aep_economics::MicroUsd::new(amt as u128),
+                &ids,
+            );
+            let k2 = aep_economics::compute_settlement_idempotency_key(
+                sid,
+                seq,
+                aep_economics::MicroUsd::new(amt as u128),
+                &ids,
+            );
+            Ok(json!({
+                "key_len": k1.len(),
+                "deterministic": k1 == k2
+            }))
+        }
+        other => Err(format!(
+            "{}: unknown economics-governance kind {other}",
+            case.id
+        )),
+    }
+}
+
 fn base_node_pulse(case: &Case) -> Result<Value, String> {
     use aep_base_node_pulse::{
         check_stamp_window, fate_at, freeze_temporal_snapshot_dual, hold_age_ms, CapsuleFate,
@@ -848,6 +967,7 @@ pub fn kernel_answer(case: &Case) -> Result<Value, String> {
         "dock-request" => dock_request(case),
         "dock-answer" => dock_answer(case),
         "dock-deny" => dock_deny(case),
+        "economics-governance" => economics_governance(case),
         "evidence-ledger-helix" => evidence_ledger_helix(case),
         "intent-ledger-geometry" => intent_ledger_geometry(case),
         "mesh-mode" => mesh_mode(case),

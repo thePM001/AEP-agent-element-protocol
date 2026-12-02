@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aep.newlisbon.agency/schemas/economics-policy-v1.json",
+  "title": "AEP 2.9 Economics Policy Extension v1",
+  "type": "object",
+  "required": [
+    "deny_unknown_model",
+    "strict_audit",
+    "caps_micro_usd",
+    "velocity",
+    "governed_block_guard",
+    "x402_max_unsettled_micro_usd"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "deny_unknown_model": { "type": "boolean" },
+    "strict_audit": { "type": "boolean" },
+    "caps_micro_usd": {
+      "type": "object",
+      "required": ["per_request", "per_session", "per_agent", "per_workspace"],
+      "additionalProperties": false,
+      "properties": {
+        "per_request": { "type": "integer", "minimum": 1 },
+        "per_session": { "type": "integer", "minimum": 1 },
+        "per_agent": { "type": "integer", "minimum": 1 },
+        "per_workspace": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "velocity": {
+      "type": "object",
+      "required": ["window_ms", "max_spend_micro_usd", "max_calls"],
+      "additionalProperties": false,
+      "properties": {
+        "window_ms": { "type": "integer", "minimum": 1 },
+        "max_spend_micro_usd": { "type": "integer", "minimum": 1 },
+        "max_calls": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "governed_block_guard": {
+      "type": "object",
+      "required": ["max_consecutive_blocks", "cooldown_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "max_consecutive_blocks": { "type": "integer", "minimum": 1 },
+        "cooldown_ms": { "type": "integer", "minimum": 1000 }
+      }
+    },
+    "x402_max_unsettled_micro_usd": { "type": "integer", "minimum": 1 }
+  }
+}

@@ -1,6 +1,8 @@
 /**
  * Economics hooks for GovernedModelGateway pre/post dispatch,
- * recovery budget reservation, latency tracking and spend/health separation.
+ * unknown-model DENY-on-miss guard, Evidence Ledger audit sink,
+ * dynAEP causal guard, exact-match cache, recovery budget reservation,
+ * latency tracking and spend/health separation.
  */
 
 import type {
@@ -9,13 +11,16 @@ import type {
   ModelResponse,
   TokenUsage,
 } from "../../model-gateway/lib/types.js";
-import type { PriceCatalog } from "./pricing.js";
-import type { BudgetEnforcer } from "./budget.js";
-import type { ConcurrencyLimiter } from "./concurrency.js";
-import type { FallbackManager } from "./fallback.js";
+import type { EconomicsAuditSink } from "./audit-ledger.js";
 import type { BalanceEngine } from "./balance.js";
+import type { BudgetEnforcer } from "./budget.js";
+import type { ExactResponseCache } from "./cache.js";
+import type { ConcurrencyLimiter } from "./concurrency.js";
+import { estimateCost, estimateCostFromUsage, estimateTokens, totalMicroUsd } from "./cost-estimator.js";
+import type { EconomicsDynAepGuard } from "./dynaep-guard.js";
+import type { FallbackManager } from "./fallback.js";
 import type { ModelMapper } from "./model-mapping.js";
-import { estimateCost, estimateCostFromUsage, estimateTokens } from "./cost-estimator.js";
+import type { PriceCatalog } from "./pricing.js";
 import type { CostEstimate } from "./types.js";
 
 export interface EconomicsGatewayDeps {
@@ -26,7 +31,13 @@ export interface EconomicsGatewayDeps {
   balance?: BalanceEngine;
   modelMapper?: ModelMapper;
   costEstimateEnabled?: boolean;
+  /** Enforce DENY on miss when requested (provider, model) is absent from PriceCatalog. */
+  denyUnknownModel?: boolean;
   budgetScope?: string;
+  agentId?: string;
+  auditSink?: EconomicsAuditSink;
+  dynAepGuard?: EconomicsDynAepGuard;
+  responseCache?: ExactResponseCache;
 }
 
 export interface EconomicsPrecheckResult {
@@ -55,6 +66,10 @@ export class EconomicsGatewayHooks {
     return this.deps.modelMapper;
   }
 
+  getResponseCache(): ExactResponseCache | undefined {
+    return this.deps.responseCache;
+  }
+
   isProviderHealthy(provider: string): boolean {
     if (!this.deps.fallback) return true;
     this.deps.fallback.registerProvider(provider);
@@ -70,19 +85,29 @@ export class EconomicsGatewayHooks {
     config: ModelConfig,
     options?: { skipHealthCheck?: boolean },
   ): Promise<EconomicsPrecheckResult> {
-    const { budget, concurrency, fallback, priceCatalog, costEstimateEnabled, budgetScope } =
-      this.deps;
+    const {
+      budget,
+      concurrency,
+      fallback,
+      priceCatalog,
+      costEstimateEnabled,
+      denyUnknownModel,
+      budgetScope,
+      agentId,
+      auditSink,
+      dynAepGuard,
+    } = this.deps;
 
     budget?.maybeResetPeriod();
 
     if (concurrency) {
-      await concurrency.acquire();
+      await concurrency.acquire(agentId !== undefined ? { agentId } : undefined);
     }
 
     const provider = config.provider;
     fallback?.registerProvider(provider);
     if (!options?.skipHealthCheck && fallback && !fallback.isHealthy(provider)) {
-      concurrency?.release();
+      concurrency?.release(agentId);
       throw new Error(`Provider '${provider}' is unhealthy (economics fallback)`);
     }
 
@@ -90,43 +115,96 @@ export class EconomicsGatewayHooks {
       return {};
     }
 
-    const priceEntry = priceCatalog.lookup(provider, request.model ?? config.model);
+    const model = request.model ?? config.model;
+    const priceEntry = priceCatalog.lookup(provider, model);
     if (!priceEntry) {
+      if (denyUnknownModel) {
+        concurrency?.release(agentId);
+        auditSink?.emit({
+          kind: "economics:budget_deny",
+          actorId: agentId ?? budgetScope ?? "default",
+          metadata: { provider, model, reason: "unknown_model_pricing" },
+        });
+        throw new Error(`Unknown model pricing (DENY on miss): ${provider}/${model}`);
+      }
       return {};
+    }
+
+    const actor = agentId ?? budgetScope ?? "default";
+    if (dynAepGuard) {
+      const estCheck = dynAepGuard.evaluateAndApply(
+        "economics:estimate",
+        actor,
+        dynAepGuard.getBridgeTsMs(),
+      );
+      if (!estCheck.allowed) {
+        concurrency?.release(agentId);
+        throw new Error(`dynAEP denied economics:estimate: ${estCheck.reasons.join("; ")}`);
+      }
     }
 
     const promptText = request.messages.map((m) => m.content).join("\n");
     const estimate = estimateCost({
       prompt_text: promptText,
       provider,
-      model: request.model ?? config.model,
+      model,
       price_entry: priceEntry,
     });
 
     if (budget) {
-      // Reserve on preDispatch (checkAndRecord) to close TOCTOU vs check-only.
+      if (dynAepGuard) {
+        const resCheck = dynAepGuard.evaluateAndApply(
+          "economics:reserve",
+          actor,
+          dynAepGuard.getBridgeTsMs(),
+        );
+        if (!resCheck.allowed) {
+          concurrency?.release(agentId);
+          throw new Error(`dynAEP denied economics:reserve: ${resCheck.reasons.join("; ")}`);
+        }
+      }
       const status =
         typeof budget.checkAndRecord === "function"
           ? budget.checkAndRecord(estimate, budgetScope)
           : budget.check(estimate, budgetScope);
       if (!status.allowed) {
-        concurrency?.release();
+        concurrency?.release(agentId);
+        auditSink?.emit({
+          kind: "economics:budget_deny",
+          actorId: actor,
+          estimate,
+          amountMicroUsd: totalMicroUsd(estimate),
+          metadata: { reason: status.reason ?? "Budget denied model call" },
+        });
         throw new Error(status.reason ?? "Budget denied model call");
       }
+      if (status.warning) {
+        auditSink?.emit({
+          kind: "economics:budget_warn",
+          actorId: actor,
+          estimate,
+          amountMicroUsd: totalMicroUsd(estimate),
+          metadata: { consumed_ratio: status.consumed_ratio },
+        });
+      }
+      auditSink?.emit({
+        kind: "economics:reserve",
+        actorId: actor,
+        estimate,
+        amountMicroUsd: totalMicroUsd(estimate),
+        metadata: { provider, model },
+      });
       return { estimate, budgetWarning: status.warning, reserved: true };
     }
 
     return { estimate };
   }
 
-  /**
-   * Reserves budget for an additional recovery retry without acquiring a second concurrency permit.
-   */
   reserveAdditionalCall(
     request: ModelRequest,
     config: ModelConfig,
   ): EconomicsPrecheckResult {
-    const { budget, priceCatalog, costEstimateEnabled, budgetScope } = this.deps;
+    const { budget, priceCatalog, costEstimateEnabled, denyUnknownModel, budgetScope } = this.deps;
     if (!costEstimateEnabled || !priceCatalog || !budget) {
       return {};
     }
@@ -134,6 +212,9 @@ export class EconomicsGatewayHooks {
     const model = request.model ?? config.model;
     const priceEntry = priceCatalog.lookup(config.provider, model);
     if (!priceEntry) {
+      if (denyUnknownModel) {
+        throw new Error(`Unknown model pricing (DENY on miss): ${config.provider}/${model}`);
+      }
       return {};
     }
     const promptText = request.messages.map((m) => m.content).join("\n");
@@ -153,21 +234,18 @@ export class EconomicsGatewayHooks {
     return { estimate, budgetWarning: status.warning, reserved: true };
   }
 
-  /** Releases an additional reservation (e.g. a failed recovery attempt). */
   releaseAdditionalReservation(precheck: EconomicsPrecheckResult | undefined): void {
     this.releaseReservation(precheck);
   }
 
-  /**
-   * Charge the actual usage. Pass the preDispatch result so a reserved estimate is
-   * released first; without it the reservation and the actual usage are both charged.
-   */
   recordSuccess(
     response: ModelResponse,
     config: ModelConfig,
     precheck?: EconomicsPrecheckResult,
   ): void {
-    const { budget, fallback, concurrency, priceCatalog, budgetScope } = this.deps;
+    const { budget, fallback, concurrency, priceCatalog, budgetScope, agentId, auditSink, dynAepGuard } =
+      this.deps;
+    const actor = agentId ?? budgetScope ?? "default";
 
     if (priceCatalog && budget) {
       const priceEntry = priceCatalog.lookup(config.provider, response.model);
@@ -181,26 +259,33 @@ export class EconomicsGatewayHooks {
         );
         this.releaseReservation(precheck);
         budget.record(actual, budgetScope);
+        budget.recordCleanCompletion?.(budgetScope);
+        if (dynAepGuard) {
+          dynAepGuard.evaluateAndApply("economics:settle", actor, dynAepGuard.getBridgeTsMs());
+        }
+        auditSink?.emit({
+          kind: "economics:settle",
+          actorId: actor,
+          estimate: actual,
+          amountMicroUsd: totalMicroUsd(actual),
+          metadata: { provider: config.provider, model: response.model, governed_block: false },
+        });
       }
     }
 
     this.deps.balance?.recordLatency(config.provider, response.latencyMs);
     fallback?.recordSuccess(config.provider);
-    concurrency?.release();
+    concurrency?.release(agentId);
   }
 
-  /**
-   * Settles a completed provider response that was subsequently blocked by output
-   * governance (policy forbidden pattern or hard scanner finding).
-   * Actual provider tokens were consumed and MUST be charged to budget, while the
-   * provider transport succeeded and MUST NOT be penalized in FallbackManager.
-   */
   recordGovernedBlock(
     response: ModelResponse,
     config: ModelConfig,
     precheck?: EconomicsPrecheckResult,
   ): void {
-    const { budget, fallback, concurrency, priceCatalog, budgetScope } = this.deps;
+    const { budget, fallback, concurrency, priceCatalog, budgetScope, agentId, auditSink } =
+      this.deps;
+    const actor = agentId ?? budgetScope ?? "default";
 
     if (priceCatalog && budget) {
       const priceEntry = priceCatalog.lookup(config.provider, response.model);
@@ -214,19 +299,27 @@ export class EconomicsGatewayHooks {
         );
         this.releaseReservation(precheck);
         budget.record(actual, budgetScope);
+        const tripped = budget.recordGovernedBlock?.(budgetScope) ?? false;
+        auditSink?.emit({
+          kind: tripped ? "economics:governed_block_trip" : "economics:settle",
+          actorId: actor,
+          estimate: actual,
+          amountMicroUsd: totalMicroUsd(actual),
+          metadata: {
+            provider: config.provider,
+            model: response.model,
+            governed_block: true,
+            breaker_tripped: tripped,
+          },
+        });
       }
     }
 
     this.deps.balance?.recordLatency(config.provider, response.latencyMs);
     fallback?.recordSuccess(config.provider);
-    concurrency?.release();
+    concurrency?.release(agentId);
   }
 
-  /**
-   * Settle a stream that reached the provider. When actual stream token usage was
-   * captured, settle exact usage against the preDispatch reservation; otherwise keep
-   * the reserved estimate as the charge and return the concurrency permit.
-   */
   recordStreamComplete(
     config: ModelConfig,
     usage?: TokenUsage,
@@ -234,32 +327,37 @@ export class EconomicsGatewayHooks {
     precheck?: EconomicsPrecheckResult,
     latencyMs?: number,
   ): void {
-    const { budget, fallback, concurrency, priceCatalog, budgetScope } = this.deps;
+    const { budget, fallback, concurrency, priceCatalog, budgetScope, agentId, auditSink } =
+      this.deps;
     if (usage && priceCatalog && budget) {
-      const priceEntry = priceCatalog.lookup(config.provider, model ?? config.model);
+      const resolvedModel = model ?? config.model;
+      const priceEntry = priceCatalog.lookup(config.provider, resolvedModel);
       if (priceEntry) {
         const actual = estimateCostFromUsage(
           usage.inputTokens,
           usage.outputTokens,
           config.provider,
-          model ?? config.model,
+          resolvedModel,
           priceEntry,
         );
         this.releaseReservation(precheck);
         budget.record(actual, budgetScope);
+        auditSink?.emit({
+          kind: "economics:settle",
+          actorId: agentId ?? budgetScope ?? "default",
+          estimate: actual,
+          amountMicroUsd: totalMicroUsd(actual),
+          metadata: { provider: config.provider, model: resolvedModel, stream: true },
+        });
       }
     }
     if (latencyMs !== undefined) {
       this.deps.balance?.recordLatency(config.provider, latencyMs);
     }
     fallback?.recordSuccess(config.provider);
-    concurrency?.release();
+    concurrency?.release(agentId);
   }
 
-  /**
-   * Records a transport/provider failure for one fallback candidate without releasing
-   * the caller's concurrency permit (used mid-fallback before trying the next provider).
-   */
   recordProviderErrorOnly(config: ModelConfig, err: unknown): void {
     if (err instanceof Error && /rate limit|429/i.test(err.message)) {
       this.deps.fallback?.recordRateLimit(config.provider);
@@ -268,7 +366,6 @@ export class EconomicsGatewayHooks {
     }
   }
 
-  /** Pass the preDispatch result so a reserved estimate is returned to the budget. */
   recordFailure(config: ModelConfig, err: unknown, precheck?: EconomicsPrecheckResult): void {
     this.releaseReservation(precheck);
     if (err instanceof Error && /rate limit|429/i.test(err.message)) {
@@ -276,19 +373,24 @@ export class EconomicsGatewayHooks {
     } else {
       this.deps.fallback?.recordError(config.provider);
     }
-    this.deps.concurrency?.release();
+    this.deps.concurrency?.release(this.deps.agentId);
   }
 
-  /** Releases budget reservation and concurrency permit when a pre-dispatch gate denies before provider I/O. */
   releasePreCallDeny(precheck?: EconomicsPrecheckResult): void {
     this.releaseReservation(precheck);
-    this.deps.concurrency?.release();
+    this.deps.concurrency?.release(this.deps.agentId);
   }
 
   private releaseReservation(precheck: EconomicsPrecheckResult | undefined): void {
-    const { budget, budgetScope } = this.deps;
+    const { budget, budgetScope, agentId, auditSink } = this.deps;
     if (!budget || !precheck?.reserved || !precheck.estimate) return;
     budget.release(precheck.estimate, budgetScope);
+    auditSink?.emit({
+      kind: "economics:release",
+      actorId: agentId ?? budgetScope ?? "default",
+      estimate: precheck.estimate,
+      amountMicroUsd: totalMicroUsd(precheck.estimate),
+    });
   }
 
   estimateRequestCost(request: ModelRequest, config: ModelConfig): CostEstimate | null {

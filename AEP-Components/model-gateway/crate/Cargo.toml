@@ -17,6 +17,7 @@ name = "aep-model-gateway"
 path = "src/main.rs"
 
 [dependencies]
+aep-economics = { path = "../../economics/crate" }
 aep-egress-address = { path = "../../egress-address/crate" }
 aep-lattice-gated-fetch = { path = "../../lattice-gated-fetch/crate" }
 axum.workspace = true

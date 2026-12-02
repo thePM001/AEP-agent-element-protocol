@@ -1,0 +1,42 @@
+[package]
+name = "aep-economics"
+description = "AEP 2.9 Component 14 Economics: exact integer micro-USD accounting, durable WAL hierarchical/velocity budgets, hardened HTTP 402 x402 with Ed25519/ML-DSA-65 AgentMesh verification, Evidence Ledger Double-Helix audit, Scanners SSRF/redaction/DoW guards, dynAEP causal/temporal lattice checks, GAP v1.3 collect-all Admit walls, sliding-window fallback, deterministic cost/latency routing, fair concurrency, exact-match cache and standalone CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "aep_economics"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aep-economics"
+path = "src/main.rs"
+
+[dependencies]
+aep-admit = { path = "../../admit/crate" }
+aep-agentmesh = { path = "../../agentmesh/crate" }
+aep-dynaep = { path = "../../dynAEP/crate" }
+aep-egress-address = { path = "../../egress-address/crate" }
+aep-evidence-ledger = { path = "../../evidence-ledger/crate" }
+aep-gap = { path = "../../gap/crate" }
+aep-kernel-types = { path = "../../kernel-types/crate" }
+aep-lattice-crypto = { path = "../../lattice-crypto/crate" }
+aep-scanners = { path = "../../scanners/crate" }
+clap.workspace = true
+hex.workspace = true
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+
+[lints]
+workspace = true

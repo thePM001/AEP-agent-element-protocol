@@ -15,6 +15,7 @@ aep-base-node-pulse = { path = "../../../AEP-Components/base-node-pulse/crate" }
 aep-caw-runtime = { path = "../../../AEP-CAWs-RustGvisor/aep-caw-runtime" }
 aep-covenant = { path = "../../../AEP-Components/covenant/crate" }
 aep-dynaep = { path = "../../../AEP-Components/dynAEP/crate" }
+aep-economics = { path = "../../../AEP-Components/economics/crate" }
 aep-envelope = { path = "../../../AEP-Components/envelope/crate" }
 aep-evaluation-chain = { path = "../../../AEP-Components/evaluation-chain/crate" }
 aep-evidence-ledger = { path = "../../../AEP-Components/evidence-ledger/crate" }

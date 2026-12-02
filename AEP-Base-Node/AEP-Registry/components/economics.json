@@ -4,46 +4,82 @@
   "version": "2.9.0",
   "kind": "regulation",
   "path": "AEP-Components/economics/",
-  "description": "Pricing, budget caps, cost estimation, X402 nanopayments.",
-  "requires": [],
+  "description": "Exact integer micro-USD cost estimation, durable WAL hierarchical/velocity budgets, hardened HTTP 402 x402 nanopayments, Evidence Ledger audit, Scanners SSRF/redaction guards, dynAEP causal/temporal enforcement and GAP v1.3 collect-all Admit walls.",
+  "requires": [
+    "evidence-ledger",
+    "gap-runtime-scanners",
+    "dynaep-core",
+    "admit",
+    "gap",
+    "egress-address"
+  ],
   "capabilities": [
     "economics:budget",
     "economics:pricing",
     "economics:x402",
-    "economics:cost-estimate"
+    "economics:cost-estimate",
+    "economics:velocity",
+    "economics:admit-walls",
+    "economics:evidence-audit",
+    "economics:response-cache"
   ],
-  "actions": [],
+  "actions": [
+    { "id": "economics:estimate", "description": "Compute a pre-call exact integer micro-USD cost estimate after scanner normalization." },
+    { "id": "economics:reserve", "description": "Reserve budget across hierarchical, velocity and governed-block caps with WAL durability." },
+    { "id": "economics:settle", "description": "Reconcile actual call cost against a reservation and emit an Evidence Ledger spend entry." },
+    { "id": "economics:release", "description": "Release an unused budget reservation back to available balance." },
+    { "id": "economics:x402:verify", "description": "Verify an x402 HTTP 402 payment authorization, signature, facilitator URL and replay nonce." },
+    { "id": "economics:x402:settle", "description": "Settle a verified x402 payment under exact, upto or batch-settlement with idempotency." },
+    { "id": "economics:x402:close", "description": "Close an x402 payment session and settle remaining accrued spend." },
+    { "id": "economics:budget:reset", "description": "Reset a scoped budget ledger with mandatory Evidence Ledger audit trail." }
+  ],
   "setup_hooks": [
     {
       "id": "budget_policy",
-      "policy_section": "budget",
+      "policy_section": "economics",
       "default": {
-        "enabled": false,
-        "daily_cap_usd": 50
+        "enabled": true,
+        "daily_cap_usd": 50,
+        "deny_unknown_model": true,
+        "strict_audit": true
       }
     }
   ],
   "resource_requirements": {
     "min_memory_mb": 32,
     "min_disk_mb": 10,
-    "requires_internet": true,
+    "requires_internet": false,
     "gpu_required": false
   },
   "cca": {
-    "summary": "Token cost control, provider balancing, HTTP 402 nanopayments.",
+    "summary": "Exact micro-USD cost control, durable hierarchical budgets, deterministic cost/latency routing, HTTP 402 nanopayments and Evidence Ledger / Scanners / dynAEP / Admit integration.",
     "use_when": [
       "cloud LLM cost control",
-      "multi-provider routing",
-      "micropayments"
+      "multi-provider cost and latency routing",
+      "x402 nanopayments with replay protection",
+      "tamper-evident spend auditing"
     ],
     "avoid_when": [
-      "fully offline with no cost tracking"
+      "fully offline with no cost or quota tracking"
     ],
-    "pairs_with": []
+    "pairs_with": [
+      "model-gateway",
+      "evidence-ledger",
+      "gap-runtime-scanners",
+      "dynaep-core",
+      "admit",
+      "gap",
+      "agentmesh",
+      "egress-address"
+    ]
   },
   "implementation": {
+    "crate": "AEP-Components/economics/crate/",
+    "cli": "aep-economics",
     "barrel": "AEP-Components/economics/lib/index.ts",
-    "x402": "AEP-Components/economics/lib/x402.ts"
+    "x402": "AEP-Components/economics/lib/x402.ts",
+    "policy": "AEP-Policy-System/reference/economics.gap",
+    "schema": "AEP-Base-Node/AEP-Registry/schemas/economics-policy-v1.json"
   },
-  "role": "companion"
+  "role": "normative"
 }

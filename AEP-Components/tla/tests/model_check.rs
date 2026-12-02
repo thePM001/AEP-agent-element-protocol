@@ -5,11 +5,12 @@
 use aep_tla_verify::tlc::{self, Outcome};
 use std::path::{Path, PathBuf};
 
-const MODELS: [(&str, &str); 12] = [
+const MODELS: [(&str, &str); 13] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
     ("DockPulse", "DockPulse.tla"),
+    ("EconomicsGovernance", "specs/EconomicsGovernance.tla.md"),
     ("EdeLifecycle", "specs/EdeLifecycle.tla.md"),
     ("GraphEngine", "specs/GraphEngine.tla.md"),
     ("LastApplied", "LastApplied.tla"),
@@ -346,8 +347,29 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
+        // 27-28: EconomicsGovernance
+        (
+            "EconomicsGovernance",
+            "specs/EconomicsGovernance.tla.md",
+            "EconomicsReserveOverCap",
+            vec![(
+                "  /\\ spent + verifiedAmt + a <= Cap\n",
+                "  /\\ spent + verifiedAmt + a <= Cap + 1\n",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "EconomicsGovernance",
+            "specs/EconomicsGovernance.tla.md",
+            "EconomicsSettleWithoutAudit",
+            vec![(
+                "  /\\ auditCount' = auditCount + 1\n  /\\ settledCount' = settledCount + 1\n  /\\ UNCHANGED <<usedNonces, verifiedAmt, scannerClean>>",
+                "  /\\ settledCount' = settledCount + 1\n  /\\ UNCHANGED <<usedNonces, verifiedAmt, scannerClean, auditCount>>",
+            )],
+            "tlc-safety",
+        ),
     ];
-    assert_eq!(cases.len(), 26);
+    assert_eq!(cases.len(), 28);
     for (base_name, base_rel, mutant_name, edits, reason) in cases {
         assert_eq!(
             mutant(base_name, base_rel, mutant_name, &edits),
