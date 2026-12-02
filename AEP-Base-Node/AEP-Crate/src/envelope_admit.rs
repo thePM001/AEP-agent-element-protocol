@@ -73,8 +73,47 @@ pub fn load_live_entry_from_paths(
     Err(BaseNodeError::LatticeYamlMissing)
 }
 
+/// Public `process_sealed` entry point: evaluates Admit with `AgentControlHub` enforcement
+/// resolved from `AEP_GAP_ROOT` (or default `AEP-Components/gap`, DENY on miss when missing
+/// or unauthorized) so no public entry point bypasses Hub permissions (AEP-SEC-010 WP2).
 pub fn admit_sealed_payload(live: &mut LiveEntry, plaintext: &[u8]) -> Result<(), BaseNodeError> {
-    match admit_sealed_payload_report(live, plaintext, &LiveDockContext::unit_open()) {
+    let hub = aep_agent_control_hub::AgentControlHub::load_from_gap(
+        &aep_agent_control_hub::resolve_gap_root(),
+    )
+    .unwrap_or_else(|_| aep_agent_control_hub::AgentControlHub::empty());
+    admit_sealed_payload_with_hub(live, plaintext, &hub)
+}
+
+/// Evaluate Admit for a sealed payload against an explicit `AgentControlHub` (DENY on miss).
+pub fn admit_sealed_payload_with_hub(
+    live: &mut LiveEntry,
+    plaintext: &[u8],
+    hub: &aep_agent_control_hub::AgentControlHub,
+) -> Result<(), BaseNodeError> {
+    let (agent_id, action_path) = serde_json::from_slice::<Value>(plaintext)
+        .ok()
+        .map(|val| {
+            let agent = val
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let action = val
+                .get("action_path")
+                .or_else(|| val.get("action"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            (agent, action)
+        })
+        .unwrap_or_default();
+    let hub_permitted =
+        !agent_id.is_empty() && !action_path.is_empty() && hub.agent_may(&agent_id, &action_path);
+    let mut dock = LiveDockContext::unit_open().with_hub_permission(hub_permitted);
+    if !agent_id.is_empty() {
+        dock.agent_id = agent_id;
+    }
+    match admit_sealed_payload_report(live, plaintext, &dock) {
         Ok(()) => Ok(()),
         Err(r) => Err(BaseNodeError::from(r)),
     }
@@ -235,8 +274,14 @@ mod tests {
     fn ping_with_action_path_allows() {
         let mut le = LiveEntry::from_yaml(yaml()).expect("yaml");
         le.set_clock_ms(1000000);
-        let body = br#"{"type":"PING","action_path":"root:ping","payload":{"ok":true},"timestamp":1000000,"target_id":"scene-a","_sequenceNumber":1}"#;
-        assert!(admit_sealed_payload(&mut le, body).is_ok());
+        let mut hub = aep_agent_control_hub::AgentControlHub::empty();
+        hub.permissions
+            .push(aep_agent_control_hub::HubAgentPermission {
+                agent_id: String::from("agent-a"),
+                action: String::from("root:ping"),
+            });
+        let body = br#"{"type":"PING","action_path":"root:ping","agent_id":"agent-a","payload":{"ok":true},"timestamp":1000000,"target_id":"scene-a","_sequenceNumber":1}"#;
+        assert!(admit_sealed_payload_with_hub(&mut le, body, &hub).is_ok());
     }
     #[test]
     fn denies_unknown_path() {
@@ -255,8 +300,36 @@ mod tests {
         le.snapshot
             .satisfied_actions
             .insert(String::from("root:ping"));
+        let mut hub = aep_agent_control_hub::AgentControlHub::empty();
+        hub.permissions
+            .push(aep_agent_control_hub::HubAgentPermission {
+                agent_id: String::from("agent-a"),
+                action: String::from("action:write"),
+            });
         let body = br#"{"type":"CUSTOM","action_path":"action:write","agent_id":"agent-a","payload":{"ok":true},"timestamp":1000000,"target_id":"scene-a","_sequenceNumber":1}"#;
-        assert!(admit_sealed_payload(&mut le, body).is_ok());
+        assert!(admit_sealed_payload_with_hub(&mut le, body, &hub).is_ok());
+    }
+    #[test]
+    fn aep_sec_010_process_sealed_enforces_hub_permissions() {
+        let mut le = LiveEntry::from_yaml(yaml()).expect("yaml");
+        le.set_clock_ms(1000000);
+        // Even though lattice YAML permits "*" on root:ping, process_sealed enforces
+        // AgentControlHub (DENY on miss) and refuses unauthorized callers.
+        let body = br#"{"type":"PING","action_path":"root:ping","agent_id":"ungranted-agent","payload":{"ok":true},"timestamp":1000000,"target_id":"scene-a","_sequenceNumber":1}"#;
+        let err = admit_sealed_payload(&mut le, body).expect_err("unauthorized caller must deny");
+        assert!(
+            err.to_string().contains("hub permission denied"),
+            "expected hub permission denied wall, got: {err}"
+        );
+        // With an explicit grant in AgentControlHub, admit_sealed_payload_with_hub allows.
+        let mut hub = aep_agent_control_hub::AgentControlHub::empty();
+        hub.permissions
+            .push(aep_agent_control_hub::HubAgentPermission {
+                agent_id: String::from("granted-agent"),
+                action: String::from("root:ping"),
+            });
+        let granted_body = br#"{"type":"PING","action_path":"root:ping","agent_id":"granted-agent","payload":{"ok":true},"timestamp":1000000,"target_id":"scene-a","_sequenceNumber":1}"#;
+        assert!(admit_sealed_payload_with_hub(&mut le, granted_body, &hub).is_ok());
     }
     #[test]
     fn skip_tests_are_gone() {

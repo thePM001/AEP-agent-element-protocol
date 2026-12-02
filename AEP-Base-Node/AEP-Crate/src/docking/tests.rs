@@ -3349,3 +3349,87 @@ fn bnp_f11_prune_held_digests_cleans_expired_rows() {
         assert!(crate::frame_digest_exists(&db, "fresh-digest").unwrap());
     }
 }
+
+#[test]
+fn aep_sec_010_i64_min_timestamp_denies_without_poisoning_live_entry() {
+    let (_dir, rt) = temp_runtime();
+    install_agent_manifest(&rt, "AG-PULSE", "sess-min-ts");
+    set_pulse_clock(&rt, 1_000_000);
+    let hostile = serde_json::json!({
+        "type": "PING",
+        "action_path": "root:ping",
+        "payload": {"ok": true},
+        "timestamp": i64::MIN,
+        "target_id": "scene-a",
+        "_sequenceNumber": 1,
+    })
+    .to_string();
+    let (_frame, bad_line) = build_test_frame(
+        &rt,
+        "ch-min-ts",
+        "AG-PULSE",
+        "sess-min-ts",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        hostile.as_bytes(),
+        1,
+    );
+    let enq = process_request(&rt, &DockingPort::ValidationEngine, &bad_line);
+    if enq.pending == Some(true) {
+        let digest = enq.digest.expect("digest");
+        set_pulse_clock(&rt, 1_000_000 + PULSE_MS);
+        pulse_beat(&rt);
+        let collected = process_request(
+            &rt,
+            &DockingPort::ValidationEngine,
+            &serde_json::json!({"collect": digest}).to_string(),
+        );
+        assert!(!collected.ok, "i64::MIN timestamp must DENY");
+        assert!(
+            collected.pending.is_none(),
+            "i64::MIN timestamp must settle as DENY, not stay pending: {collected:?}"
+        );
+        let deny = collected.deny.expect("deny report");
+        assert!(
+            deny.closed
+                .iter()
+                .any(|w| w.id == "time.authority" || w.id == "temporal:drift_exceeded"),
+            "expected temporal wall closure on i64::MIN, got: {deny:?}"
+        );
+    } else {
+        assert!(!enq.ok, "i64::MIN timestamp must DENY");
+    }
+    assert!(
+        rt.admit.live_entry.lock().is_ok(),
+        "live_entry mutex must never be poisoned by i64::MIN timestamp"
+    );
+    set_pulse_clock(&rt, 1_000_000);
+    let (_frame2, good_line) = build_test_frame(
+        &rt,
+        "ch-min-ts",
+        "AG-PULSE",
+        "sess-min-ts",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        admit_ok_payload(),
+        2,
+    );
+    let enq2 = process_request(&rt, &DockingPort::ValidationEngine, &good_line);
+    assert_eq!(
+        enq2.pending,
+        Some(true),
+        "valid frame must enqueue: {enq2:?}"
+    );
+    let digest2 = enq2.digest.expect("digest2");
+    set_pulse_clock(&rt, 1_000_000 + PULSE_MS);
+    pulse_beat(&rt);
+    let ok_resp = process_request(
+        &rt,
+        &DockingPort::ValidationEngine,
+        &serde_json::json!({"collect": digest2}).to_string(),
+    );
+    assert!(
+        ok_resp.ok,
+        "subsequent valid frame must succeed after i64::MIN DENY: {ok_resp:?}"
+    );
+}

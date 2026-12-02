@@ -543,6 +543,11 @@ pub fn stage(draft: &str, manifest_rel: &str) -> Report {
     let mut created = Vec::new();
     let made = t.create(&m.users, &|_| false, &mut created);
     rec.users = created;
+    if !rec.users.is_empty() {
+        if let Err(e) = write_record(&ctx.op, &rr, &rec, RECORD_SCHEMA) {
+            return fail(&ctx, &r, rec, "stage_record", &e);
+        }
+    }
     if let Err(e) = made {
         return fail(&ctx, &r, rec, "stage_users", &format!("users: {}", e));
     }
