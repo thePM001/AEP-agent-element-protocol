@@ -4,13 +4,13 @@ use crate::scanner::{ScannerId, ScannerPack};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Domain prefix for signed UCB ingest provenance (AEP29-UCB-003).
+/// Domain prefix for signed UCB ingest provenance.
 pub const PROVENANCE_SIGNATURE_CONTEXT: &str = "aep-ucb-provenance-v1";
 /// Maximum allowed clock skew (+/- 30 s) on signed provenance timestamps.
 pub const PROVENANCE_FRESHNESS_MS: u64 = 30_000;
-/// Maximum allowed JSON nesting depth for untrusted ingest payloads (AEP29-UCB-004).
+/// Maximum allowed JSON nesting depth for untrusted ingest payloads.
 pub const MAX_JSON_DEPTH: usize = 32;
-/// Maximum allowed JSON object keys across an ingest document (AEP29-UCB-004).
+/// Maximum allowed JSON object keys across an ingest document.
 pub const MAX_JSON_KEYS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +42,7 @@ impl Provenance {
 }
 
 /// Canonical byte message signed for strict cryptographic provenance verification
-/// (AEP29-UCB-003): `aep-ucb-provenance-v1|source|protocol|session_id|payload_sha256|timestamp_ms|nonce`.
+///: `aep-ucb-provenance-v1|source|protocol|session_id|payload_sha256|timestamp_ms|nonce`.
 pub fn provenance_signing_message(
     source: &str,
     protocol: &str,
@@ -120,7 +120,7 @@ pub struct IngestView<'a> {
 }
 
 /// Single closed perimeter predicate or scanner finding collected during ingest
-/// validation (AEP29-UCB-004).
+/// validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PredicateFailure {
     pub predicate: String,
@@ -419,7 +419,7 @@ fn check_pr(view: &IngestView<'_>, failures: &mut Vec<PredicateFailure>) {
     }
 }
 
-/// SHA-256 replay fingerprint of a canonical JSON payload (AEP-SEC-010 WP2: replaces
+/// SHA-256 replay fingerprint of a canonical JSON payload (replaces
 /// 32-bit rolling polynomial hash).
 pub fn binding_fingerprint(payload: &serde_json::Value) -> String {
     let mut h = Sha256::new();

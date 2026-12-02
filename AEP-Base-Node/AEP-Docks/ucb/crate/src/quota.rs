@@ -1,4 +1,4 @@
-//! Per-agent HTTP rate limiting and fair validator slot quotas (AEP29-UCB-003).
+//! Per-agent HTTP rate limiting and fair validator slot quotas.
 //!
 //! Prevents one flooding external agent from starving other tenants on the
 //! confined `aep-ucb-validate` subprocess pool or HTTP ingress surface.

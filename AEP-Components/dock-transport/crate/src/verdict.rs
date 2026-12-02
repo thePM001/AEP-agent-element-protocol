@@ -1,5 +1,5 @@
 //! Canonical dock answer wire shape and verdict classification shared by
-//! Base Node docking and UCB (AEP29-UCB-006).
+//! Base Node docking and UCB.
 
 use aep_wall_set_backpressure::DenyReport;
 use serde::{Deserialize, Serialize};

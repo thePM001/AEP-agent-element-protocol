@@ -1,5 +1,5 @@
 //! In-process ML-KEM-768 + ML-DSA-65 + AES-256-GCM frame sealing for native dock
-//! clients (AEP29-UCB-006), eliminating per-frame `aep-lattice-log` subprocess forks.
+//! clients, eliminating per-frame `aep-lattice-log` subprocess forks.
 
 use aep_lattice_channel::{build_frame_for_dock, frame_digest, DockingPort, LatticeChannelFrame};
 use aep_lattice_crypto::{KemKeypair, SignKeypair};
@@ -71,7 +71,7 @@ pub fn parse_docking_port(raw: &str) -> Result<DockingPort, String> {
 }
 
 /// Reject relative `AEP_LATTICE_LOG_BIN` override paths so callers cannot resolve
-/// an untrusted binary through `PATH` or working-directory traversal (AEP29-UCB-006).
+/// an untrusted binary through `PATH` or working-directory traversal.
 pub fn validate_lattice_log_bin_path(path: &Path) -> Result<&Path, String> {
     if !path.is_absolute() {
         return Err(format!(

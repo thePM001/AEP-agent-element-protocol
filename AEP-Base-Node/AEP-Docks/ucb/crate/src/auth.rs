@@ -481,7 +481,7 @@ mod tests {
         assert!(!dir.path().join("ucb-api-key.recovery.txt").is_file());
     }
 
-    /// AEP29-UCB-003: hot reload picks up key revocation and expiry without restarting aep-ucb.
+    /// hot reload picks up key revocation and expiry without restarting aep-ucb.
     #[test]
     fn auth_guard_hot_reloads_revoked_and_expired_keys() {
         let dir = tempdir().unwrap();

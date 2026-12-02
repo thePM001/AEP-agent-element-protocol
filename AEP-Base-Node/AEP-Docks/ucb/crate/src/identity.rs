@@ -94,7 +94,7 @@ pub fn load_did_trust_anchors(data_dir: &Path) -> DidTrustAnchors {
     anchors
 }
 
-/// Enforce live `did:aep` verification against `data_dir` trust anchors (AEP29-UCB-003).
+/// Enforce live `did:aep` verification against `data_dir` trust anchors.
 /// Returns a kernel-shape `DenyReport` when the DID is missing, tampered, expired or revoked.
 pub fn enforce_agent_did(data_dir: &Path, agent_id: &str) -> Result<(), DenyReport> {
     let anchors = load_did_trust_anchors(data_dir);

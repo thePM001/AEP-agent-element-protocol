@@ -1,4 +1,4 @@
-//! Optional Apalache + Z3 symbolic model checking backend (`AEP28-TLA-060`).
+//! Optional Apalache + Z3 symbolic model checking backend.
 //!
 //! Selected by `AEP_TLA_SOLVER` (`tlc`, `apalache` or `both`; default `tlc`) or
 //! `--solver`. Under `off` Apalache never runs; under `warn` a missing

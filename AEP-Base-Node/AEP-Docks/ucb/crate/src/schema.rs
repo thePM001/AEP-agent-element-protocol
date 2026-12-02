@@ -1,5 +1,5 @@
 //! Deterministic pure-Rust JSON Schema validator for UCB Reverse-API delegation
-//! (Paper 005 and UCB Security Grading Notes, AEP29-UCB-002).
+//! (Paper 005 and UCB Security Grading Notes).
 //!
 //! Evaluates schema constraints in collect-all mode with bounded recursion depth
 //! so external model outputs cannot bypass structural contracts or exhaust stack.

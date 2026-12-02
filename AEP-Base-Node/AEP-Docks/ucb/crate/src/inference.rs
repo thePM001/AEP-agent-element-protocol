@@ -65,7 +65,7 @@ pub fn resolve_inference_config(data_dir: &Path) -> Result<InferenceConfig, Stri
     Ok(cfg)
 }
 
-/// Allowlist for inference API key environment variable names (AEP29-UCB-002).
+/// Allowlist for inference API key environment variable names.
 /// Prevents inference config from exfiltrating internal kernel keys such as
 /// `AEP_DOCK_SEAL_KEY`, `AEP_ML_DSA_*` or `UCB_API_KEY`.
 pub fn inference_api_key_env_allowed(env_key: &str) -> bool {

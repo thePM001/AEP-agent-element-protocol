@@ -215,7 +215,7 @@ impl ManifestRegistry {
     /// Identity / session registration gate that also accepts an ephemeral UCB
     /// `.staging/lease-<hex>.json` candidate manifest for a single in-flight
     /// `UCB_INGEST` frame without inserting it into the shared registry cache
-    /// (Paper 005 Invariant S4, AEP29-UCB-005).
+    /// (Paper 005 Invariant S4).
     pub fn validate_agent_with_lease(
         &self,
         agent_id: &str,

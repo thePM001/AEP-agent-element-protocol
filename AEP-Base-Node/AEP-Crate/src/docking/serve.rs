@@ -426,7 +426,7 @@ async fn serve_tls_port(
         let rt = runtime.clone();
         let handle = tokio::spawn(async move {
             let _permit = permit;
-            // AEP-SEC-010 WP2: bound TLS handshake so silent TCP peers cannot hold shared
+            // bound TLS handshake so silent TCP peers cannot hold shared
             // port permits indefinitely and lock out TLS or local Unix dock clients.
             let tls_timeout = std::time::Duration::from_secs(5);
             match tokio::time::timeout(tls_timeout, acceptor.accept(tcp)).await {
@@ -612,7 +612,7 @@ pub async fn drain_docking_servers(runtime: &DockingRuntime, handles: Vec<JoinHa
     );
     unlink_sockets(&runtime.io.socket_base);
     // Stop and flush Lattice Memory before closing SQLite so HeadLedger anchors every
-    // pending verdict into lattice_memory_heads on clean shutdown (AEP-SEC-010 WP1).
+    // pending verdict into lattice_memory_heads on clean shutdown.
     if let Some(memory) = runtime.record.memory.as_deref() {
         memory.stop();
     }

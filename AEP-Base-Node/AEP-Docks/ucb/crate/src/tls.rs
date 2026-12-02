@@ -1,5 +1,5 @@
 //! Optional TLS and mTLS listener support bound to AgentMesh `did:aep` certificate
-//! fingerprints (AEP29-UCB-003).
+//! fingerprints.
 
 use aep_agentmesh::did::{DidRegistry, DidTrustAnchors};
 use aep_agentmesh::tls::now_unix;

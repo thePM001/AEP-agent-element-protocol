@@ -1,5 +1,5 @@
 //! Shared native Rust dock transport foundation for AEP 2.9 Base Node and UCB
-//! (AEP29-UCB-006).
+//!.
 
 pub mod client;
 pub mod seal;

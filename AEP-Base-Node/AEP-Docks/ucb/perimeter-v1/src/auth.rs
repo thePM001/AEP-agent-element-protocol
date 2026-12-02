@@ -41,7 +41,7 @@ pub enum AuthError {
     Revoked,
 }
 
-/// Constant-time byte slice equality over fixed-length digest strings (AEP29-UCB-003).
+/// Constant-time byte slice equality over fixed-length digest strings.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

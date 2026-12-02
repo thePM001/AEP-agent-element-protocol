@@ -130,7 +130,7 @@ impl LiveDockContext {
             contract_active: true,
             docking_wire: String::from("frame"),
             rate_limited: false,
-            // AEP-SEC-010 WP2: DENY on miss for live frames until caller binds Hub check.
+            // DENY on miss for live frames until caller binds Hub check.
             hub_permission: Some(false),
             gateway_route: None,
             gateway_slot: None,
@@ -303,7 +303,7 @@ pub struct LiveWalls {
 }
 
 /// The writing rows of a text: one wall per writing rule in table order computed in a
-/// single pass (AEP-SEC-010 WP1: removes redundant double execution).
+/// single pass (removes redundant double execution).
 pub fn compile_writing_block(text: &str) -> Vec<AdmitWall> {
     let _ = aep_admit_writing_walls::writing_wall_id(aep_admit::RULE_NO_EM_DASHES);
     compile_writing_walls(text)

@@ -117,7 +117,7 @@ fn collect_metadata_texts(body: &ForeignIngestBody) -> Vec<String> {
 }
 
 /// Evaluate all four perimeter predicates in collect-all mode using the caller's
-/// real `Content-Type` header and scanning envelope metadata fields (AEP29-UCB-004).
+/// real `Content-Type` header and scanning envelope metadata fields.
 pub fn validate_foreign_ingest_with_options(
     body: &ForeignIngestBody,
     prior_fingerprints: &[String],

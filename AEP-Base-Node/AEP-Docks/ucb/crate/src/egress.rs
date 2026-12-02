@@ -43,7 +43,7 @@ pub fn auth_token_env_allowed(env_key: &str) -> bool {
     if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return false;
     }
-    // AEP-SEC-010 WP2: narrow secret env allowlist to explicit egress/auth/connector prefixes
+    // narrow secret env allowlist to explicit egress/auth/connector prefixes
     // and never expose internal kernel secrets such as AEP_DOCK_SEAL_KEY or AEP_ML_DSA_*.
     if key.starts_with("UCB_EGRESS_")
         || key.starts_with("UCB_AUTH_")
@@ -64,7 +64,7 @@ pub fn auth_token_env_allowed(env_key: &str) -> bool {
 }
 
 /// Join an upstream base URL and stripped remainder path safely so trailing-slash
-/// `strip_prefix` values can never splice onto the upstream host (AEP-SEC-010 WP2).
+/// `strip_prefix` values can never splice onto the upstream host.
 pub fn build_upstream_url(
     upstream: &str,
     strip_prefix: Option<&str>,
@@ -250,7 +250,7 @@ pub fn response_over_cap(len: usize) -> bool {
 }
 
 /// Explicit allowlist of safe caller headers that UCB may forward to an upstream
-/// service (AEP29-UCB-001). Every credential, cookie, connection-level, forwarding and
+/// service. Every credential, cookie, connection-level, forwarding and
 /// custom header outside this list is stripped.
 pub fn is_allowed_caller_header(name: &str) -> bool {
     matches!(
@@ -637,7 +637,7 @@ mod tests {
         );
     }
 
-    /// AEP29-UCB-001: allowlist header filtering strips X-UCB-API-Key, Cookie,
+    /// allowlist header filtering strips X-UCB-API-Key, Cookie,
     /// Proxy-Authorization, forwarding and arbitrary secret headers.
     #[test]
     fn egress_header_allowlist_strips_ucb_api_key_cookie_and_proxy_auth() {
@@ -673,7 +673,7 @@ mod tests {
         }
     }
 
-    /// AEP29-UCB-001: live TCP upstream receives allowlisted headers only and zero caller credentials.
+    /// live TCP upstream receives allowlisted headers only and zero caller credentials.
     #[tokio::test]
     async fn live_wire_egress_never_leaks_ucb_api_key_or_cookies_to_upstream() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

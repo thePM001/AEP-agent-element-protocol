@@ -1,5 +1,5 @@
 //! Node-keyed HMAC-SHA256 hash-chained Extend-Write evidence log and persistent
-//! bounded replay index (AEP29-UCB-005).
+//! bounded replay index.
 
 use aep_ucb_perimeter_v1::{
     chain_append_keyed, rollback_named, verify_chain_keyed, ChainedDiffRecord, JournalError,
@@ -18,7 +18,7 @@ use tokio::sync::{Mutex, MutexGuard};
 const JOURNAL_FILE: &str = "ucb-diff-journal.jsonl";
 const JOURNAL_KEY_FILE: &str = ".ucb-journal.key";
 const REPLAY_LOG_FILE: &str = "ucb-replay-window.log";
-/// Bounded persistent replay window capacity (AEP29-UCB-005).
+/// Bounded persistent replay window capacity.
 pub const MAX_REPLAY_ENTRIES: usize = 10_000;
 
 static ROTATION_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -45,7 +45,7 @@ pub struct DiffRecord {
     #[serde(default)]
     pub record_digest: String,
     /// Tail digest of the immediately preceding rotated journal segment when this
-    /// record starts a new segment after rotation (AEP29-UCB-005).
+    /// record starts a new segment after rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prev_segment_digest: Option<String>,
 }
@@ -96,7 +96,7 @@ impl DiffJournal {
     }
 
     /// Acquire the async journal lock directly so rollback can hold it atomically
-    /// across Base Node ACK and local tail removal (AEP29-UCB-005).
+    /// across Base Node ACK and local tail removal.
     pub async fn lock_guard(&self) -> MutexGuard<'_, ()> {
         self.lock.lock().await
     }
@@ -233,7 +233,7 @@ impl DiffJournal {
     }
 
     /// Verify the node-keyed HMAC-SHA256 chain across all rotated segments and the
-    /// active segment in chronological order (AEP29-UCB-005).
+    /// active segment in chronological order.
     pub fn verify_chain(&self) -> Result<(), String> {
         let mut expected_prev: Option<String> = None;
         for seg in self.rotated_segments() {
@@ -399,7 +399,7 @@ impl DiffJournal {
     }
 }
 
-/// Persistent bounded replay window with atomic in-flight reservation (AEP29-UCB-005).
+/// Persistent bounded replay window with atomic in-flight reservation.
 /// Survives journal rotations and process restarts, and blocks concurrent duplicate
 /// ingests before Base Node Admit is called.
 #[derive(Clone)]

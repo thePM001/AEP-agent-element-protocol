@@ -47,7 +47,7 @@ fn delegate_deny(report: DenyReport) -> Value {
 }
 
 /// Verify that `manifest.intent` authorizes delegation and the requested `capability_scope`
-/// (AEP29-UCB-002). An empty `allowed_operations` array refuses delegation.
+///. An empty `allowed_operations` array refuses delegation.
 pub fn check_delegate_manifest_authorization(
     manifest: &TaskManifestV1,
     capability_scope: &str,
@@ -124,7 +124,7 @@ pub fn check_delegate_manifest_authorization(
 }
 
 /// Validate a delegated model output against optional JSON Schema and run the confined
-/// `aep-ucb-validate` content scan before any output leaves the airlock (AEP29-UCB-002).
+/// `aep-ucb-validate` content scan before any output leaves the airlock.
 /// Records outcomes in `rt.grader` so fragile proposers tighten or trip automatically.
 pub async fn validate_delegate_output(
     rt: &UcbRuntime,
@@ -541,7 +541,7 @@ async fn call_openai_compatible_raw(
     .await
 }
 
-/// Public inference summary. Internal `base_url` is redacted (AEP29-UCB-002).
+/// Public inference summary. Internal `base_url` is redacted.
 fn inference_json(inference: &InferenceConfig) -> Value {
     json!({
         "provider": inference.provider,
@@ -690,7 +690,7 @@ mod tests {
         m
     }
 
-    /// AEP29-UCB-002: delegation enforces manifest allowed_operations, capability_scope,
+    /// delegation enforces manifest allowed_operations, capability_scope,
     /// prompt byte cap, allowlisted api_key_env, base_url redaction and ProposerGrader throttling.
     #[tokio::test]
     async fn delegate_enforces_manifest_scope_env_allowlist_and_proposer_grader() {
@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(summary["provider"], "openrouter");
     }
 
-    /// AEP29-UCB-002: live loopback mock LLM output is validated against JSON Schema and
+    /// live loopback mock LLM output is validated against JSON Schema and
     /// scanned in confined aep-ucb-validate even when ingest_result is false.
     #[tokio::test]
     async fn delegate_live_mock_llm_enforces_schema_and_confined_output_scan() {

@@ -1,5 +1,5 @@
 //! UCB External Proposer Security Grader (Paper 005 and UCB Security Grading Notes,
-//! AEP29-UCB-002).
+//! ).
 //!
 //! External models are untrusted heuristic proposers. This module computes a bounded
 //! rolling capability profile per `(provider, model)` and derives the operational

@@ -108,7 +108,7 @@ export function parseAllow(text) {
 }
 
 /**
- * AEP29-VER-010: files that still carry the old release string because a node
+ * files that still carry the old release string because a node
  * scan refuses a new landing of the file. Each row names the exact number of
  * stale lines. A row whose count is not a whole number is a problem.
  * @param {string} root
@@ -179,7 +179,7 @@ export function readReleaseSources(root) {
 }
 
 /**
- * AEP29-VER-010: the tool does not ask git for the tracked files, so it honors
+ * the tool does not ask git for the tracked files, so it honors
  * the plain directory entries of each .gitignore as it walks. An entry applies
  * to the folder that holds the .gitignore and to everything below it. Patterns
  * with a wildcard are not read.

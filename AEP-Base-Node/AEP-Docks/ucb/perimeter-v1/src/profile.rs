@@ -4,7 +4,7 @@ use crate::error::PredicateError;
 pub enum PredicateProfile {
     PerimeterV1,
     /// Opt-in deterministic bounded fractional block-diagonal VSA diagnostic profile
-    /// layered strictly on top of `perimeter-v1` (off by default, AEP29-UCB-008).
+    /// layered strictly on top of `perimeter-v1` (off by default).
     Paper005Vsa,
 }
 

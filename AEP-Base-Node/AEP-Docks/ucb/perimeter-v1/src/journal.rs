@@ -68,7 +68,7 @@ pub fn rollback_named(
     Ok(records[..records.len() - 1].to_vec())
 }
 
-/// Pure RFC 2104 HMAC-SHA256 for node-keyed tamper-evident journal chaining (AEP29-UCB-005).
+/// Pure RFC 2104 HMAC-SHA256 for node-keyed tamper-evident journal chaining.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
     let mut k_block = [0u8; BLOCK];
@@ -98,7 +98,7 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     bytes
 }
 
-/// Append a node-keyed HMAC-SHA256 chained diff record (AEP29-UCB-005).
+/// Append a node-keyed HMAC-SHA256 chained diff record.
 pub fn chain_append_keyed(
     key: &[u8],
     prev: Option<&str>,

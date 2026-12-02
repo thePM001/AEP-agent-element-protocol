@@ -470,7 +470,7 @@ fn handle_frame(
         }
     };
 
-    // KERNEL-06 / AEP-SEC-010 WP2: check per-signer rate limit BEFORE dock-wide fleet_rate
+    // check per-signer rate limit BEFORE dock-wide fleet_rate
     // so one flooding agent cannot burn dock-wide slots and starve other agents.
     let rate_key = signer_rate_key(&signer_public);
     if let Err(e) = dock_lock!(&runtime.defence.rate_limiter, "rate_limiter").check(&rate_key) {

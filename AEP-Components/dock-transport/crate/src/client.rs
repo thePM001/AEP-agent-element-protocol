@@ -1,6 +1,6 @@
 //! Bounded Unix-socket dock client using `aep-dock-line-reader`,
 //! `aep-dock-post-beat-collect` and canonical `DockVerdict` classification
-//! (AEP29-UCB-006).
+//!.
 
 use crate::verdict::{DockVerdict, DockWireResponse};
 use aep_dock_line_reader::{read_line_limited, MAX_LINE_BYTES};

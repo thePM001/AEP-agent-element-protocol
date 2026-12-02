@@ -1,5 +1,5 @@
 //! Opt-in deterministic bounded fractional block-diagonal VSA diagnostic profile
-//! (`paper005-vsa`) layered strictly on top of `perimeter-v1` (AEP29-UCB-008).
+//! (`paper005-vsa`) layered strictly on top of `perimeter-v1`.
 //!
 //! Off by default (`PredicateProfile::PerimeterV1`). Never substitutes for
 //! `P_P`, `P_S`, `P_C`, `P_R`, signed task manifests, ML-DSA-65 provenance or

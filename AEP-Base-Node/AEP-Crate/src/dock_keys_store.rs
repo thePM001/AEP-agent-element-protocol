@@ -72,7 +72,7 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Validate an agent identifier before interpolating into a filesystem path (AEP-SEC-010 WP2).
+/// Validate an agent identifier before interpolating into a filesystem path.
 pub fn validate_agent_id_path_component(agent_id: &str) -> std::io::Result<()> {
     let trimmed = agent_id.trim();
     if trimmed.is_empty()
@@ -94,7 +94,7 @@ pub fn validate_agent_id_path_component(agent_id: &str) -> std::io::Result<()> {
 }
 
 /// Atomically create a secret file with mode 0600 from birth (no TOCTOU window) and
-/// replace `path` via rename (AEP-SEC-010 WP2).
+/// replace `path` via rename.
 pub fn write_secret_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let parent = path.parent().ok_or_else(|| {

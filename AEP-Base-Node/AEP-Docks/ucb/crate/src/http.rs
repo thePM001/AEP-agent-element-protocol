@@ -1080,7 +1080,7 @@ mod tests {
         m
     }
 
-    /// AEP29-UCB-001: egress enforces body cap, session binding, pre-Admit AccessRule,
+    /// egress enforces body cap, session binding, pre-Admit AccessRule,
     /// confined outbound scan, journal integrity and UCB_EGRESS body_sha256/session_id.
     #[tokio::test]
     async fn egress_handler_enforces_pre_admit_airlock_and_binds_body_digest() {
@@ -1198,7 +1198,7 @@ mod tests {
         );
     }
 
-    /// AEP29-UCB-001: inbound upstream responses pass through confined aep-ucb-validate scanning.
+    /// inbound upstream responses pass through confined aep-ucb-validate scanning.
     #[tokio::test]
     async fn egress_inbound_scan_blocks_hostile_upstream_payloads_in_confined_validator() {
         let dir = tempfile::tempdir().unwrap();
@@ -1221,7 +1221,7 @@ mod tests {
             .all(|w| w.id.starts_with("ucb.egress.inbound_scan.")));
     }
 
-    /// AEP29-UCB-003: did_strict refuses missing or untrusted did:aep on ingest, egress and
+    /// did_strict refuses missing or untrusted did:aep on ingest, egress and
     /// delegate even with a valid API key, and per-agent rate limiting returns 429 with Retry-After.
     #[tokio::test]
     async fn http_enforces_did_strict_and_per_agent_rate_limits() {

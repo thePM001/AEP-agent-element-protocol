@@ -65,19 +65,19 @@ pub struct UcbRuntime {
     pub config: UcbConfig,
     pub lattice: LatticeRuntime,
     pub journal: DiffJournal,
-    /// Persistent bounded replay window with atomic in-flight reservation (AEP29-UCB-005).
+    /// Persistent bounded replay window with atomic in-flight reservation.
     pub replay: ReplayIndex,
     pub manifests: ManifestStore,
     /// The registered manifest signer key of each agent.
     pub signers: ManifestSigners,
     pub validate_slots: Arc<Semaphore>,
-    /// Fair per-agent validator slot allocator sharing `validate_slots` (AEP29-UCB-003).
+    /// Fair per-agent validator slot allocator sharing `validate_slots`.
     pub fair_pool: crate::quota::FairValidatorPool,
-    /// Per-agent HTTP token-bucket rate limiter (AEP29-UCB-003).
+    /// Per-agent HTTP token-bucket rate limiter.
     pub rate_limiter: crate::quota::AgentRateLimiter,
     /// Program that runs each ingest check in its own confined process.
     pub validator: ValidatorProcess,
-    /// Rolling security grader and circuit breaker for delegated external models (AEP29-UCB-002).
+    /// Rolling security grader and circuit breaker for delegated external models.
     pub grader: crate::grader::ProposerGrader,
     /// The last health snapshot. Requests read it; only the refresh task writes it.
     pub health: RwLock<Value>,
@@ -124,7 +124,7 @@ impl UcbRuntime {
     }
 
     /// Enforce `UCB_REQUIRE_CONFINEMENT=1` at startup: refuse to boot when seccomp
-    /// confinement or the `aep-ucb-validate` binary is unavailable (AEP29-UCB-004).
+    /// confinement or the `aep-ucb-validate` binary is unavailable.
     pub fn verify_confinement_requirement(&self) -> Result<(), String> {
         if !self.config.require_confinement {
             return Ok(());
@@ -432,7 +432,7 @@ pub async fn ingest_validated_foreign_payload(
         return deny_to_value(report);
     }
     // Atomically reserve the payload replay fingerprint BEFORE Base Node Admit so
-    // concurrent duplicate ingests cannot race past P_R (AEP29-UCB-005).
+    // concurrent duplicate ingests cannot race past P_R.
     let replay_fp = event
         .payload
         .get("binding_fingerprint")
@@ -641,7 +641,7 @@ fn build_inverse_delta(rec: &DiffRecord) -> Value {
 }
 
 /// Roll back the tail diff atomically while holding the journal lock across Base Node
-/// ACK and emitting the Paper 005 S2 inverse delta (`delta_inv`) (AEP29-UCB-005).
+/// ACK and emitting the Paper 005 S2 inverse delta (`delta_inv`).
 /// `acting_agent` is the agent of an agent key; the operator key passes None.
 pub async fn rollback_foreign_integrations(
     rt: &Arc<UcbRuntime>,
@@ -1096,7 +1096,7 @@ mod tests {
         }
     }
 
-    /// AEP29-UCB-003: strict provenance refuses unsigned Provenance::bound by default,
+    /// strict provenance refuses unsigned Provenance::bound by default,
     /// accepts ML-DSA-65 signed provenance and honors provenance_strict=false opt-out.
     #[tokio::test]
     async fn strict_provenance_refuses_unsigned_and_accepts_signed() {
@@ -1289,7 +1289,7 @@ mod tests {
         assert!(rt.journal.list(10).is_empty());
     }
 
-    /// AEP29-UCB-005 (Paper 005 S4): inline manifests stage in an isolated `.staging/`
+    ///  (Paper 005 S4): inline manifests stage in an isolated `.staging/`
     /// lease invisible to `ManifestStore::load` while Base Node Admit is in flight, and
     /// promote ONLY after Admit returns ALLOW.
     #[tokio::test]
@@ -1338,7 +1338,7 @@ mod tests {
         assert!(rt.manifests.load("agent-a").is_none());
     }
 
-    /// AEP29-UCB-005: simultaneous duplicate ingests race-free via atomic in-flight
+    /// simultaneous duplicate ingests race-free via atomic in-flight
     /// replay reservation - exactly one succeeds and the duplicate refuses with P_R.
     #[tokio::test]
     async fn concurrent_duplicate_ingests_allow_exactly_one_via_replay_reservation() {
@@ -1392,7 +1392,7 @@ mod tests {
         );
     }
 
-    /// AEP29-UCB-005 (Paper 005 S2): rollback holds the journal lock across Base Node ACK
+    ///  (Paper 005 S2): rollback holds the journal lock across Base Node ACK
     /// and emits a structured inverse delta (`delta_inv`) on the lattice event and reply.
     #[tokio::test]
     async fn rollback_emits_inverse_delta_and_pops_tail_atomically() {

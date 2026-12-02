@@ -75,7 +75,7 @@ pub fn load_live_entry_from_paths(
 
 /// Public `process_sealed` entry point: evaluates Admit with `AgentControlHub` enforcement
 /// resolved from `AEP_GAP_ROOT` (or default `AEP-Components/gap`, DENY on miss when missing
-/// or unauthorized) so no public entry point bypasses Hub permissions (AEP-SEC-010 WP2).
+/// or unauthorized) so no public entry point bypasses Hub permissions.
 pub fn admit_sealed_payload(live: &mut LiveEntry, plaintext: &[u8]) -> Result<(), BaseNodeError> {
     let hub = aep_agent_control_hub::AgentControlHub::load_from_gap(
         &aep_agent_control_hub::resolve_gap_root(),

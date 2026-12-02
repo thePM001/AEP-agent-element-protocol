@@ -408,7 +408,7 @@ fn admit_and_apply(
         r
     };
     // The record step refused: nothing was applied and the ledger took no row, so memory
-    // must not increment ahead of the ledger (AEP-SEC-010 WP1).
+    // must not increment ahead of the ledger.
     if let Some(resp) = record_deny {
         return Err(resp);
     }

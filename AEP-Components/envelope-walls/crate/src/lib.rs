@@ -70,7 +70,7 @@ fn try_load_live_policy_sets() -> Result<PolicySets, String> {
 }
 
 /// Compile lattice-policy walls for one live collect-all pass.
-/// AEP-SEC-010 WP3: missing or unreadable lattice-policy.rego returns a closed wall (DENY on miss).
+/// missing or unreadable lattice-policy.rego returns a closed wall (DENY on miss).
 pub fn compile_live_lattice_walls(input: &LatticeCompileInput) -> Vec<AdmitWall> {
     match try_load_live_policy_sets() {
         Ok(sets) => aep_admit::compile_lattice_walls(input, &sets),

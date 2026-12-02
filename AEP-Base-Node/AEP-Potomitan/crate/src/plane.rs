@@ -23,7 +23,7 @@ impl From<PacketError> for PlaneError {
     }
 }
 
-/// 64-sequence sliding replay window per source node (AEP-SEC-010 WP2).
+/// 64-sequence sliding replay window per source node.
 #[derive(Debug, Default, Clone, Copy)]
 struct ReplayWindow {
     highest: u64,

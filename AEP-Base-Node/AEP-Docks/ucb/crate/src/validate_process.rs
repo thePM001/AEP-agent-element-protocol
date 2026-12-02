@@ -111,7 +111,7 @@ struct ScanTextRequestIn {
 
 /// Encode raw HTTP ingest bytes and real `Content-Type` header so untrusted JSON
 /// is bounds-checked and parsed exclusively inside confined `aep-ucb-validate`
-/// (AEP29-UCB-004).
+///.
 pub fn encode_raw_ingest_request(
     raw_body: &[u8],
     content_type: Option<&str>,
@@ -602,7 +602,7 @@ impl ValidatorProcess {
         decode_validation(&bytes).ok_or(ValidateWaitError::Join)
     }
 
-    /// Run one bounded validation under per-agent fair-share slot quotas (AEP29-UCB-003).
+    /// Run one bounded validation under per-agent fair-share slot quotas.
     pub async fn validate_for_agent(
         &self,
         pool: &crate::quota::FairValidatorPool,

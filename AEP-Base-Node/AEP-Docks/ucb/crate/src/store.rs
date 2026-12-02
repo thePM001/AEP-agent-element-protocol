@@ -135,7 +135,7 @@ impl ManifestStore {
     }
 
     /// Stage a candidate manifest in an isolated `.staging/lease-<id>.json` file that
-    /// [`ManifestStore::load`] never reads (Paper 005 Invariant S4, AEP29-UCB-005).
+    /// [`ManifestStore::load`] never reads (Paper 005 Invariant S4).
     /// Call [`StagedManifestLease::commit`] ONLY after Base Node Admit returns ALLOW;
     /// dropping the lease automatically removes the staged file.
     pub fn stage(&self, manifest: &TaskManifestV1) -> std::io::Result<StagedManifestLease> {

@@ -1,4 +1,4 @@
-//! Optional GAP policy sibling `metadata.tla_plus` resolution (`AEP28-TLA-050`).
+//! Optional GAP policy sibling `metadata.tla_plus` resolution.
 //!
 //! A GAP policy file may declare an optional relative sibling TLA+ model under
 //! `metadata:`:

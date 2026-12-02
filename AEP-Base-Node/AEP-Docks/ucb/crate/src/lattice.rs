@@ -1,6 +1,6 @@
 //! Lattice transport powered by the shared `aep-dock-transport` foundation
 //! (in-process ML-KEM-768 + ML-DSA-65 frame sealing and bounded Unix-socket
-//! post-beat collect, AEP29-UCB-006).
+//! post-beat collect).
 
 use crate::translator::LatticeEvent;
 use aep_dock_transport::{
