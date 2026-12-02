@@ -564,6 +564,14 @@ pub fn forget_held_digest(conn: &Connection, digest: &str) -> rusqlite::Result<(
     )?;
     Ok(())
 }
+/// Prune expired rows from `held_frame_digests` older than `older_than_unix`
+/// (past the wire freshness horizon where `frame_is_fresh` already refuses replay).
+pub fn prune_held_digests(conn: &Connection, older_than_unix: i64) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM held_frame_digests WHERE held_at_unix < ?1",
+        params![older_than_unix],
+    )
+}
 pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

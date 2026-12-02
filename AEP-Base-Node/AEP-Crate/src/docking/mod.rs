@@ -36,7 +36,7 @@ use apply::{
     resolve_signer_public,
 };
 use freshness::frame_is_fresh;
-use pulse::{collect_applied, pulse_enqueue, pulse_now_ms};
+use pulse::{collect_applied, pulse_beat_if_due, pulse_clocks_ms, pulse_enqueue};
 use rate::rate_limit_response;
 use serve::DockRequest;
 
@@ -268,21 +268,20 @@ pub fn process_request_presented(
     process_request(runtime, port, line)
 }
 
-/// Answer one frame: read the kernel clock, beat, verify and enqueue.
+/// Answer one frame: read both kernel clocks, flush any due batch, verify and enqueue.
 fn answer_frame(
     runtime: &DockingRuntime,
     port: &DockingPort,
     frame: &LatticeChannelFrame,
     claims: FrameClaims,
 ) -> DockFrameResponse {
-    // The kernel clock is read when the frame arrives, before the beat and before
-    // the frame is verified. The stamp of the agent is compared with this reading
-    // and the freeze takes it, so the time the kernel spends on its own work is
-    // never counted against the agent.
-    let arrival_ms = pulse_now_ms(runtime);
-    let _ = pulse_beat(runtime);
-    let resp = match arrival_ms {
-        Ok(ms) => handle_frame(runtime, port, frame, claims, ms),
+    // Both kernel clocks (UTC wall time and monotonic hold time) are read at arrival,
+    // before any due beat or crypto verification, so kernel work time is never charged
+    // against the agent's timestamp window.
+    let arrival_clocks = pulse_clocks_ms(runtime);
+    let _ = pulse_beat_if_due(runtime);
+    let resp = match arrival_clocks {
+        Ok((wall_ms, mono_ms)) => handle_frame(runtime, port, frame, claims, wall_ms, mono_ms),
         Err(resp) => resp,
     };
     log_frame_outcome(port, &resp);
@@ -343,7 +342,8 @@ fn handle_frame(
     expected_port: &DockingPort,
     frame: &LatticeChannelFrame,
     claims: FrameClaims,
-    arrival_ms: i64,
+    arrival_wall_ms: i64,
+    arrival_mono_ms: i64,
 ) -> DockFrameResponse {
     let FrameClaims {
         signer_public_hex,
@@ -570,24 +570,6 @@ fn handle_frame(
             return deny_closed(None, detail, "digest.replay", "frame.replay");
         }
     }
-    // Lock order: the replay guard is released before record.db is taken.
-    let fresh_in_ram = dock_lock!(&runtime.defence.replay_guard, "replay")
-        .check_and_record(&digest, frame.sent_at_unix);
-    {
-        if !fresh_in_ram {
-            let db = dock_lock!(&runtime.record.db, "db");
-            let detail = format!("frame replay rejected: {digest}");
-            let _ = record_side_channel_anomaly(
-                &db,
-                SideChannelAnomalyKind::FrameReplayRejected,
-                &frame.agent_id,
-                expected_port,
-                detail.clone(),
-            );
-            return deny_closed(None, detail, "digest.replay", "frame.replay");
-        }
-    }
-
     // Lock order: the manifests guard is released before record.db is taken.
     let staging_lease: Option<String> = serde_json::from_slice::<Value>(&plaintext)
         .ok()
@@ -736,6 +718,23 @@ fn handle_frame(
             }
         }
     }
+    // Record in RAM replay guard only after stateless manifest and mTLS checks pass,
+    // preventing edge-refused frames from polluting the RAM replay table.
+    // Lock order: replay guard is released before record.db is taken.
+    let fresh_in_ram = dock_lock!(&runtime.defence.replay_guard, "replay")
+        .check_and_record(&digest, frame.sent_at_unix);
+    if !fresh_in_ram {
+        let db = dock_lock!(&runtime.record.db, "db");
+        let detail = format!("frame replay rejected: {digest}");
+        let _ = record_side_channel_anomaly(
+            &db,
+            SideChannelAnomalyKind::FrameReplayRejected,
+            &frame.agent_id,
+            expected_port,
+            detail.clone(),
+        );
+        return deny_closed(None, detail, "digest.replay", "frame.replay");
+    }
     // The ledger row names the certificate the peer presented, never an in-process minted cert.
     let mesh = aep_agentmesh::LedgerMeshRecord::for_frame(&frame.agent_id, presented);
     pulse_enqueue(
@@ -745,7 +744,8 @@ fn handle_frame(
         expected_port,
         digest,
         mesh,
-        arrival_ms,
+        arrival_wall_ms,
+        arrival_mono_ms,
     )
 }
 

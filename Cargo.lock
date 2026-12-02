@@ -162,6 +162,9 @@ version = "0.1.0"
 dependencies = [
  "aep-kernel-types",
  "aep-source-check",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -237,6 +240,8 @@ dependencies = [
  "aep-admit-live-dock",
  "aep-agentmesh",
  "aep-base-node",
+ "aep-base-node-pulse",
+ "aep-dock-post-beat-collect",
  "aep-evidence-ledger",
  "aep-intent-ledger",
  "aep-lattice-channel",

@@ -1,0 +1,157 @@
+{
+ "format": "aep-conformance-vectors",
+ "format_version": 1,
+ "aep_version": "2.9.0",
+ "normative": "rust",
+ "suite": "base-node-pulse",
+ "checks": [
+  "CC-07",
+  "CC-10"
+ ],
+ "description": "Normative Base Node Pulse (Component 10) vectors pinning compiled constants, dual-clock monotonic hold, clamped asymmetric stamp windows, O(N log N) canonical beat release, unsequenced non-blocking and post-beat collect protocol parity.",
+ "cases": [
+  {
+   "id": "compiled-constants-pinned",
+   "input": {
+    "op": "constants"
+   },
+   "expect": {
+    "pulse_ms": 1000,
+    "max_drift_ms": 50,
+    "max_age_ms": 5000,
+    "max_frame_age_secs": 300,
+    "max_frame_future_skew_secs": 60,
+    "queue_cap_capsules": 256,
+    "queue_cap_bytes": 262144,
+    "queue_signer_share_capsules": 128,
+    "queue_signer_share_bytes": 131072
+   }
+  },
+  {
+   "id": "fate-wait-at-999-ms",
+   "input": {
+    "op": "fate_at",
+    "bridge_ts_ms": 1700000000000,
+    "arrival_mono_ms": 5000,
+    "now_mono_ms": 5999,
+    "requested_drift_ms": 50,
+    "requested_age_ms": 5000
+   },
+   "expect": {
+    "fate": "Wait",
+    "hold_age_ms": 999
+   }
+  },
+  {
+   "id": "fate-ready-at-1000-ms-dual-clock",
+   "input": {
+    "op": "fate_at",
+    "bridge_ts_ms": 1700000000000,
+    "arrival_mono_ms": 5000,
+    "now_mono_ms": 6000,
+    "requested_drift_ms": 1000,
+    "requested_age_ms": 300000
+   },
+   "expect": {
+    "fate": "Ready",
+    "hold_age_ms": 1000,
+    "effective_drift_ms": 50,
+    "effective_age_ms": 5000
+   }
+  },
+  {
+   "id": "fate-aged-at-5001-ms",
+   "input": {
+    "op": "fate_at",
+    "bridge_ts_ms": 1700000000000,
+    "arrival_mono_ms": 5000,
+    "now_mono_ms": 10001,
+    "requested_drift_ms": 50,
+    "requested_age_ms": 300000
+   },
+   "expect": {
+    "fate": "Aged",
+    "hold_age_ms": 5001,
+    "effective_drift_ms": 50,
+    "effective_age_ms": 5000
+   }
+  },
+  {
+   "id": "stamp-window-accepts-inside-asymmetric-bounds",
+   "input": {
+    "op": "check_stamp_window",
+    "kernel_wall_ms": 10000000,
+    "stamp_ms": 10000050,
+    "requested_drift_ms": 1000,
+    "requested_age_ms": 300000
+   },
+   "expect": {
+    "open": true
+   }
+  },
+  {
+   "id": "stamp-window-refuses-future-skew-over-50-ms",
+   "input": {
+    "op": "check_stamp_window",
+    "kernel_wall_ms": 10000000,
+    "stamp_ms": 10000051,
+    "requested_drift_ms": 1000,
+    "requested_age_ms": 300000
+   },
+   "expect": {
+    "open": false,
+    "wall_id": "temporal:future_skew"
+   }
+  },
+  {
+   "id": "stamp-window-refuses-stale-over-5000-ms",
+   "input": {
+    "op": "check_stamp_window",
+    "kernel_wall_ms": 10000000,
+    "stamp_ms": 9994999,
+    "requested_drift_ms": 1000,
+    "requested_age_ms": 300000
+   },
+   "expect": {
+    "open": false,
+    "wall_id": "temporal:stale_event"
+   }
+  },
+  {
+   "id": "beat-batch-canonical-order-and-unsequenced-nonblocking",
+   "input": {
+    "op": "simulate_beat",
+    "now_mono_ms": 2000,
+    "capsules": [
+     { "digest": "d-unseq", "agent_id": "ag-a", "sequence_number": 0, "byte_len": 16, "arrival_mono_ms": 1500 },
+     { "digest": "d-b2", "agent_id": "ag-b", "sequence_number": 2, "byte_len": 16, "arrival_mono_ms": 1000 },
+     { "digest": "d-a2", "agent_id": "ag-a", "sequence_number": 2, "byte_len": 16, "arrival_mono_ms": 1000 },
+     { "digest": "d-a1", "agent_id": "ag-a", "sequence_number": 1, "byte_len": 16, "arrival_mono_ms": 1000 },
+     { "digest": "d-b1-wait", "agent_id": "ag-b", "sequence_number": 1, "byte_len": 16, "arrival_mono_ms": 1500 }
+    ]
+   },
+   "expect": {
+    "ready_digests": ["d-a1", "d-a2"],
+    "aged_digests": [],
+    "remaining_len": 3
+   }
+  },
+  {
+   "id": "collect-line-json-escaping-and-pending-ack",
+   "input": {
+    "op": "collect_protocol",
+    "digest": "dg\"1\\x",
+    "ok": false,
+    "pending": true,
+    "has_digest": true,
+    "has_event_id": false,
+    "has_deny": false
+   },
+   "expect": {
+    "collect_line": "{\"collect\":\"dg\\\"1\\\\x\"}",
+    "is_pending_enqueue_ack": true,
+    "is_enqueue_ack": true
+   }
+  }
+ ]
+}

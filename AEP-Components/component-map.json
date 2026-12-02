@@ -178,10 +178,10 @@
       "summary": "The compiled 1000 ms interval that freezes a capsule at its seal before the checks run.",
       "folders": [],
       "readiness_level": "Active - Hardening",
-      "readiness_percent": 80,
-      "readiness_note": "Compiled 1000 ms hold, frozen snapshot checks and queue caps are live in Base Node; signed drift overflow guards, concurrent beat serialization, monotonic hold timing and a standalone CLI binary remain open.",
+      "readiness_percent": 95,
+      "readiness_note": "Compiled 1000 ms discrete-time velocity governor with dual-clock wall/monotonic freeze isolation, clamped 50 ms drift and 5000 ms age ceilings, O(1) signer-share accounting and O(N log N) canonical _sequenceNumber beat release, fixed-cadence 1 Hz interval driver with poison-safe beat_lock DENY on miss and event-driven collect wakeup, LastApplied BookExact monotonic TTL, reconciled aep-dock-post-beat-collect wire contract, standalone aep-base-node-pulse CLI binary, proptest proofs, expanded TLC PulseQueueBounds byte/share model plus mutants, golden conformance vectors and Layer 18 E2E proof.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "02.12.2026"
     },
     {
       "number": "11",

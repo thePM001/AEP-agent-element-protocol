@@ -15,6 +15,8 @@ aep-lattice-channel = { path = "../../lattice-channels/crate" }
 aep-agentmesh = { path = "../../agentmesh/crate" }
 aep-evidence-ledger = { path = "../../evidence-ledger/crate" }
 aep-intent-ledger = { path = "../../intent-ledger/crate" }
+aep-base-node-pulse = { path = "../../base-node-pulse/crate" }
+aep-dock-post-beat-collect = { path = "../../dock-post-beat-collect/crate" }
 aep-potomitan = { path = "../../../AEP-Base-Node/AEP-Potomitan/crate" }
 aep-base-node = { path = "../../../AEP-Base-Node/AEP-Crate" }
 serde.workspace = true

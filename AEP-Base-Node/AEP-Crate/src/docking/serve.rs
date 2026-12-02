@@ -4,7 +4,7 @@
 //! the blocking pool, and the outbound request of the gateway path runs on a thread of its
 //! own, so one slow frame never holds a worker that other connections need.
 
-use super::pulse::{collect_applied, pulse_beat, pulse_decay_rate, DockingRuntime};
+use super::pulse::{collect_applied, pulse_next_wake_ms, pulse_periodic_beat, DockingRuntime};
 use super::{
     deny_closed, deny_resp, lock_or_deny, process_request_presented, DockFrameResponse, DockVerdict,
 };
@@ -152,6 +152,8 @@ async fn wait_collect_if_needed(
     collect: bool,
     presented: Option<PresentedCertificate>,
 ) -> DockFrameResponse {
+    let mut settle_rx = runtime.record.settle_notify.subscribe();
+    let mut stop_rx = runtime.io.stop.subscribe();
     let rt = runtime.clone();
     let first =
         on_blocking_pool(move || process_request_presented(&rt, &port, &line, presented.as_ref()))
@@ -168,13 +170,30 @@ async fn wait_collect_if_needed(
     };
     let deadline = tokio::time::Instant::now() + Duration::from_millis((3 * PULSE_MS as u64) + 250);
     loop {
-        let rt = runtime.clone();
-        let d = digest.clone();
-        if runtime.is_stopping() || tokio::time::Instant::now() >= deadline {
+        let now = tokio::time::Instant::now();
+        if runtime.is_stopping() || now >= deadline {
+            let rt = runtime.clone();
+            let d = digest.clone();
             return on_blocking_pool(move || collect_applied(&rt, &d)).await;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        // collect_applied beats first, so a capsule that became ready is applied now.
+        // Event-driven wakeup on settlement notification, with a bounded sleep up to
+        // the earliest maturing capsule (no 25 ms polling storm).
+        let next_ms = pulse_next_wake_ms(runtime)
+            .map(|ms| ms.clamp(10, PULSE_MS as u64))
+            .unwrap_or(50);
+        let wake_at = (now + Duration::from_millis(next_ms)).min(deadline);
+        tokio::select! {
+            biased;
+            _ = async { let _ = stop_rx.wait_for(|v| *v).await; } => {
+                let rt = runtime.clone();
+                let d = digest.clone();
+                return on_blocking_pool(move || collect_applied(&rt, &d)).await;
+            }
+            _ = settle_rx.changed() => {}
+            _ = tokio::time::sleep_until(wake_at) => {}
+        }
+        let rt = runtime.clone();
+        let d = digest.clone();
         let resp = on_blocking_pool(move || collect_applied(&rt, &d)).await;
         if !is_collect_pending(&resp) {
             return resp;
@@ -438,6 +457,11 @@ async fn serve_tls_port(
 fn spawn_pulse_task(runtime: Arc<DockingRuntime>) -> JoinHandle<()> {
     let mut stop_rx = runtime.io.stop.subscribe();
     tokio::spawn(async move {
+        // Fixed-cadence 1 Hz interval eliminates cumulative beat drift across slow batches.
+        let mut ticker = tokio::time::interval(Duration::from_millis(PULSE_MS as u64));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate t=0 tick so the first periodic beat runs after one PULSE_MS.
+        ticker.tick().await;
         loop {
             if runtime.is_stopping() {
                 break;
@@ -445,12 +469,12 @@ fn spawn_pulse_task(runtime: Arc<DockingRuntime>) -> JoinHandle<()> {
             tokio::select! {
                 biased;
                 _ = async { let _ = stop_rx.wait_for(|v| *v).await; } => break,
-                _ = tokio::time::sleep(Duration::from_millis(PULSE_MS as u64)) => {
-                    // The beat runs Admit and Apply, so it runs on the blocking pool.
+                _ = ticker.tick() => {
+                    // Beat evaluation, rate-counter reset and held-digest pruning run
+                    // serialized under beat_lock on the blocking pool.
                     let rt = runtime.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        let _ = pulse_beat(&rt);
-                        pulse_decay_rate(&rt);
+                        let _ = pulse_periodic_beat(&rt);
                     })
                     .await;
                 }

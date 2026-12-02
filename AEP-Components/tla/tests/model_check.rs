@@ -211,11 +211,18 @@ fn mutants_fail_for_their_reason() {
         (
             "PulseQueueBounds",
             "specs/PulseQueueBounds.tla.md",
-            "PulseQueueStallsNoBeat",
+            "PulseQueueIgnoresSignerBytes",
             vec![(
-                " /\\ WF_vars(BeatRelease)",
-                "",
+                "ELSE IF state[d] = \"free\" /\\ SignerBytes(s) + sz > MaxSignerBytes THEN",
+                "ELSE IF FALSE THEN",
             )],
+            "tlc-safety",
+        ),
+        (
+            "PulseQueueBounds",
+            "specs/PulseQueueBounds.tla.md",
+            "PulseQueueStallsNoBeat",
+            vec![(" /\\ WF_vars(BeatRelease)", "")],
             "tlc-liveness",
         ),
         // 13-14: EdeLifecycle
@@ -340,7 +347,7 @@ fn mutants_fail_for_their_reason() {
             "tlc-safety",
         ),
     ];
-    assert_eq!(cases.len(), 25);
+    assert_eq!(cases.len(), 26);
     for (base_name, base_rel, mutant_name, edits, reason) in cases {
         assert_eq!(
             mutant(base_name, base_rel, mutant_name, &edits),

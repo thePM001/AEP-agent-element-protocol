@@ -7,9 +7,10 @@
 
 use aep_admit::{admit_collect_all, AdmitWall};
 use aep_base_node_pulse::{
-    age_against_freeze, drift_against_freeze, fate_at, freeze_temporal_snapshot, CapsuleFate,
-    EnqueueDeny, PulseQueue, QueuedCapsule, MAX_AGE_MS, MAX_DRIFT_MS, PULSE_MS, QUEUE_CAP_CAPSULES,
-    QUEUE_SIGNER_SHARE_CAPSULES,
+    age_against_freeze, check_stamp_window, drift_against_freeze, fate_at,
+    freeze_temporal_snapshot, freeze_temporal_snapshot_dual, CapsuleFate, EnqueueDeny, PulseQueue,
+    QueuedCapsule, MAX_AGE_MS, MAX_DRIFT_MS, PULSE_MS, QUEUE_CAP_BYTES, QUEUE_CAP_CAPSULES,
+    QUEUE_SIGNER_SHARE_BYTES, QUEUE_SIGNER_SHARE_CAPSULES,
 };
 use aep_envelope::{admit, apply, plan_apply, EnvelopeAction, LatticeNode, Snapshot};
 
@@ -76,6 +77,37 @@ fn pulse_queue_trace_obeys_pulse_queue_bounds_invariants() {
     assert!(aged_beat.ready.is_empty());
     assert_eq!(aged_beat.aged.len(), 1);
     assert!(q.is_empty());
+
+    // Byte capacity and per-signer byte half-share invariants (BytesBounded / SignerBytesBounded).
+    let mut qb = PulseQueue::new();
+    let big = |digest: &str, agent: &str, bytes: usize| QueuedCapsule {
+        digest: digest.to_string(),
+        agent_id: agent.to_string(),
+        sequence_number: 1,
+        byte_len: bytes,
+        freeze: freeze_temporal_snapshot_dual(1_700_000_000_000, t0, 1, 1000, 300_000),
+    };
+    assert_eq!(
+        qb.enqueue(big("b-s1", "s1", QUEUE_SIGNER_SHARE_BYTES)),
+        Ok(())
+    );
+    assert_eq!(
+        qb.enqueue(big("b-s1-over", "s1", 1)),
+        Err(EnqueueDeny::SignerShareBytes)
+    );
+    assert_eq!(
+        qb.enqueue(big("b-s2", "s2", QUEUE_SIGNER_SHARE_BYTES)),
+        Ok(())
+    );
+    assert_eq!(qb.bytes(), QUEUE_CAP_BYTES);
+    assert_eq!(
+        qb.enqueue(big("b-s3-over", "s3", 1)),
+        Err(EnqueueDeny::OverflowBytes)
+    );
+    assert!(check_stamp_window(1_000_051, 1_000_000, 1000, 300_000).is_some());
+    let rel_b = qb.beat(t0 + PULSE_MS);
+    assert_eq!(rel_b.ready.len(), 2);
+    assert_eq!(qb.bytes(), 0);
 }
 
 #[test]

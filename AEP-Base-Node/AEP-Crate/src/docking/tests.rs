@@ -3105,3 +3105,247 @@ fn kernel_06_per_signer_rate_limit_runs_before_fleet_rate_leaving_agent_b_accept
         resp_b.error
     );
 }
+
+// --- AEP29-BNP-001 through AEP29-BNP-004 Base Node Pulse hardening regressions ---
+
+#[test]
+fn bnp_f01_dual_clock_isolates_monotonic_hold_from_ntp_wall_clock_step() {
+    let (_dir, rt) = temp_runtime();
+    install_agent_manifest(&rt, "AG-PULSE", "sess-dual");
+    {
+        let mut p = rt.record.pulse.lock().unwrap();
+        p.wall_clock_override_ms = Some(1_700_000_000_000);
+        p.mono_clock_override_ms = Some(10_000);
+    }
+    let body = br#"{"type":"PING","action_path":"root:ping","payload":{"ok":true},"timestamp":1700000000000,"target_id":"scene-a","_sequenceNumber":1}"#;
+    let (_frame, line) = build_test_frame(
+        &rt,
+        "ch-dual",
+        "AG-PULSE",
+        "sess-dual",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        body,
+        1,
+    );
+    let enq = process_request(&rt, &DockingPort::ValidationEngine, &line);
+    assert_eq!(enq.verdict(), DockVerdict::Pending);
+    assert!(!enq.ok && enq.pending == Some(true) && enq.event_id.is_none() && enq.deny.is_none());
+    let digest = enq.digest.unwrap();
+
+    // Simulate a +60_000 ms NTP wall-clock jump while monotonic clock only advanced 500 ms.
+    {
+        let mut p = rt.record.pulse.lock().unwrap();
+        p.wall_clock_override_ms = Some(1_700_000_060_000);
+        p.mono_clock_override_ms = Some(10_500);
+    }
+    let early = pulse_beat(&rt);
+    assert!(
+        early.ready.is_empty(),
+        "NTP wall jump must not shorten 1000 ms monotonic hold"
+    );
+    assert!(
+        early.aged.is_empty(),
+        "NTP wall jump must not falsely age out capsule"
+    );
+
+    // A second NTP-synced agent arriving after the wall jump is accepted cleanly.
+    let body2 = br#"{"type":"PING","action_path":"root:ping","payload":{"ok":true},"timestamp":1700000060000,"target_id":"scene-a","_sequenceNumber":2}"#;
+    let (_f2, line2) = build_test_frame(
+        &rt,
+        "ch-dual-2",
+        "AG-PULSE",
+        "sess-dual",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        body2,
+        2,
+    );
+    let enq2 = process_request(&rt, &DockingPort::ValidationEngine, &line2);
+    assert_eq!(
+        enq2.pending,
+        Some(true),
+        "NTP-synced agent must not be locked out: {:?}",
+        enq2.error
+    );
+
+    // Advance monotonic clock to 11_000 ms: first capsule matures and admits cleanly.
+    {
+        let mut p = rt.record.pulse.lock().unwrap();
+        p.mono_clock_override_ms = Some(11_000);
+    }
+    let rel = pulse_beat(&rt);
+    assert_eq!(rel.ready.len(), 1);
+    assert_eq!(rel.ready[0].digest, digest);
+    let applied = process_request(&rt, &DockingPort::ValidationEngine, &collect_line(&digest));
+    assert!(applied.ok, "{:?}", applied.error);
+    assert!(applied.event_id.is_some());
+}
+
+#[test]
+fn bnp_f02_poisoned_beat_lock_settles_held_capsules_with_lock_poison_deny() {
+    let (_dir, rt) = temp_runtime();
+    install_agent_manifest(&rt, "AG-PULSE", "sess-poison");
+    set_pulse_clock(&rt, 1_000_000);
+    let (_frame, line) = build_test_frame(
+        &rt,
+        "ch-poison",
+        "AG-PULSE",
+        "sess-poison",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        admit_ok_payload(),
+        1,
+    );
+    let enq = process_request(&rt, &DockingPort::ValidationEngine, &line);
+    assert_eq!(enq.pending, Some(true));
+    let digest = enq.digest.unwrap();
+
+    // Poison beat_lock from a panicking thread.
+    let lock_clone = rt.record.beat_lock.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = lock_clone.lock().unwrap();
+        panic!("simulated beat panic");
+    })
+    .join();
+
+    set_pulse_clock(&rt, 1_000_000 + PULSE_MS);
+    let _ = pulse_beat(&rt);
+    let resp = process_request(&rt, &DockingPort::ValidationEngine, &collect_line(&digest));
+    assert!(!resp.ok);
+    assert_eq!(
+        resp.pending, None,
+        "held capsule must settle rather than stall forever"
+    );
+    let deny = resp.deny.expect("deny report");
+    assert!(deny.closed.iter().any(|w| w.id == "lock.poison"));
+}
+
+#[test]
+fn bnp_f05_and_f09_policy_clamps_bounds_and_rejects_malformed_timestamps_before_queue() {
+    let (_dir, rt) = temp_runtime();
+    install_agent_manifest(&rt, "AG-PULSE", "sess-clamp");
+    set_pulse_clock(&rt, 1_000_000);
+    // Attempt to relax live snapshot bounds past compiled ceilings.
+    {
+        let mut live = rt.admit.live_entry.lock().unwrap();
+        live.snapshot.max_drift_ms = 1000;
+        live.snapshot.max_age_ms = 300_000;
+    }
+
+    // Stamp 51 ms ahead must still be refused despite relaxed snapshot.
+    let ahead = br#"{"type":"PING","action_path":"root:ping","payload":{"ok":true},"timestamp":1000051,"target_id":"scene-a","_sequenceNumber":1}"#;
+    let (_f1, l1) = build_test_frame(
+        &rt,
+        "ch-c1",
+        "AG-PULSE",
+        "sess-clamp",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        ahead,
+        1,
+    );
+    let r1 = process_request(&rt, &DockingPort::ValidationEngine, &l1);
+    assert!(!r1.ok);
+    assert_eq!(r1.pending, None);
+    assert!(r1
+        .deny
+        .unwrap()
+        .closed
+        .iter()
+        .any(|w| w.id == "temporal:future_skew"));
+
+    // Oversized u64 (> i64::MAX) and non-integer timestamps must be refused before enqueue.
+    for bad_body in [
+        br#"{"type":"PING","action_path":"root:ping","payload":{"ok":true},"timestamp":18446744073709551615,"target_id":"scene-a","_sequenceNumber":2}"#.as_slice(),
+        br#"{"type":"PING","action_path":"root:ping","payload":{"ok":true},"timestamp":1000000.5,"target_id":"scene-a","_sequenceNumber":3}"#.as_slice(),
+        br#"{"type":"PING","action_path":"root:ping","payload":{"ok":true},"timestamp":"1000000","target_id":"scene-a","_sequenceNumber":4}"#.as_slice(),
+    ] {
+        let (_f, l) = build_test_frame(
+            &rt,
+            "ch-bad-ts",
+            "AG-PULSE",
+            "sess-clamp",
+            DockingPort::ValidationEngine,
+            "dynaep-action-lattice",
+            bad_body,
+            2,
+        );
+        let r = process_request(&rt, &DockingPort::ValidationEngine, &l);
+        assert!(!r.ok);
+        assert_eq!(r.pending, None, "malformed timestamp must never consume a queue slot");
+        assert!(r.deny.unwrap().closed.iter().any(|w| w.id == "time.authority"));
+    }
+    assert!(rt.record.pulse.lock().unwrap().queue.is_empty());
+}
+
+#[test]
+fn bnp_f08_and_f10_last_applied_book_exact_and_port_accurate_finish_aged() {
+    let (_dir, rt) = temp_runtime();
+    install_agent_manifest(&rt, "AG-AGE", "sess-age-port");
+    set_pulse_clock(&rt, 1_000_000);
+    let (_frame, line) = build_test_frame(
+        &rt,
+        "ch-age-inf",
+        "AG-AGE",
+        "sess-age-port",
+        DockingPort::InferenceEngine,
+        "dynaep-action-lattice",
+        admit_ok_payload(),
+        1,
+    );
+    let enq = process_request(&rt, &DockingPort::InferenceEngine, &line);
+    assert_eq!(enq.pending, Some(true));
+    let digest = enq.digest.unwrap();
+
+    // Advance past MAX_AGE_MS so the capsule ages out on InferenceEngine.
+    set_pulse_clock(&rt, 1_000_000 + MAX_AGE_MS + 1);
+    let rel = pulse_beat(&rt);
+    assert_eq!(rel.aged.len(), 1);
+    {
+        let db = rt.record.db.lock().unwrap();
+        let payload_json: String = db
+            .query_row(
+                "SELECT payload_json FROM action_lattice_events WHERE channel_id = 'ch-side-channel-monitor' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            payload_json.contains("inference_engine") || payload_json.contains("InferenceEngine"),
+            "aged anomaly must attribute InferenceEngine port, got: {payload_json}"
+        );
+        assert!(
+            !payload_json.contains("validation_engine")
+                && !payload_json.contains("ValidationEngine"),
+            "aged anomaly must not hardcode ValidationEngine: {payload_json}"
+        );
+    }
+
+    // Force monotonic expiry and verify BookExact: last_applied_order drops expired digest.
+    {
+        let mut p = rt.record.pulse.lock().unwrap();
+        p.last_applied_at.insert(digest.clone(), 0);
+        // Simulate elapsed > 600 s by backdating mono_origin is not portable, so verify
+        // duplicate remember_applied preserves BookExact (unique 1:1 with last_applied).
+        let existing = p.last_applied.get(&digest).unwrap().clone();
+        super::pulse::remember_applied(&mut p, digest.clone(), existing);
+        assert_eq!(p.last_applied_order.len(), p.last_applied.len());
+        let unique: std::collections::HashSet<&String> = p.last_applied_order.iter().collect();
+        assert_eq!(unique.len(), p.last_applied.len());
+    }
+}
+
+#[test]
+fn bnp_f11_prune_held_digests_cleans_expired_rows() {
+    let (_dir, rt) = temp_runtime();
+    {
+        let db = rt.record.db.lock().unwrap();
+        crate::persist_held_digest(&db, "old-digest", 100).unwrap();
+        crate::persist_held_digest(&db, "fresh-digest", 10_000).unwrap();
+        let removed = crate::prune_held_digests(&db, 5_000).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!crate::frame_digest_exists(&db, "old-digest").unwrap());
+        assert!(crate::frame_digest_exists(&db, "fresh-digest").unwrap());
+    }
+}

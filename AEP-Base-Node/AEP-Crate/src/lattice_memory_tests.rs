@@ -201,6 +201,7 @@ fn dock_record(
         db: Arc::new(Mutex::new(Connection::open_in_memory().unwrap())),
         pulse: Arc::new(Mutex::new(crate::docking::PulseState::default())),
         beat_lock: Arc::new(Mutex::new(())),
+        settle_notify: Arc::new(tokio::sync::watch::channel(0u64).0),
         sqlite_closed: AtomicBool::new(false),
         memory,
         memory_status: status,

@@ -45,6 +45,9 @@ pub struct DockRecord {
     pub pulse: Arc<Mutex<crate::docking::PulseState>>,
     /// Serializes pulse_beat() across concurrent beat/collect callers so apply runs in order.
     pub beat_lock: Arc<Mutex<()>>,
+    /// Monotonic settlement counter bumped whenever a held or outbound digest settles,
+    /// waking waiting collect handlers without busy-polling.
+    pub settle_notify: Arc<watch::Sender<u64>>,
     pub sqlite_closed: AtomicBool,
     /// Lattice Memory of the node. None when it is off or could not be opened: the node
     /// then judges every proposal on the cold path.

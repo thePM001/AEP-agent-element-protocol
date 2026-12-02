@@ -1,9 +1,9 @@
 //! Source gate: the Base Node docking module owns the one pulse, dynAEP is not a second
-//! pulse owner, no drift bound is set to the pulse length and the live walls measure drift
-//! against the frozen time. It reads the code through aep-source-check, so a renamed or
-//! missing function fails the gate.
+//! pulse owner, no drift bound is set to the pulse length, policy bounds clamp against
+//! compiled ceilings, periodic beats run on a fixed interval with poison-safe locking
+//! and live walls measure drift against the frozen time.
 
-use aep_base_node_pulse::MAX_DRIFT_MS;
+use aep_base_node_pulse::{MAX_DRIFT_MS, PULSE_MS};
 use aep_source_check::{workspace_path, CodeText, RustSource};
 
 /// handle_frame enqueues into the pulse and never Admits before the enqueue.
@@ -42,12 +42,21 @@ fn scan_dynaep_not_pulse_owner(code: &CodeText) -> Result<(), String> {
 }
 
 fn scan_drift_not_pulse_length(code: &CodeText) -> Result<(), String> {
-    if code.contains("max_drift_ms = 1000")
-        || code.contains("max_drift_ms: 1000")
-        || code.contains("max_drift_ms = PULSE_MS")
-        || code.contains("fn default_drift() -> i64 { 1000 }")
-    {
-        return Err(String::from("max_drift_ms is set to pulse length"));
+    for forbidden in [
+        "max_drift_ms = 1000",
+        "max_drift_ms = 1_000",
+        "max_drift_ms: 1000",
+        "max_drift_ms: 1_000",
+        "max_drift_ms = PULSE_MS",
+        "max_drift_ms = PULSE_MS as i64",
+        "DEFAULT_MAX_DRIFT_MS: i64 = 1000",
+        "DEFAULT_MAX_DRIFT_MS: i64 = 1_000",
+        "fn default_drift() -> i64 { 1000 }",
+        "fn default_drift() -> i64 { 1_000 }",
+    ] {
+        if code.contains(forbidden) {
+            return Err(format!("max_drift_ms is set to pulse length ({forbidden})"));
+        }
     }
     Ok(())
 }
@@ -71,8 +80,61 @@ fn scan_docking_no_local_wire_clocks(code: &CodeText) -> Result<(), String> {
     Ok(())
 }
 
-/// The live walls are compiled in compile_live_walls_in_view, which every entry point
-/// calls. They measure drift against the frozen time and not against live now.
+/// Hardening gate for Component 10 docking integration:
+/// - `pulse_enqueue` clamps policy bounds against compiled ceilings.
+/// - `pulse_beat_inner` distinguishes `TryLockError::Poisoned` (DENY on miss).
+/// - `sequence_from_plaintext` standardizes strictly on `_sequenceNumber`.
+/// - `spawn_pulse_task` uses fixed-cadence `tokio::time::interval` and calls
+///   `pulse_periodic_beat` (never invoking `pulse_decay_rate` outside `beat_lock`).
+fn scan_docking_pulse_hardening(src: &RustSource) -> Result<(), String> {
+    let enq = src.function("pulse_enqueue")?;
+    if !enq.contains("clamp_temporal_bounds(") {
+        return Err(String::from(
+            "pulse_enqueue must clamp policy bounds via clamp_temporal_bounds",
+        ));
+    }
+    let beat_inner = src.function("pulse_beat_inner")?;
+    if !beat_inner.contains("TryLockError::Poisoned") {
+        return Err(String::from(
+            "pulse_beat_inner must handle TryLockError::Poisoned explicitly",
+        ));
+    }
+    let seq_fn = src.function("sequence_from_plaintext")?;
+    if !seq_fn.contains("\"_sequenceNumber\"") || seq_fn.contains("\"sequence_number\"") {
+        return Err(String::from(
+            "sequence_from_plaintext must standardize strictly on _sequenceNumber",
+        ));
+    }
+    let task = src.function("spawn_pulse_task")?;
+    if !task.contains("tokio::time::interval(") {
+        return Err(String::from(
+            "spawn_pulse_task must use fixed-cadence tokio::time::interval",
+        ));
+    }
+    if task.contains("pulse_decay_rate(") {
+        return Err(String::from(
+            "spawn_pulse_task must not call pulse_decay_rate outside beat_lock",
+        ));
+    }
+    if !task.contains("pulse_periodic_beat(") {
+        return Err(String::from(
+            "spawn_pulse_task must drive serialized pulse_periodic_beat",
+        ));
+    }
+    Ok(())
+}
+
+fn scan_kernel_types_owns_pulse_ms(code: &CodeText) -> Result<(), String> {
+    if !code.contains("pub const PULSE_MS: i64 = 1000;") {
+        return Err(String::from(
+            "aep-kernel-types must remain the sole compiled owner of PULSE_MS = 1000",
+        ));
+    }
+    Ok(())
+}
+
+/// Live walls compile in `compile_live_walls_in_view` and measure drift against
+/// the frozen time rather than live now.
 fn scan_compile_live_walls_freeze(src: &RustSource) -> Result<(), String> {
     if !src
         .function("compile_live_walls")?
@@ -114,6 +176,7 @@ fn the_docking_module_owns_the_one_pulse() -> Result<(), String> {
     let dynaep = read(&["AEP-Components", "dynAEP", "crate", "src", "lib.rs"])?;
     let envelope = read(&["AEP-Components", "envelope", "crate", "src", "lib.rs"])?;
     let live = read(&["AEP-Components", "live-entry", "crate", "src", "lib.rs"])?;
+    let kernel_types = read(&["AEP-Components", "kernel-types", "crate", "src", "lib.rs"])?;
     let temporal = read(&[
         "AEP-Components",
         "admit-temporal-bounds",
@@ -129,6 +192,8 @@ fn the_docking_module_owns_the_one_pulse() -> Result<(), String> {
         "lib.rs",
     ])?;
     scan_docking_pulse_owner(&dock)?;
+    scan_docking_pulse_hardening(&dock)?;
+    scan_kernel_types_owns_pulse_ms(&kernel_types.production())?;
     scan_dynaep_not_pulse_owner(&dynaep.production())?;
     for src in [&envelope, &temporal, &live, &dock, &live_dock] {
         scan_drift_not_pulse_length(&src.production())?;
@@ -142,6 +207,19 @@ fn the_docking_module_owns_the_one_pulse() -> Result<(), String> {
     if !live_code.contains("wall_bridge_ts_ms") {
         return Err(String::from("live-entry has no wall_bridge_ts_ms"));
     }
+    if let Ok(yaml_path) = workspace_path(&["AEP-Components", "dynAEP", "dynaep-config.yaml"]) {
+        if let Ok(yaml) = std::fs::read_to_string(&yaml_path) {
+            for line in yaml.lines() {
+                let active = line.split('#').next().unwrap_or("").trim();
+                if active.contains("pulse_ms") {
+                    return Err(String::from(
+                        "dynaep-config.yaml must not define a pulse_ms key",
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(PULSE_MS, 1000);
     Ok(())
 }
 
@@ -161,11 +239,16 @@ fn the_scans_refuse_a_second_owner_and_a_pulse_length_drift() {
         &parse("pub const QUEUE_CAP_CAPSULES: usize = 256; struct PulseQueue {}").production()
     )
     .is_err());
-    assert!(
-        scan_drift_not_pulse_length(&parse("fn default_drift() -> i64 { 1000 }").production())
-            .is_err()
-    );
-    let entry = "pub fn compile_live_walls() { compile_live_walls_in_view(live, event, dock, &view).walls }";
+    for drift_sample in [
+        "fn default_drift() -> i64 { 1000 }",
+        "fn default_drift() -> i64 { 1_000 }",
+        "const DEFAULT_MAX_DRIFT_MS: i64 = 1000;",
+        "fn f() { let max_drift_ms = PULSE_MS as i64; }",
+    ] {
+        assert!(scan_drift_not_pulse_length(&parse(drift_sample).production()).is_err());
+    }
+    let entry =
+        "pub fn compile_live_walls() { compile_live_walls_in_view(live, event, dock, &view).walls }";
     assert!(scan_compile_live_walls_freeze(&parse(&format!(
         "{entry}\npub fn compile_live_walls_in_view() {{ let bridge = live.now_ms(); }}"
     )))
@@ -174,8 +257,6 @@ fn the_scans_refuse_a_second_owner_and_a_pulse_length_drift() {
         "{entry}\npub fn compile_live_walls_in_view() {{ let bridge = live.wall_bridge_ts_ms(); }}"
     )))
     .is_ok());
-    // The prefix match of the old text check took compile_live_walls_in_view for
-    // compile_live_walls. A missing view function is now an error.
     assert!(scan_compile_live_walls_freeze(&parse(entry)).is_err());
     assert_ne!(MAX_DRIFT_MS, 1000);
     assert!(scan_docking_no_local_wire_clocks(

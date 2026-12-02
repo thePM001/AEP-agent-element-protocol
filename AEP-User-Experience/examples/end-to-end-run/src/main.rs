@@ -12,7 +12,9 @@
 
 use aep_base_node::{ClosedWall, DenyReport, PULSE_MS};
 use aep_base_node_pulse::{
-    drift_against_freeze, fate_at, freeze_temporal_snapshot, CapsuleFate, MAX_DRIFT_MS,
+    check_stamp_window, drift_against_freeze, fate_at, freeze_temporal_snapshot,
+    freeze_temporal_snapshot_dual, CapsuleFate, EnqueueDeny, PulseQueue, QueuedCapsule, MAX_AGE_MS,
+    MAX_DRIFT_MS, QUEUE_SIGNER_SHARE_CAPSULES,
 };
 use aep_envelope::{
     admit, apply, load_lattice_yaml, plan_apply, snapshot_from_nodes, AdmitResult, ApplyPlan,
@@ -771,6 +773,10 @@ fn run_main() -> Result<(), String> {
     // rejection and deterministic gapdsl evaluation with DENY on miss.
     let (gap_refuse, gap_pass, gap_ok) = gap_stage();
 
+    // Base Node Pulse stage: dual-clock NTP isolation, policy bound clamping, signer-share refusal
+    // and 16-capsule batch-inside-the-beat canonical release.
+    let (bnp_refuse, bnp_pass, bnp_ok) = base_node_pulse_stage(now_ms);
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -907,6 +913,7 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(scanners_refuse);
     refuse_steps.push(el_refuse);
     refuse_steps.push(gap_refuse);
+    refuse_steps.push(bnp_refuse);
     ok &= caw_ok
         && graph_ok
         && mg_ok
@@ -916,7 +923,8 @@ fn run_main() -> Result<(), String> {
         && il_ok
         && scanners_ok
         && el_ok
-        && gap_ok;
+        && gap_ok
+        && bnp_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -1064,6 +1072,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(scanners_pass);
     pass_steps.push(el_pass);
     pass_steps.push(gap_pass);
+    pass_steps.push(bnp_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -2478,6 +2487,86 @@ fn gap_stage() -> (Step, Step, bool) {
     (refuse_step, pass_step, refuse_ok && pass_ok)
 }
 
+/// Layer 18: Base Node Pulse (Component 10) dual-clock isolation, bound clamping,
+/// signer-share backpressure and 16-capsule batch-inside-the-beat release.
+fn base_node_pulse_stage(wall_now_ms: i64) -> (Step, Step, bool) {
+    const LABEL: &str = "18 base node pulse";
+    let mut ok = true;
+
+    // Refuse path: policy tries to widen drift to 1000 ms; compiled 50 ms ceiling still closes.
+    let skew_denied = check_stamp_window(wall_now_ms + 51, wall_now_ms, 1000, 300_000)
+        .is_some_and(|(w, _)| w == "temporal:future_skew");
+    let mut share_q = PulseQueue::new();
+    for i in 0..QUEUE_SIGNER_SHARE_CAPSULES {
+        let _ = share_q.enqueue(QueuedCapsule {
+            digest: format!("share-{i}"),
+            agent_id: String::from("flood-agent"),
+            sequence_number: i as i64 + 1,
+            byte_len: 32,
+            freeze: freeze_temporal_snapshot_dual(wall_now_ms, 1000, 0, 1000, 300_000),
+        });
+    }
+    let share_denied = share_q.enqueue(QueuedCapsule {
+        digest: String::from("share-over"),
+        agent_id: String::from("flood-agent"),
+        sequence_number: 999,
+        byte_len: 32,
+        freeze: freeze_temporal_snapshot_dual(wall_now_ms, 1000, 0, 1000, 300_000),
+    }) == Err(EnqueueDeny::SignerShareCapsules);
+
+    let refuse_step = if skew_denied && share_denied {
+        Step::refuse(
+            LABEL,
+            format!(
+                "clamped {MAX_DRIFT_MS} ms drift refused +51 ms skew despite 1000 ms request and signer share capped flood-agent at {QUEUE_SIGNER_SHARE_CAPSULES} capsules"
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(LABEL, String::from("pulse refuse bounds failed"))
+    };
+
+    // Pass path: 16 capsules across 4 signers arrive under dual-clock freeze (wall shifted
+    // independently from monotonic 10_000 ms), stay Wait at +999 ms and clear canonically at +1000 ms.
+    let mut batch_q = PulseQueue::new();
+    let mono_t0 = 10_000_i64;
+    for s in 0..4 {
+        for seq in (1..=4_i64).rev() {
+            let wall = wall_now_ms + (s as i64 * 60_000);
+            let freeze = freeze_temporal_snapshot_dual(wall, mono_t0, 0, MAX_DRIFT_MS, MAX_AGE_MS);
+            let enq = batch_q.enqueue(QueuedCapsule {
+                digest: format!("batch-s{s}-q{seq}"),
+                agent_id: format!("agent-{s}"),
+                sequence_number: seq,
+                byte_len: 64,
+                freeze,
+            });
+            if enq.is_err() {
+                ok = false;
+            }
+        }
+    }
+    let early = batch_q.beat_if_due(mono_t0 + PULSE_MS - 1);
+    let release = batch_q.beat(mono_t0 + PULSE_MS);
+    let ordered = release
+        .ready
+        .windows(2)
+        .all(|w| (&w[0].agent_id, w[0].sequence_number) <= (&w[1].agent_id, w[1].sequence_number));
+    let pass_step = if early.is_none() && release.ready.len() == 16 && ordered && batch_q.is_empty()
+    {
+        Step::pass(
+            LABEL,
+            String::from(
+                "16 capsules cleared in one 1 Hz beat in canonical _sequenceNumber order with dual-clock NTP wall isolation",
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(LABEL, String::from("16-capsule 1 Hz batch beat failed"))
+    };
+    (refuse_step, pass_step, ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2787,5 +2876,19 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("Draft 2020-12 schema")));
+    }
+
+    #[test]
+    fn base_node_pulse_stage_proves_clamping_ntp_isolation_and_16_capsule_batch_beat() {
+        let (refuse_step, pass_step, ok) = base_node_pulse_stage(1_700_000_000_000);
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("16 capsules cleared in one 1 Hz beat")));
     }
 }
