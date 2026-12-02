@@ -1,6 +1,6 @@
 # 18 / TLA+
 
-Status: normative. Stability: evolving. Eleven formal TLA+ models, 20 negative mutants, live Rust trace conformance, `aep-tla-verify`, conformance suite `CC-01` through `CC-37` and trust-anchored counterparty verification ship and run in CI.
+Status: normative. Stability: evolving. Twelve formal TLA+ models, 25 negative mutants, live Rust trace conformance, `aep-tla-verify`, conformance suite `CC-01` through `CC-37` and trust-anchored counterparty verification ship and run in CI.
 
 ## What it is
 
@@ -26,6 +26,8 @@ Ten models ship in the registry (`5` raw `.tla` modules at the crate root and `5
 | `EdeLifecycle` | `specs/EdeLifecycle.tla.md` | Promotion requires ALLOW scan and verify on exact current tree digest, single-use promotion and no edit after promote | Every seeded draft settles and harness returns idle |
 | `CawKernelGate` | `specs/CawKernelGate.tla.md` | Sandbox starts strictly when kernel dock is alive and admits, hub grant holds, toolset digest matches and egress route allows | Every gated request decides and gate returns idle |
 | `BudgetWindow` | `specs/BudgetWindow.tla.md` | Multi-step admitted volume and novelty never breach window caps | Every proposal decides and window returns idle |
+| `UnifiedValidationEnvelope` | `specs/UnifiedValidationEnvelope.tla.md` | Sliding-window session rate, output ceiling, monotonic sequence, finite forecast and 15-row chain parity | Every proposal decides and envelope returns idle |
+| `UcbAirlock` | `specs/UcbAirlock.tla.md` | Paper 005 S1 perimeter before Admit, S2 reversible tail journal, S3 Admit-gated audited egress, S4 isolated manifest staging and S5 replay idempotency | Every ingest or egress request decides and airlock returns idle |
 
 What a passing run proves and what it does not:
 

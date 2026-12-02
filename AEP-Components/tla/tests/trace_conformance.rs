@@ -205,3 +205,150 @@ fn dock_pulse_envelope_never_applies_when_admit_denies() {
     let allow_res = admit(&allowed_action, &snap);
     assert!(allow_res.allow);
 }
+
+#[test]
+fn ucb_airlock_trace_obeys_paper005_invariants_s1_through_s5() {
+    use aep_ucb::egress::is_allowed_caller_header;
+    use aep_ucb::journal::{DiffJournal, ReplayIndex};
+    use aep_ucb::store::{ManifestStore, TaskManifestV1};
+    use aep_ucb_perimeter_v1::{
+        validate_ingest, DefaultScannerPack, IngestView, PredicateProfile, Provenance,
+    };
+
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("tempdir");
+    };
+
+    // S1: collect-all perimeter refuses hostile multi-violation payloads before Admit.
+    let hostile = serde_json::json!({
+        "note": "AWS_SECRET_ACCESS_KEY=abcd and <script>document.cookie</script>"
+    });
+    let hostile_view = IngestView {
+        provenance: None,
+        payload: &hostile,
+        content_type: Some("text/plain"),
+        body_len: hostile.to_string().len(),
+        prior_fingerprints: &[],
+    };
+    let verdict = validate_ingest(
+        PredicateProfile::PerimeterV1,
+        &hostile_view,
+        &DefaultScannerPack,
+    );
+    assert!(!verdict.ok, "S1 violated: hostile payload admitted");
+    let preds: Vec<&str> = verdict
+        .failures
+        .iter()
+        .map(|f| f.predicate.as_str())
+        .collect();
+    assert!(preds.contains(&"P_P") && preds.contains(&"P_S") && preds.contains(&"P_C"));
+
+    // S4: isolated .staging/ manifest lease remains invisible until commit after Admit ALLOW.
+    let Ok(store) = ManifestStore::new(dir.path().join("manifests")) else {
+        panic!("manifest store");
+    };
+    let manifest = TaskManifestV1 {
+        manifest_version: String::from("1"),
+        id: String::from("m-trace-1"),
+        agent_id: String::from("agent-trace"),
+        session_id: Some(String::from("sess-trace")),
+        intent: serde_json::json!({"allowed_operations": ["ingest", "egress"]}),
+        agentmesh: None,
+        egress: None,
+        mcp: None,
+        provisional: false,
+        synthesized_by: String::from("provided"),
+        promotion_required: vec![],
+        created_at_unix: 0,
+        manifest_digest: String::new(),
+        signature: None,
+        computed_fields: vec![],
+    };
+    let Ok(denied_lease) = store.stage(&manifest) else {
+        panic!("stage lease");
+    };
+    assert!(
+        store.load("agent-trace").is_none(),
+        "S4 violated: staged manifest visible before Admit"
+    );
+    drop(denied_lease);
+    assert!(
+        store.load("agent-trace").is_none(),
+        "S4 violated: denied lease leaked into ManifestStore"
+    );
+
+    // S5: atomic replay reservation blocks concurrent duplicates and survives rotation.
+    let replay = ReplayIndex::open(dir.path());
+    let clean = serde_json::json!({"subject": "a", "predicate": "b", "object": "c"});
+    let fp = aep_ucb_perimeter_v1::predicates::binding_fingerprint(&clean);
+    let Ok(r1) = replay.reserve(&fp) else {
+        panic!("first reservation");
+    };
+    assert!(
+        replay.reserve(&fp).is_err(),
+        "S5 violated: concurrent duplicate allowed"
+    );
+
+    // Nominal Admit ALLOW path commits manifest lease, keyed HMAC journal and replay index.
+    let Ok(allowed_lease) = store.stage(&manifest) else {
+        panic!("stage allow lease");
+    };
+    if let Err(e) = allowed_lease.commit() {
+        panic!("commit after Admit ALLOW: {e}");
+    }
+    assert!(store.load("agent-trace").is_some());
+
+    let journal = DiffJournal::with_max_bytes(dir.path(), 120);
+    let Ok(d1) = journal.append(serde_json::json!({
+        "operation": "extend_write",
+        "binding_fingerprint": fp,
+        "snapshot": {"agent_id": "agent-trace", "n": 1}
+    })) else {
+        panic!("append d1");
+    };
+    let Ok(d2) = journal.append(serde_json::json!({
+        "operation": "extend_write",
+        "snapshot": {"agent_id": "agent-trace", "n": 2}
+    })) else {
+        panic!("append d2 across rotation");
+    };
+    if let Err(e) = r1.commit() {
+        panic!("commit replay: {e}");
+    }
+    if let Err(e) = journal.verify_chain() {
+        panic!("S2 keyed chain across rotation: {e}");
+    }
+
+    // S5 across rotation: duplicate payload still rejected by persistent ReplayIndex.
+    let prior = replay.snapshot(200);
+    let clean_prov = Provenance::bound("lg", "1.0", "sess-trace");
+    let replay_view = IngestView {
+        provenance: Some(&clean_prov),
+        payload: &clean,
+        content_type: Some("application/json"),
+        body_len: clean.to_string().len(),
+        prior_fingerprints: &prior,
+    };
+    let replay_verdict = validate_ingest(
+        PredicateProfile::PerimeterV1,
+        &replay_view,
+        &DefaultScannerPack,
+    );
+    assert!(!replay_verdict.ok && replay_verdict.predicate == Some("P_R"));
+
+    // S2: non-tail rollback refused, tail rollback succeeds and preserves chain validity.
+    assert!(journal.rollback_tail(&d1.diff_id).is_err());
+    let Ok(popped) = journal.rollback_tail(&d2.diff_id) else {
+        panic!("rollback tail");
+    };
+    assert_eq!(popped.diff_id, d2.diff_id);
+    if let Err(e) = journal.verify_chain() {
+        panic!("S2 chain after rollback: {e}");
+    }
+
+    // S3: strict egress header allowlist strips bridge credentials and cookies.
+    assert!(!is_allowed_caller_header("x-ucb-api-key"));
+    assert!(!is_allowed_caller_header("authorization"));
+    assert!(!is_allowed_caller_header("cookie"));
+    assert!(is_allowed_caller_header("content-type"));
+}

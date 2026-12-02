@@ -636,7 +636,11 @@ dependencies = [
  "aep-base-node-pulse",
  "aep-envelope",
  "aep-graph-engine",
+ "aep-ucb",
+ "aep-ucb-perimeter-v1",
+ "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

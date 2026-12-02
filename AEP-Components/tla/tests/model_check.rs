@@ -5,7 +5,7 @@
 use aep_tla_verify::tlc::{self, Outcome};
 use std::path::{Path, PathBuf};
 
-const MODELS: [(&str, &str); 11] = [
+const MODELS: [(&str, &str); 12] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
@@ -15,6 +15,7 @@ const MODELS: [(&str, &str); 11] = [
     ("LastApplied", "LastApplied.tla"),
     ("PulseQueueBounds", "specs/PulseQueueBounds.tla.md"),
     ("TemporalBounds", "TemporalBounds.tla"),
+    ("UcbAirlock", "specs/UcbAirlock.tla.md"),
     (
         "UnifiedValidationEnvelope",
         "specs/UnifiedValidationEnvelope.tla.md",
@@ -310,8 +311,36 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
+        // 23-25: UcbAirlock (Paper 005 Invariants S1, S3 and S4)
+        (
+            "UcbAirlock",
+            "specs/UcbAirlock.tla.md",
+            "UcbSkipPerimeterScan",
+            vec![("  /\\ reqCleanOk\n", "")],
+            "tlc-safety",
+        ),
+        (
+            "UcbAirlock",
+            "specs/UcbAirlock.tla.md",
+            "UcbLeakStagedManifestPreAdmit",
+            vec![(
+                "         /\\ phase' = \"staged\"\n         /\\ stagedLease' = TRUE\n         /\\ inFlightReplay' = TRUE\n         /\\ UNCHANGED <<committedManifest, manifestLeakedPreAdmit>>",
+                "         /\\ phase' = \"staged\"\n         /\\ stagedLease' = TRUE\n         /\\ inFlightReplay' = TRUE\n         /\\ committedManifest' = TRUE\n         /\\ manifestLeakedPreAdmit' = TRUE",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "UcbAirlock",
+            "specs/UcbAirlock.tla.md",
+            "UcbEgressWithoutAudit",
+            vec![(
+                "         /\\ egressCount' = egressCount + 1\n         /\\ egressAudited' = egressAudited + 1\n",
+                "         /\\ egressCount' = egressCount + 1\n         /\\ UNCHANGED egressAudited\n",
+            )],
+            "tlc-safety",
+        ),
     ];
-    assert_eq!(cases.len(), 22);
+    assert_eq!(cases.len(), 25);
     for (base_name, base_rel, mutant_name, edits, reason) in cases {
         assert_eq!(
             mutant(base_name, base_rel, mutant_name, &edits),
