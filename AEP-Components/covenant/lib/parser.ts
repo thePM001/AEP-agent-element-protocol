@@ -19,18 +19,66 @@ function group(match: RegExpMatchArray, i: number): string {
   return value;
 }
 
+function parseSingleCondition(part: string): Condition {
+  const trimmed = part.trim();
+  const inMatch = trimmed.match(/^(\w+)\s+in\s+\[([^\]]+)\]$/);
+  if (inMatch) {
+    const values = group(inMatch, 2).split(",").map((v) => v.trim().replace(/^"|"$/g, ""));
+    return { field: group(inMatch, 1), operator: "in", value: values };
+  }
+  const matchesMatch = trimmed.match(/^(\w+)\s+matches\s+"([^"]+)"$/);
+  if (matchesMatch) {
+    return { field: group(matchesMatch, 1), operator: "matches", value: group(matchesMatch, 2) };
+  }
+  const compMatch = trimmed.match(/^(\w+)\s*(==|!=|>|<|>=|<=)\s*"([^"]+)"$/);
+  if (compMatch) {
+    return {
+      field: group(compMatch, 1),
+      operator: toOperator(group(compMatch, 2)),
+      value: group(compMatch, 3),
+    };
+  }
+  throw new Error(`Invalid condition: "${trimmed}"`);
+}
+
+function splitAndConditions(raw: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  let bracketDepth = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '"' && raw[i - 1] !== "\\") {
+      inQuotes = !inQuotes;
+      cur += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === "[") bracketDepth += 1;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+      if (bracketDepth === 0 && ch === "&" && raw[i + 1] === "&") {
+        out.push(cur.trim());
+        cur = "";
+        i += 1;
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
 export function parseCovenant(source: string): CovenantSpec {
-  const lines = source.split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("//"));
+  const lines = source.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("//"));
   let name = "";
   const rules: CovenantRule[] = [];
   let inBlock = false;
 
   for (const line of lines) {
-    // Match covenant declaration
     const covenantMatch = line.match(/^covenant\s+(\w+)\s*\{$/);
     if (covenantMatch) {
       const declared = group(covenantMatch, 1);
-      // M-6: refuse silent multi-covenant merge
       if (name) {
         throw new Error(`Multiple covenants in one source not allowed (already parsing "${name}", found "${declared}")`);
       }
@@ -39,7 +87,6 @@ export function parseCovenant(source: string): CovenantSpec {
       continue;
     }
 
-    // L-4: only end covenant block on a sole closing brace line
     if (inBlock && line === "}") {
       inBlock = false;
       continue;
@@ -47,7 +94,6 @@ export function parseCovenant(source: string): CovenantSpec {
 
     if (!inBlock) continue;
 
-    // Parse rule: permit/forbid/require ... [hard|soft];
     const ruleMatch = line.match(/^(permit|forbid|require)\s+(.+?)\s*(?:\[(hard|soft)\])?\s*;$/);
     if (!ruleMatch) {
       throw new Error(`Invalid covenant rule: "${line}"`);
@@ -58,7 +104,6 @@ export function parseCovenant(source: string): CovenantSpec {
     const severity = ruleMatch[3] as "hard" | "soft" | undefined;
 
     if (type === "require") {
-      // require field op "value", for example require environment == "staging"
       const reqMatch = rest.match(/^(\w+)\s*(==|!=|>|<|>=|<=)\s*"([^"]+)"$/);
       if (!reqMatch) {
         throw new Error(`Invalid require condition: "${rest}"`);
@@ -73,7 +118,6 @@ export function parseCovenant(source: string): CovenantSpec {
       continue;
     }
 
-    // permit/forbid action (conditions)
     const actionCondMatch = rest.match(/^([\w:]+)\s*(?:\((.+)\))?$/);
     if (!actionCondMatch) {
       throw new Error(`Invalid action expression: "${rest}"`);
@@ -84,32 +128,11 @@ export function parseCovenant(source: string): CovenantSpec {
     const conditions: Condition[] = [];
 
     if (condStr) {
-      // Parse condition: field op value
-      const parts = condStr.trim();
-
-      // Handle "in" operator: field in ["a", "b"]
-      const inMatch = parts.match(/^(\w+)\s+in\s+\[([^\]]+)\]$/);
-      if (inMatch) {
-        const values = group(inMatch, 2).split(",").map(v => v.trim().replace(/^"|"$/g, ""));
-        conditions.push({ field: group(inMatch, 1), operator: "in", value: values });
-      } else {
-        // Handle matches: field matches "pattern"
-        const matchesMatch = parts.match(/^(\w+)\s+matches\s+"([^"]+)"$/);
-        if (matchesMatch) {
-          conditions.push({ field: group(matchesMatch, 1), operator: "matches", value: group(matchesMatch, 2) });
-        } else {
-          // Handle comparison: field op "value"
-          const compMatch = parts.match(/^(\w+)\s*(==|!=|>|<|>=|<=)\s*"([^"]+)"$/);
-          if (compMatch) {
-            conditions.push({
-              field: group(compMatch, 1),
-              operator: toOperator(group(compMatch, 2)),
-              value: group(compMatch, 3),
-            });
-          } else {
-            throw new Error(`Invalid condition: "${parts}"`);
-          }
+      for (const clause of splitAndConditions(condStr.trim())) {
+        if (!clause) {
+          throw new Error(`Invalid condition: "${condStr.trim()}"`);
         }
+        conditions.push(parseSingleCondition(clause));
       }
     }
 

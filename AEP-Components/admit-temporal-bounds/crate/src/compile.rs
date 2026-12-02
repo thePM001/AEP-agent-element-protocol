@@ -6,6 +6,7 @@ pub const WALL_TEMPORAL_DRIFT: &str = "temporal:drift_exceeded";
 pub const WALL_TEMPORAL_FUTURE: &str = "temporal:future_timestamp";
 pub const WALL_TEMPORAL_STALE: &str = "temporal:stale_event";
 pub const WALL_TEMPORAL_CAUSAL_PARENT: &str = "temporal:causal_parent_missing";
+pub const WALL_TEMPORAL_BOUNDS_INVALID: &str = "temporal:bounds_invalid";
 
 pub const DEFAULT_MAX_DRIFT_MS: i64 = 50;
 pub const DEFAULT_MAX_FUTURE_MS: i64 = 500;
@@ -24,6 +25,7 @@ pub struct TemporalCompileInput {
     pub causal_satisfied: Vec<String>,
     pub causal_violation_type: String,
     pub agent_id: String,
+    pub session_id: String,
     pub target_id: String,
     pub event_id: String,
 }
@@ -79,9 +81,17 @@ fn bound_or(value: i64, default: i64) -> i64 {
 }
 
 /// Compile live temporal denies into Admit walls. Clock skew and causal parent missing.
+/// Negative bounds close temporal:bounds_invalid instead of substituting defaults.
 /// Soft warn is not a closed wall.
 pub fn compile_temporal_walls(input: &TemporalCompileInput) -> Vec<AdmitWall> {
     let mut walls = Vec::new();
+    let negative_bounds =
+        input.max_drift_ms < 0 || input.max_future_ms < 0 || input.max_staleness_ms < 0;
+    walls.push(emit(
+        WALL_TEMPORAL_BOUNDS_INVALID,
+        negative_bounds,
+        "negative temporal bound refused; DENY on miss",
+    ));
     let max_drift = bound_or(input.max_drift_ms, DEFAULT_MAX_DRIFT_MS);
     let max_future = bound_or(input.max_future_ms, DEFAULT_MAX_FUTURE_MS);
     let max_stale = bound_or(input.max_staleness_ms, DEFAULT_MAX_STALENESS_MS);
@@ -154,7 +164,12 @@ fn compile_causal_parent_walls(input: &TemporalCompileInput) -> Vec<AdmitWall> {
     }
     let mut missing: Vec<String> = Vec::new();
     for parent in &input.causal_parents {
-        let ok = input.causal_satisfied.iter().any(|s| s == parent);
+        let ok = aep_admit::parent_satisfied_partitioned(
+            &input.session_id,
+            &input.agent_id,
+            parent,
+            &input.causal_satisfied,
+        );
         let id = causal_parent_wall_id(parent);
         if ok {
             walls.push(emit(&id, false, ""));

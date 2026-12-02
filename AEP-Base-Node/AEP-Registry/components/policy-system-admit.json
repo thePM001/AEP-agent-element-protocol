@@ -1,0 +1,42 @@
+{
+  "manifest_version": "1",
+  "id": "policy-system-admit",
+  "version": "2.9.0",
+  "kind": "library",
+  "path": "AEP-Components/policy-system-admit/",
+  "description": "Loads AEP-Policy-System GAP files as live DENY-on-miss Admit walls with non-opt-in operator LRP binding, mandatory channel policies and complete compliance evaluators.",
+  "requires": [
+    "admit",
+    "admit-channel-order-walls",
+    "gap"
+  ],
+  "capabilities": [
+    "eval:walls",
+    "eval:policy",
+    "eval:lrp"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 16,
+    "min_disk_mb": 5,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "File-sourced GAP policy and regulatory LRP wall compiler with DENY on miss for unknown invariants.",
+    "use_when": [
+      "reference GAP policies and active LRP packs"
+    ],
+    "avoid_when": [],
+    "pairs_with": [
+      "admit",
+      "admit-live-dock",
+      "gap"
+    ]
+  },
+  "implementation": {
+    "crate": "AEP-Components/policy-system-admit/crate"
+  },
+  "role": "kernel"
+}

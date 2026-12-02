@@ -573,7 +573,7 @@
       "bundled": true,
       "default_enabled": true,
       "path": "AEP-Components/admit/",
-      "description": "Admit walls: AND collect-all live evaluator. Rust crate is the spec. JS admit.mjs is the live dynAEP path.",
+      "description": "Admit Gate collect-all AND wall evaluator with 11-rule writing manifest, agent permission walls, lattice compilation, space/tab CLI and cross-language Rust/JavaScript parity.",
       "manifest": "AEP-Base-Node/AEP-Registry/components/admit.json",
       "role": "kernel"
     },
@@ -597,6 +597,61 @@
       "path": "AEP-Components/admit-budget-window/",
       "description": "Sliding window volume, sensitivity and novelty budgets per agent and per wrap from the budget GAP policy, conjoined on the live Admit pass.",
       "manifest": "AEP-Base-Node/AEP-Registry/components/admit-budget-window.json",
+      "role": "kernel"
+    },
+    {
+      "id": "admit-live-dock",
+      "name": "Admit Live Dock",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/admit-live-dock/",
+      "description": "Folds all product Admit wall crates, operator active LRPs, signer binding, covenants and read-only MemoryView pure writing replay into the live Base Node collect-all pass.",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/admit-live-dock.json",
+      "role": "kernel"
+    },
+    {
+      "id": "admit-writing-walls",
+      "name": "Admit Writing Walls",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/admit-writing-walls/",
+      "description": "Compiles the 11 writing.gap prose rules into Admit walls on the single collect-all pass.",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/admit-writing-walls.json",
+      "role": "kernel"
+    },
+    {
+      "id": "admit-temporal-bounds",
+      "name": "Admit Temporal Bounds",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/admit-temporal-bounds/",
+      "description": "Compiles temporal drift, future tolerance, staleness, negative-bound closure and partitioned causal parent checks into Admit walls.",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/admit-temporal-bounds.json",
+      "role": "kernel"
+    },
+    {
+      "id": "admit-channel-order-walls",
+      "name": "Admit Channel Order Walls",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/admit-channel-order-walls/",
+      "description": "Compiles strict frame-wire allowlist channel invariants and (session_id, agent_id) partitioned partial-order checks into Admit walls.",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/admit-channel-order-walls.json",
+      "role": "kernel"
+    },
+    {
+      "id": "policy-system-admit",
+      "name": "Policy System Admit",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/policy-system-admit/",
+      "description": "Loads AEP-Policy-System GAP files as live DENY-on-miss Admit walls with non-opt-in operator LRP binding, mandatory channel policies and complete compliance evaluators.",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/policy-system-admit.json",
       "role": "kernel"
     }
   ]

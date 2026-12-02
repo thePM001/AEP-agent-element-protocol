@@ -19,6 +19,7 @@ dependencies = [
  "aep-kernel-types",
  "aep-wall-set-backpressure",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]
@@ -47,6 +48,7 @@ dependencies = [
  "aep-admit-channel-order-walls",
  "aep-admit-temporal-bounds",
  "aep-admit-writing-walls",
+ "aep-covenant",
  "aep-envelope-walls",
  "aep-live-entry",
  "aep-policy-system-admit",
@@ -243,6 +245,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-covenant"
+version = "0.1.0"
+dependencies = [
+ "aep-admit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aep-dock-line-reader"
 version = "0.1.0"
 dependencies = [
@@ -306,15 +317,19 @@ dependencies = [
 name = "aep-end-to-end-run"
 version = "2.9.0"
 dependencies = [
+ "aep-admit",
+ "aep-admit-live-dock",
  "aep-agentmesh",
  "aep-base-node",
  "aep-base-node-pulse",
  "aep-caw-runtime",
+ "aep-covenant",
  "aep-envelope",
  "aep-evaluation-chain",
  "aep-graph-engine",
  "aep-lattice-crypto",
  "aep-lattice-memory",
+ "aep-live-entry",
  "aep-model-gateway",
  "aep-ucb",
  "aep-ucb-perimeter-v1",
@@ -509,6 +524,7 @@ name = "aep-policy-system-admit"
 version = "0.1.0"
 dependencies = [
  "aep-admit",
+ "aep-admit-channel-order-walls",
  "aep-lattice-crypto",
  "aep-ucm-core",
  "aep-ucm-receipt",

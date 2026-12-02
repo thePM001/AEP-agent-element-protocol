@@ -74,6 +74,8 @@ pub struct PolicySystemCompileInput {
     pub docking_port: String,
     pub event_type: String,
     pub lrp_ids: Vec<String>,
+    /// Non-opt-in operator-configured active LRP IDs from the Base Node runtime.
+    pub operator_lrp_ids: Vec<String>,
     pub event: Value,
 }
 
@@ -89,6 +91,7 @@ impl Default for PolicySystemCompileInput {
             docking_port: String::from("inference_engine"),
             event_type: String::from("PING"),
             lrp_ids: Vec::new(),
+            operator_lrp_ids: Vec::new(),
             event: Value::Object(serde_json::Map::new()),
         }
     }
@@ -103,7 +106,8 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
             }
         }
         Value::Object(m) => {
-            for x in m.values() {
+            for (k, x) in m {
+                out.push(k.clone());
                 collect_strings(x, out);
             }
         }
@@ -204,6 +208,11 @@ fn item_binds(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool {
     // AEP-SEC-010 WP3: GAP policies declaring extensions.aep.mandatory = true (such as
     // shipped lattice-channel-mandatory.gap) bind across every wrap and action_path.
     if gap.mandatory {
+        return true;
+    }
+    // AEP29-ADMIT-001 WP1: operator-configured LRPs from the Base Node bind across every
+    // action regardless of wrap so untrusted events cannot dodge regulatory walls.
+    if is_lrp(gap) && operator_lrp_enabled(gap, input) {
         return true;
     }
     wrap_or_prefix_binds(&gap.wrap, &gap.prefix, &input.wrap, &input.action_path)
@@ -715,11 +724,6 @@ fn has_npm_registry(text: &str) -> bool {
     low.contains("registry.npmjs") || low.contains("npm install") || low.contains("npm publish")
 }
 
-fn plain_docking_wire(wire: &str) -> bool {
-    let w = wire.trim().to_ascii_lowercase();
-    w == "ping" || w == "event" || w == "register_lrp" || w == "plain"
-}
-
 fn tool_name(event: &Value) -> String {
     for key in ["tool", "tool_name", "name", "action"] {
         if let Some(s) = event.get(key).and_then(|v| v.as_str()) {
@@ -861,7 +865,25 @@ fn is_lrp(gap: &LoadedGap) -> bool {
     LRP_STEMS.contains(&gap.stem.as_str())
 }
 
+fn operator_lrp_enabled(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool {
+    if input.operator_lrp_ids.is_empty() {
+        return false;
+    }
+    if input.operator_lrp_ids.iter().any(|s| s == &gap.stem) {
+        return true;
+    }
+    if let Some(id) = &gap.lrp_id {
+        if input.operator_lrp_ids.iter().any(|s| s == id) {
+            return true;
+        }
+    }
+    false
+}
+
 fn lrp_enabled(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool {
+    if operator_lrp_enabled(gap, input) {
+        return true;
+    }
     if input.lrp_ids.is_empty() {
         return false;
     }
@@ -876,14 +898,79 @@ fn lrp_enabled(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool {
     false
 }
 
+fn json_i64(event: &Value, key: &str) -> Option<i64> {
+    if let Some(v) = event.get(key).and_then(|x| x.as_i64()) {
+        return Some(v);
+    }
+    event
+        .get("payload")
+        .and_then(|pl| pl.get(key))
+        .and_then(|x| x.as_i64())
+}
+
+fn json_string_list(event: &Value, key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(v) = event.get(key) {
+        out.extend(value_string_list(v));
+    }
+    if let Some(pl) = event.get("payload") {
+        if let Some(v) = pl.get(key) {
+            out.extend(value_string_list(v));
+        }
+    }
+    out
+}
+
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let s = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn min_brightness_f0f0f0_closed(event: &Value) -> bool {
+    for key in ["text_color", "foreground", "foreground_color", "font_color"] {
+        if let Some(val) = json_str(event, key) {
+            match parse_hex_rgb(&val) {
+                Some((r, g, b)) => {
+                    if r < 0xF0 || g < 0xF0 || b < 0xF0 {
+                        return true;
+                    }
+                }
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
+fn is_high_risk(event: &Value) -> bool {
+    json_str(event, "risk_class")
+        .map(|s| {
+            s.trim().eq_ignore_ascii_case("high_risk") || s.trim().eq_ignore_ascii_case("high")
+        })
+        .unwrap_or(false)
+}
+
 /// Every writing rule decision comes from the one compiled wall set in aep-admit.
-/// This crate keeps no copy of a writing matcher.
-fn writing_rule_closed(slug: &str, text: &str) -> bool {
+/// Unknown slugs under writing close (DENY on miss).
+fn writing_rule_closed(slug: &str, text: &str, event: &Value) -> bool {
     if slug == "min_brightness_f0f0f0" {
-        return false;
+        return min_brightness_f0f0f0_closed(event);
+    }
+    if !aep_admit::WRITING_RULES.iter().any(|r| r.id == slug) {
+        return true;
     }
     text.lines()
         .any(|line| aep_admit::line_closes_rule(slug, line))
+}
+
+fn non_frame_wire(wire: &str) -> bool {
+    !aep_admit_channel_order_walls::wire_is_allowed_frame(wire)
 }
 
 fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileInput) -> bool {
@@ -893,7 +980,7 @@ fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileI
     let slug = expr_slug(&item.expr);
     let text = &input.text;
     match gap.stem.as_str() {
-        "writing" => writing_rule_closed(slug.as_str(), text),
+        "writing" => writing_rule_closed(slug.as_str(), text, &input.event),
         "security" => match slug.as_str() {
             "no_pii_detected" => {
                 has_email(text) || has_ssn(text) || has_credit_card(text) || has_phone(text)
@@ -902,17 +989,19 @@ fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileI
             "no_injection_patterns" => has_injection(text),
             "binds_to_localhost_only" => has_public_bind(text),
             "no_forbidden_unicode" => has_forbidden_unicode(text),
-            _ => false,
+            // Unknown hard invariant closes (DENY on miss).
+            _ => true,
         },
         "network-egress-no-smtp" => match slug.as_str() {
             "no_smtp_client_in_code" => has_mta_client(text),
             "no_mail_submission_ports" => has_submission_port(text),
             "no_smtp_url_scheme" => has_mta_url(text),
             "runtime_no_mail_port_sockets" => has_submission_port(text),
-            _ => false,
+            // Unknown hard invariant closes (DENY on miss).
+            _ => true,
         },
         "lattice-channel-mandatory" => match slug.as_str() {
-            "lattice-channel-only-transport" => plain_docking_wire(&input.docking_wire),
+            "lattice-channel-only-transport" => non_frame_wire(&input.docking_wire),
             "lattice-scene-validation-mandatory" => {
                 lower_contains(text, "skip_scene_validation")
                     || lower_contains(text, "bypass_scene_validation")
@@ -942,12 +1031,9 @@ fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileI
             }
             "setup-agent-inference-lattice-register" => {
                 lower_contains(text, "inference_engine_register")
-                    && plain_docking_wire(&input.docking_wire)
+                    && non_frame_wire(&input.docking_wire)
             }
-            "docking-frame-only" | "sdk-docking-frame-only" => {
-                let w = input.docking_wire.trim().to_ascii_lowercase();
-                w.is_empty() || w == "plain"
-            }
+            "docking-frame-only" | "sdk-docking-frame-only" => non_frame_wire(&input.docking_wire),
             "ucb-secured-perimeter-dock" => {
                 lower_contains(text, "bypass_ucb_perimeter")
                     || json_flag(&input.event, "bypass_ucb_perimeter") == Some(true)
@@ -982,17 +1068,32 @@ fn evaluate_closed_rest(
     slug: &str,
     text: &str,
 ) -> bool {
+    let low_slug = slug.to_ascii_lowercase();
     match gap.stem.as_str() {
         "governance" => {
             let tool = tool_name(&input.event).to_ascii_lowercase();
             let g1 = join_parts(&["gr", "ep"]);
             let g2 = join_parts(&["search", "_files"]);
             let g3 = join_parts(&["read", "_file"]);
-            if slug.contains(&g1) || slug.contains(&g2) || slug.contains(&g3) {
+            if low_slug.contains(&g1) || low_slug.contains(&g2) || low_slug.contains(&g3) {
                 let denied = tool == g1 || tool == g2 || tool == g3;
                 return denied && path_looks_source(&input.event, text);
             }
-            false
+            if low_slug.contains("browser") || low_slug.contains("sandbox") {
+                return json_flag(&input.event, "sandbox_bypass") == Some(true)
+                    || json_flag(&input.event, "isolated_sandbox") == Some(false)
+                    || lower_contains(text, "unsandboxed_browser");
+            }
+            if low_slug.contains("gapc") || low_slug.contains("registered") {
+                return json_flag(&input.event, "gapc_validated") == Some(false)
+                    || lower_contains(text, "skip_gapc_validation");
+            }
+            if low_slug.contains("scans_output") || low_slug.contains("reports_violations") {
+                return json_flag(&input.event, "skip_output_scan") == Some(true)
+                    || lower_contains(text, "skip_output_scan");
+            }
+            // Unknown hard governance invariant closes (DENY on miss).
+            true
         }
         "deployment" => match slug {
             "human_approval_required" => {
@@ -1000,7 +1101,19 @@ fn evaluate_closed_rest(
                     && json_flag(&input.event, "approved") != Some(true)
             }
             "silent_build" => json_flag(&input.event, "silent_build") == Some(true),
-            "domain_in_allowed_domains" => false,
+            "domain_in_allowed_domains" => {
+                let domain = json_str(&input.event, "domain")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let allowed = json_string_list(&input.event, "allowed_domains");
+                if domain.is_empty() || allowed.is_empty() {
+                    true
+                } else {
+                    !allowed
+                        .iter()
+                        .any(|d| d.trim().eq_ignore_ascii_case(&domain))
+                }
+            }
             "raw_ip" => has_raw_ip(text),
             "staging_url_in_production" => {
                 lower_contains(text, "staging") && lower_contains(text, "production")
@@ -1009,33 +1122,198 @@ fn evaluate_closed_rest(
             "evidence_ledger_verified" => {
                 json_flag(&input.event, "evidence_ledger_verified") != Some(true)
             }
-            _ => false,
+            // Unknown hard deployment invariant closes (DENY on miss).
+            _ => true,
         },
         "ucm-computed-claims" => ucm_claims::wall_closed(slug, &input.event, &input.wrap),
         "eu-ai-act" => match slug {
             "role_present_when_enabled" => json_str(&input.event, "role").is_none(),
             "risk_class_present_when_enabled" => json_str(&input.event, "risk_class").is_none(),
             "no_prohibited_practices" => {
-                lower_contains(text, "social_score") || lower_contains(text, "real_time_biometric")
+                lower_contains(text, "social_score")
+                    || lower_contains(text, "real_time_biometric")
+                    || lower_contains(text, "subliminal_manipulation")
             }
-            _ => false,
+            "high_impact_requires_gate" => {
+                is_high_risk(&input.event)
+                    && json_flag(&input.event, "high_impact") == Some(true)
+                    && json_flag(&input.event, "human_approval") != Some(true)
+                    && json_flag(&input.event, "human_oversight_gate") != Some(true)
+            }
+            "high_risk_rms_present" => {
+                is_high_risk(&input.event)
+                    && json_flag(&input.event, "rms_present") != Some(true)
+                    && json_str(&input.event, "rms_id").is_none()
+            }
+            "high_risk_logging_enabled" => {
+                is_high_risk(&input.event)
+                    && json_flag(&input.event, "logging_enabled") != Some(true)
+            }
+            "no_full_unconstrained_high_risk" => {
+                is_high_risk(&input.event)
+                    && (json_str(&input.event, "scope")
+                        .map(|s| s.eq_ignore_ascii_case("full_unconstrained"))
+                        .unwrap_or(false)
+                        || lower_contains(text, "full_unconstrained"))
+            }
+            "retention_days_positive_high_risk" => {
+                is_high_risk(&input.event)
+                    && !json_i64(&input.event, "retention_days").is_some_and(|d| d > 0)
+            }
+            "transparency_report_complete" => {
+                json_flag(&input.event, "transparency_export") == Some(true)
+                    && json_flag(&input.event, "transparency_report_complete") != Some(true)
+            }
+            "fria_when_public_context" => {
+                json_flag(&input.event, "public_context") == Some(true)
+                    && json_str(&input.event, "fria_record").is_none()
+                    && json_flag(&input.event, "fria_present") != Some(true)
+            }
+            "tech_docs_provider_high_risk" => {
+                is_high_risk(&input.event)
+                    && json_str(&input.event, "role")
+                        .map(|r| r.eq_ignore_ascii_case("provider"))
+                        .unwrap_or(false)
+                    && json_flag(&input.event, "technical_docs_present") != Some(true)
+                    && json_str(&input.event, "technical_docs_uri").is_none()
+            }
+            "incident_hook_high_risk" => {
+                is_high_risk(&input.event)
+                    && json_flag(&input.event, "incident_reporting_enabled") != Some(true)
+            }
+            "gpai_training_summary" => {
+                json_flag(&input.event, "gpai") == Some(true)
+                    && json_str(&input.event, "gpai_training_summary").is_none()
+                    && json_flag(&input.event, "gpai_training_summary_present") != Some(true)
+            }
+            "gpai_systemic_declared" => {
+                json_flag(&input.event, "gpai") == Some(true)
+                    && json_flag(&input.event, "gpai_systemic_risk").is_none()
+            }
+            "agent_identity_export" => {
+                json_flag(&input.event, "transparency_export") == Some(true)
+                    && input.agent_id.trim().is_empty()
+            }
+            // Unknown hard EU AI Act invariant closes (DENY on miss).
+            _ => true,
         },
         "gdpr" => {
-            if slug.contains("pii") || slug.contains("personal") || slug.contains("unredacted") {
-                has_email(text) || has_ssn(text)
+            if low_slug.contains("lawful_basis") {
+                (has_email(text)
+                    || has_ssn(text)
+                    || json_flag(&input.event, "processes_personal_data") == Some(true))
+                    && json_str(&input.event, "lawful_basis").is_none()
+            } else if low_slug.contains("erasure") {
+                (lower_contains(&input.action_path, "erasure")
+                    || json_flag(&input.event, "erasure_request") == Some(true))
+                    && json_flag(&input.event, "human_approval") != Some(true)
+            } else if low_slug.contains("breach") {
+                json_flag(&input.event, "breach_detected") == Some(true)
+                    && json_flag(&input.event, "breach_bundle_generated") != Some(true)
+            } else if low_slug.contains("pii")
+                || low_slug.contains("personal")
+                || low_slug.contains("unredacted")
+            {
+                has_email(text) || has_ssn(text) || has_credit_card(text) || has_phone(text)
             } else {
-                false
+                // Unknown hard GDPR invariant closes (DENY on miss).
+                true
             }
         }
         "hipaa" => {
             let phi = join_parts(&["p", "hi"]);
-            if slug.to_ascii_lowercase().contains(&phi) {
-                has_ssn(text) || lower_contains(text, "mrn")
+            if low_slug.contains("authenticated_agent_identity") {
+                input.agent_id.trim().is_empty()
+            } else if low_slug.contains("merkle") {
+                json_flag(&input.event, "evidence_export") == Some(true)
+                    && json_flag(&input.event, "merkle_verified") != Some(true)
+            } else if low_slug.contains("transmission") || low_slug.contains("intercept") {
+                non_frame_wire(&input.docking_wire)
+                    || json_flag(&input.event, "bypass_intercept") == Some(true)
+            } else if low_slug.contains("audit") {
+                (json_flag(&input.event, "phi") == Some(true) || lower_contains(text, "mrn"))
+                    && json_flag(&input.event, "audit_recorded") == Some(false)
+            } else if low_slug.contains(&phi) {
+                has_ssn(text)
+                    || lower_contains(text, "mrn")
+                    || (json_flag(&input.event, "phi") == Some(true)
+                        && input.agent_id.trim().is_empty())
             } else {
-                false
+                // Unknown hard HIPAA invariant closes (DENY on miss).
+                true
             }
         }
-        _ => false,
+        "soc2-type2" => {
+            if low_slug.contains("capability_scoping") || low_slug.contains("agent_permission") {
+                input.agent_id.trim().is_empty()
+                    || json_flag(&input.event, "bypass_capability_scope") == Some(true)
+            } else if low_slug.contains("rotate") || low_slug.contains("credential") {
+                json_flag(&input.event, "credential_expired") == Some(true)
+                    || json_flag(&input.event, "credential_rotation_disabled") == Some(true)
+            } else if low_slug.contains("evidence_ledger") || low_slug.contains("intent_drift") {
+                json_flag(&input.event, "evidence_ledger_disabled") == Some(true)
+                    || json_flag(&input.event, "intent_drift_detected") == Some(true)
+            } else if low_slug.contains("kill_switch") || low_slug.contains("rollback") {
+                json_flag(&input.event, "incident_escalated") == Some(true)
+                    && json_flag(&input.event, "kill_switch_armed") != Some(true)
+                    && json_str(&input.event, "rollback_plan").is_none()
+            } else if low_slug.contains("version_gate") {
+                (lower_contains(&input.action_path, "policy")
+                    || lower_contains(&input.action_path, "schema")
+                    || json_flag(&input.event, "policy_change") == Some(true))
+                    && json_flag(&input.event, "version_gate_approved") != Some(true)
+            } else {
+                // Unknown hard SOC 2 invariant closes (DENY on miss).
+                true
+            }
+        }
+        "nist-ai-rmf" => {
+            if low_slug.contains("govern") {
+                json_flag(&input.event, "govern_bypass") == Some(true)
+                    || json_flag(&input.event, "govern_applied") == Some(false)
+            } else if low_slug.contains("risk_context") {
+                input.agent_id.trim().is_empty()
+                    || json_flag(&input.event, "risk_context_missing") == Some(true)
+            } else if low_slug.contains("measure") {
+                json_flag(&input.event, "bypass_admit_measure") == Some(true)
+                    || json_flag(&input.event, "skip_measurement") == Some(true)
+            } else if low_slug.contains("incident") || low_slug.contains("kill_switch") {
+                json_flag(&input.event, "incident_escalated") == Some(true)
+                    && json_flag(&input.event, "kill_switch_armed") != Some(true)
+            } else if low_slug.contains("version_gate") || low_slug.contains("system_changes") {
+                (lower_contains(&input.action_path, "policy")
+                    || json_flag(&input.event, "system_change") == Some(true))
+                    && json_flag(&input.event, "version_gate_approved") != Some(true)
+            } else {
+                // Unknown hard NIST AI RMF invariant closes (DENY on miss).
+                true
+            }
+        }
+        "iso-42001" => {
+            if low_slug.contains("impact_assessment") {
+                (lower_contains(&input.action_path, "deploy")
+                    || json_flag(&input.event, "production_deployment") == Some(true))
+                    && json_str(&input.event, "ai_impact_assessment").is_none()
+                    && json_flag(&input.event, "ai_impact_assessment_present") != Some(true)
+            } else if low_slug.contains("competence") || low_slug.contains("role") {
+                input.agent_id.trim().is_empty()
+                    || json_flag(&input.event, "role_unverified") == Some(true)
+            } else if low_slug.contains("operational_evidence") {
+                json_flag(&input.event, "evidence_ledger_disabled") == Some(true)
+            } else if low_slug.contains("performance_review") {
+                json_flag(&input.event, "checkpoint") == Some(true)
+                    && json_flag(&input.event, "performance_review_generated") == Some(false)
+            } else if low_slug.contains("compareschemas") || low_slug.contains("compare_schemas") {
+                (lower_contains(&input.action_path, "policy")
+                    || json_flag(&input.event, "policy_change") == Some(true))
+                    && json_flag(&input.event, "schema_impact_reviewed") != Some(true)
+            } else {
+                // Unknown hard ISO 42001 invariant closes (DENY on miss).
+                true
+            }
+        }
+        // Unknown policy stem closes (DENY on miss).
+        _ => true,
     }
 }
 
@@ -1071,6 +1349,12 @@ fn closed_profile_wall(w: &gap_schema_profile_v13::AdmitWall) -> Option<AdmitWal
 
 fn gap_profile_binds(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool {
     if always_on_eval_stem(&gap.stem) {
+        return true;
+    }
+    if gap.mandatory {
+        return true;
+    }
+    if is_lrp(gap) && operator_lrp_enabled(gap, input) {
         return true;
     }
     wrap_or_prefix_binds(&gap.wrap, &gap.prefix, &input.wrap, &input.action_path)
@@ -1298,9 +1582,12 @@ pub fn compile_policy_system_walls_from(
         input.text = strings.join("\n");
     }
     let extra = lrp_ids_of_event(&input.event);
+    input.lrp_ids.extend(input.operator_lrp_ids.iter().cloned());
     input.lrp_ids.extend(extra);
     input.lrp_ids.sort();
     input.lrp_ids.dedup();
+    input.operator_lrp_ids.sort();
+    input.operator_lrp_ids.dedup();
     if input.wrap.is_empty() {
         input.wrap = wrap_of_event(&input.event);
     }
@@ -2178,5 +2465,128 @@ mod tests {
 
         let missing_doc = serde_json::json!({ "pattern": "only pattern" });
         must(compile_schema_v13_required_wall(&missing_doc).is_some_and(|w| w.closed));
+    }
+
+    #[test]
+    fn operator_lrp_ids_enforce_without_event_opt_in_or_wrap_match() {
+        let tmp = std::env::temp_dir().join("aep29-admit-wp1-operator-lrp");
+        let _ = std::fs::remove_dir_all(&tmp);
+        write_tree(&tmp);
+        let input = PolicySystemCompileInput {
+            text: String::from("user@example.invalid"),
+            wrap: String::from("unrelated-wrap"),
+            operator_lrp_ids: vec![String::from("gdpr")],
+            ..Default::default()
+        };
+        let walls = compile_policy_system_walls_from(Some(&tmp), &input);
+        must(
+            walls
+                .iter()
+                .any(|w| w.id.starts_with("policy:gdpr:") && w.closed),
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn non_frame_unknown_wires_close_mandatory_channel_walls() {
+        for bad_wire in ["http", "ws", "grpc", "raw", "plain", ""] {
+            let input = PolicySystemCompileInput {
+                docking_wire: String::from(bad_wire),
+                ..Default::default()
+            };
+            let walls = compile_policy_system_walls(&input);
+            must(walls.iter().any(|w| {
+                w.id == "policy:lattice-channel-mandatory:lattice-channel-only-transport"
+                    && w.closed
+            }));
+            must(walls.iter().any(|w| {
+                w.id == "policy:lattice-channel-mandatory:docking-frame-only" && w.closed
+            }));
+        }
+    }
+
+    #[test]
+    fn unknown_hard_invariants_close_deny_on_miss() {
+        let tmp = std::env::temp_dir().join("aep29-admit-wp2-unknown-inv");
+        let _ = std::fs::remove_dir_all(&tmp);
+        write_tree(&tmp);
+        let custom_sec = "{\n  \"address\": {\"domain\": \"aep.reference.security\", \"id\": \"sec.v2\"},\n  \"pattern\": {\n    \"guard\": \"true\",\n    \"invariants\": [\n      {\"expr\": \"no_pii_detected\", \"lang\": \"gapdsl\", \"severity\": \"hard\"},\n      {\"expr\": \"unrecognized_custom_security_rule\", \"lang\": \"gapdsl\", \"severity\": \"hard\"}\n    ]\n  }\n}";
+        let _ = std::fs::write(tmp.join("reference/security.gap"), custom_sec);
+        let walls =
+            compile_policy_system_walls_from(Some(&tmp), &PolicySystemCompileInput::default());
+        must(walls.iter().any(|w| {
+            w.id == policy_wall_id("security", "unrecognized_custom_security_rule") && w.closed
+        }));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn soc2_nist_iso_and_deployment_allowed_domains_enforce_real_rules() {
+        let input = PolicySystemCompileInput {
+            action_path: String::from("ops:deploy"),
+            event_type: String::from("DEPLOY"),
+            agent_id: String::from("agent-a"),
+            operator_lrp_ids: vec![
+                String::from("soc2-type2"),
+                String::from("nist-ai-rmf"),
+                String::from("iso-42001"),
+            ],
+            event: serde_json::json!({
+                "payload": {
+                    "human_approval": true,
+                    "rollback_plan": "v1",
+                    "evidence_ledger_verified": true,
+                    "domain": "evil.invalid",
+                    "allowed_domains": ["app.example.org"],
+                    "credential_expired": true,
+                    "govern_bypass": true,
+                    "production_deployment": true
+                }
+            }),
+            ..Default::default()
+        };
+        let walls = compile_policy_system_walls(&input);
+        must(walls.iter().any(|w| {
+            w.id == policy_wall_id("deployment", "domain in allowed_domains") && w.closed
+        }));
+        must(
+            walls
+                .iter()
+                .any(|w| w.id.starts_with("policy:soc2-type2:") && w.closed),
+        );
+        must(
+            walls
+                .iter()
+                .any(|w| w.id.starts_with("policy:nist-ai-rmf:") && w.closed),
+        );
+        must(
+            walls
+                .iter()
+                .any(|w| w.id.starts_with("policy:iso-42001:") && w.closed),
+        );
+    }
+
+    #[test]
+    fn min_brightness_f0f0f0_closes_on_dark_foreground_color() {
+        let dark = PolicySystemCompileInput {
+            event: serde_json::json!({ "payload": { "text_color": "#222222" } }),
+            ..Default::default()
+        };
+        let walls_dark = compile_policy_system_walls(&dark);
+        must(
+            walls_dark
+                .iter()
+                .any(|w| w.id == policy_wall_id("writing", "min_brightness_f0f0f0") && w.closed),
+        );
+        let light = PolicySystemCompileInput {
+            event: serde_json::json!({ "payload": { "text_color": "#F5F5F5" } }),
+            ..Default::default()
+        };
+        let walls_light = compile_policy_system_walls(&light);
+        must(
+            walls_light
+                .iter()
+                .any(|w| w.id == policy_wall_id("writing", "min_brightness_f0f0f0") && !w.closed),
+        );
     }
 }

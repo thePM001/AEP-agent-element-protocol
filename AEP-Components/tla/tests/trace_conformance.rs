@@ -148,6 +148,13 @@ fn admit_conjunction_trace_reads_every_wall_and_never_short_circuits() {
         );
         assert_eq!(res.closed.len() + res.open.len(), 3);
     }
+    // Empty wall set under strict gate closes (DENY on miss).
+    let empty = aep_admit::admit_collect_all_strict(&[]);
+    assert!(!empty.allow);
+    assert!(empty
+        .closed
+        .iter()
+        .any(|w| w.id == aep_admit::WALL_ADMIT_EMPTY_SET));
 }
 
 #[test]

@@ -11,6 +11,7 @@ use aep_admit_channel_order_walls::{
 };
 use aep_admit_temporal_bounds::{compile_temporal_walls, TemporalCompileInput};
 use aep_admit_writing_walls::compile_writing_walls;
+use aep_covenant::{compile_covenant_walls, CovenantContext, CovenantSpec};
 use aep_envelope_walls::compile_live_lattice_walls;
 use aep_live_entry::LiveEntry;
 use aep_policy_system_admit::{compile_policy_system_walls, PolicySystemCompileInput};
@@ -79,6 +80,13 @@ pub struct LiveDockContext {
     /// Gateway path only: whether the signer holds a free outbound request slot. None for
     /// every other action path.
     pub gateway_slot: Option<bool>,
+    /// Operator-configured active LRP policy IDs from the Base Node runtime. Non-opt-in:
+    /// untrusted events can never disable or strip these LRPs.
+    pub active_lrps: Vec<String>,
+    /// Live opened frames require a non-empty signer identity on frame.agent_binding.
+    pub require_signer: bool,
+    /// Optional covenant specifications folded into the single live collect-all Admit pass.
+    pub covenants: Vec<CovenantSpec>,
 }
 
 impl LiveDockContext {
@@ -96,6 +104,9 @@ impl LiveDockContext {
             hub_permission: None,
             gateway_route: None,
             gateway_slot: None,
+            active_lrps: Vec::new(),
+            require_signer: false,
+            covenants: Vec::new(),
         }
     }
 
@@ -120,12 +131,27 @@ impl LiveDockContext {
             hub_permission: Some(false),
             gateway_route: None,
             gateway_slot: None,
+            active_lrps: Vec::new(),
+            require_signer: true,
+            covenants: Vec::new(),
         }
     }
 
     /// The same context with the answer of the Agent Control Hub for the signer.
     pub fn with_hub_permission(mut self, permitted: bool) -> Self {
         self.hub_permission = Some(permitted);
+        self
+    }
+
+    /// The same context with operator-configured active LRP IDs from the Base Node runtime.
+    pub fn with_active_lrps(mut self, lrps: Vec<String>) -> Self {
+        self.active_lrps = lrps;
+        self
+    }
+
+    /// The same context with loaded covenants folded into the single live Admit pass.
+    pub fn with_covenants(mut self, covenants: Vec<CovenantSpec>) -> Self {
+        self.covenants = covenants;
         self
     }
 
@@ -151,9 +177,15 @@ pub fn bound_agent_id(event: &Value, dock: &LiveDockContext) -> String {
         .to_string()
 }
 
-/// Binding of the event to the signer of its frame. An event may leave agent_id out
-/// or repeat the signer. An event that names any other agent closes the wall.
+/// Binding of the event to the signer of its frame. Live frames require a non-empty signer.
+/// An event may leave agent_id out or repeat the signer. An event that names any other agent closes.
 pub fn compile_agent_binding_wall(event: &Value, dock: &LiveDockContext) -> AdmitWall {
+    if dock.require_signer && dock.agent_id.trim().is_empty() {
+        return AdmitWall::close(
+            WALL_FRAME_AGENT_BINDING,
+            "live frame requires a non-empty signer identity",
+        );
+    }
     let named = match event.get("agent_id") {
         None | Some(Value::Null) => return AdmitWall::open(WALL_FRAME_AGENT_BINDING),
         Some(Value::String(s)) => s.as_str(),
@@ -221,7 +253,8 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
             }
         }
         Value::Object(m) => {
-            for x in m.values() {
+            for (k, x) in m {
+                out.push(k.clone());
                 collect_strings(x, out);
             }
         }
@@ -342,6 +375,7 @@ pub fn compile_live_walls_in_view(
         parents: parents.clone(),
         satisfied: satisfied.clone(),
         agent_id: agent_id.clone(),
+        session_id: dock.session_id.clone(),
     };
     walls.extend(compile_partial_order_walls(&order));
 
@@ -355,12 +389,14 @@ pub fn compile_live_walls_in_view(
     temporal.causal_parents = parents.clone();
     temporal.causal_satisfied = satisfied.clone();
     temporal.agent_id = agent_id.clone();
+    temporal.session_id = dock.session_id.clone();
     walls.extend(compile_temporal_walls(&temporal));
 
     let lattice_in = LatticeCompileInput {
         action_path,
         category,
         agent_id,
+        session_id: dock.session_id.clone(),
         agent_permission,
         satisfied_actions: satisfied,
         parents_of: parents.clone(),
@@ -392,11 +428,18 @@ pub fn compile_live_walls_in_view(
         wrap,
         agent_id: lattice_in.agent_id.clone(),
         action: lattice_in.action_path.clone(),
+        operator_lrp_ids: dock.active_lrps.clone(),
         event: event.clone(),
         ..Default::default()
     };
     walls.extend(compile_policy_system_walls(&policy_in));
     walls.extend(budget_walls);
+    if !dock.covenants.is_empty() {
+        let cov_ctx = CovenantContext::from_event(&lattice_in.action_path, event);
+        for cov in &dock.covenants {
+            walls.extend(compile_covenant_walls(cov, &cov_ctx));
+        }
+    }
     LiveWalls {
         walls,
         charge,
@@ -1221,5 +1264,56 @@ mod tests {
         let rules: &'static [aep_admit::WritingRule] = aep_admit::WRITING_RULES;
         let source: &'static str = aep_admit::WRITING_GAP_SOURCE;
         must(!rules.is_empty() && !source.is_empty());
+    }
+
+    #[test]
+    fn json_object_keys_are_scanned_and_empty_live_signer_closes() {
+        let le = live_at_clock();
+        let dock = LiveDockContext::unit_open();
+        let key_smuggle = serde_json::json!({
+            "action_path": "root:ping",
+            "timestamp": 1000000,
+            "payload": { "red, white, and blue": "clean" }
+        });
+        let walls = compile_live_walls(&le, &key_smuggle, &dock);
+        must(wall_closed(&walls, &writing_wall_id(aep_admit::RULE_NO_OXFORD_COMMA)) == Some(true));
+
+        let empty_signer = LiveDockContext::from_open_frame(
+            "ex.dynaep.event",
+            "",
+            "sess-1",
+            "inference_engine",
+            "PM-DYNAEP-001",
+        )
+        .with_hub_permission(true);
+        let binding = compile_agent_binding_wall(&note_event("clean"), &empty_signer);
+        must(binding.closed);
+        must(binding.id == WALL_FRAME_AGENT_BINDING);
+    }
+
+    #[test]
+    fn live_dock_folds_covenant_and_active_lrp_walls() {
+        let le = live_at_clock();
+        let cov = match aep_covenant::parse_covenant(
+            "covenant LiveCov {\n  forbid root:ping [hard];\n  permit root:other;\n}",
+        ) {
+            Ok(c) => c,
+            Err(_) => std::process::abort(),
+        };
+        let dock = LiveDockContext::unit_open()
+            .with_covenants(vec![cov])
+            .with_active_lrps(vec![String::from("gdpr")]);
+        let event = note_event("user@example.invalid");
+        let walls = compile_live_walls(&le, &event, &dock);
+        must(
+            walls
+                .iter()
+                .any(|w| w.id == "covenant:LiveCov:forbid:root:ping" && w.closed),
+        );
+        must(
+            walls
+                .iter()
+                .any(|w| w.id.starts_with("policy:gdpr:") && w.closed),
+        );
     }
 }

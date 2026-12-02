@@ -7,13 +7,17 @@ description = "AEP 2.9 end to end run. One command walks every layer twice: the 
 publish = false
 
 [dependencies]
+aep-admit = { path = "../../../AEP-Components/admit/crate" }
+aep-admit-live-dock = { path = "../../../AEP-Components/admit-live-dock/crate" }
 aep-agentmesh = { path = "../../../AEP-Components/agentmesh/crate" }
 aep-base-node = { path = "../../../AEP-Base-Node/AEP-Crate" }
 aep-base-node-pulse = { path = "../../../AEP-Components/base-node-pulse/crate" }
 aep-caw-runtime = { path = "../../../AEP-CAWs-RustGvisor/aep-caw-runtime" }
+aep-covenant = { path = "../../../AEP-Components/covenant/crate" }
 aep-envelope = { path = "../../../AEP-Components/envelope/crate" }
 aep-evaluation-chain = { path = "../../../AEP-Components/evaluation-chain/crate" }
 aep-graph-engine = { path = "../../../AEP-Components/graph-engine/crate" }
+aep-live-entry = { path = "../../../AEP-Components/live-entry/crate" }
 aep-model-gateway = { path = "../../../AEP-Components/model-gateway/crate" }
 aep-lattice-crypto = { path = "../../../AEP-Components/lattice-crypto/crate" }
 aep-lattice-memory = { path = "../../../AEP-Components/lattice-memory/crate" }

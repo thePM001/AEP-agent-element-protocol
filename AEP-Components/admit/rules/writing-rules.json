@@ -1,13 +1,16 @@
 {
   "schema": "aep.writing-rules.v1",
   "rules": [
-    {"id": "no_em_dashes", "wall_id": "writing:no_em_dashes", "reason": "Em dash U+2014 forbidden by writing.gap", "detector": "table", "code_points": [8212], "patterns": []},
-    {"id": "no_en_dashes", "wall_id": "writing:no_en_dashes", "reason": "En dash U+2013 forbidden by writing.gap", "detector": "table", "code_points": [8211], "patterns": []},
-    {"id": "no_dash_substitutes", "wall_id": "writing:no_dash_substitutes", "reason": "Dash substitute U+2015 U+2E3A U+2E3B forbidden by writing.gap", "detector": "table", "code_points": [8213, 11834, 11835], "patterns": []},
-    {"id": "no_box_drawing_dashes", "wall_id": "writing:no_box_drawing_dashes", "reason": "Box drawing dash U+2500 U+2501 forbidden by writing.gap", "detector": "table", "code_points": [9472, 9473], "patterns": []},
-    {"id": "no_minus_as_dash", "wall_id": "writing:no_minus_as_dash", "reason": "Minus sign U+2212 used as dash forbidden by writing.gap", "detector": "table", "code_points": [8722], "patterns": []},
-    {"id": "no_double_hyphen", "wall_id": "writing:no_double_hyphen", "reason": "Double hyphen prose separator forbidden by writing.gap", "detector": "table", "code_points": [], "patterns": [" -- "]},
-    {"id": "no_oxford_comma", "wall_id": "writing:no_oxford_comma", "reason": "Oxford comma forbidden by writing.gap", "detector": "table", "code_points": [], "patterns": [", and ", ", or "]},
-    {"id": "punctuation_word_space", "wall_id": "writing:punctuation_word_space", "reason": "Space after ? or ! before the next word required by writing.gap", "detector": "punct_word_space", "code_points": [], "patterns": []}
+    {"id": "no_em_dashes", "wall_id": "writing:no_em_dashes", "reason": "Em dash U+2014 forbidden by writing.gap", "description": "Em dash U+2014 forbidden by writing.gap", "detector": "table", "code_points": [8212], "patterns": []},
+    {"id": "no_en_dashes", "wall_id": "writing:no_en_dashes", "reason": "En dash U+2013 forbidden by writing.gap", "description": "En dash U+2013 forbidden by writing.gap", "detector": "table", "code_points": [8211], "patterns": []},
+    {"id": "no_dash_substitutes", "wall_id": "writing:no_dash_substitutes", "reason": "Dash substitute U+2015 U+2E3A U+2E3B forbidden by writing.gap", "description": "Dash substitute U+2015 U+2E3A U+2E3B forbidden by writing.gap", "detector": "table", "code_points": [8213, 11834, 11835], "patterns": []},
+    {"id": "no_box_drawing_dashes", "wall_id": "writing:no_box_drawing_dashes", "reason": "Box drawing dash U+2500 U+2501 forbidden by writing.gap", "description": "Box drawing dash U+2500 U+2501 forbidden by writing.gap", "detector": "table", "code_points": [9472, 9473], "patterns": []},
+    {"id": "no_minus_as_dash", "wall_id": "writing:no_minus_as_dash", "reason": "Minus sign U+2212 used as dash forbidden by writing.gap", "description": "Minus sign U+2212 used as dash forbidden by writing.gap", "detector": "table", "code_points": [], "patterns": ["\u2212"]},
+    {"id": "no_double_hyphen", "wall_id": "writing:no_double_hyphen", "reason": "Double hyphen prose separator forbidden by writing.gap", "description": "Double hyphen prose separator forbidden by writing.gap", "detector": "double_hyphen", "code_points": [], "patterns": [" -- "]},
+    {"id": "no_oxford_comma", "wall_id": "writing:no_oxford_comma", "reason": "Oxford comma before and or or forbidden by writing.gap", "description": "Oxford comma before and or or forbidden by writing.gap", "detector": "table", "code_points": [], "patterns": [", and ", ", or "]},
+    {"id": "punctuation_word_space", "wall_id": "writing:punctuation_word_space", "reason": "Space after a spaced sign before the next word required by writing.gap", "description": "Space after a spaced sign before the next word required by writing.gap", "detector": "punct_word_space", "code_points": [], "patterns": []},
+    {"id": "space_before_spaced_signs", "wall_id": "writing:space_before_spaced_signs", "reason": "Space before a spaced sign required by writing.gap", "description": "Space before a spaced sign required by writing.gap", "detector": "space_before_spaced_signs", "code_points": [], "patterns": []},
+    {"id": "attach_comma_semicolon", "wall_id": "writing:attach_comma_semicolon", "reason": "Comma and semicolon attach to the word before them", "description": "Comma and semicolon attach to the word before them", "detector": "table", "code_points": [], "patterns": [" ,", " ;"]},
+    {"id": "attach_double_colon", "wall_id": "writing:attach_double_colon", "reason": "Double colon attaches to the word before it", "description": "Double colon attaches to the word before it", "detector": "table", "code_points": [], "patterns": [" ::"]}
   ]
 }

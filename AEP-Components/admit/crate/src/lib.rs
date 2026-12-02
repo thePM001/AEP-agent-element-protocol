@@ -19,9 +19,23 @@ pub mod admit_wall {
 pub mod admit_collect_all {
     use super::{AdmitResult, AdmitWall};
 
+    /// Closed when a strict Admit Gate pass receives zero walls (DENY on miss).
+    pub const WALL_ADMIT_EMPTY_SET: &str = "admit.empty_wall_set";
+
     /// AND of compiled walls. Collect every closed wall. Do not stop at the first close.
     pub fn admit_collect_all(walls: &[AdmitWall]) -> AdmitResult {
         // one collect-all shape for every caller.
+        AdmitResult::from_walls(walls)
+    }
+
+    /// Strict collect-all AND for live and CLI gate boundaries: an empty wall set denies.
+    pub fn admit_collect_all_strict(walls: &[AdmitWall]) -> AdmitResult {
+        if walls.is_empty() {
+            return AdmitResult::from_walls(&[AdmitWall::close(
+                WALL_ADMIT_EMPTY_SET,
+                "no walls evaluated; DENY on miss",
+            )]);
+        }
         AdmitResult::from_walls(walls)
     }
 }
@@ -104,23 +118,63 @@ pub mod compile_writing_walls {
         },
     ];
 
+    fn manifest_rule_spec(id: &str) -> (&'static str, &'static [u32], &'static [&'static str]) {
+        match id {
+            RULE_NO_EM_DASHES => ("table", &[0x2014], &[]),
+            RULE_NO_EN_DASHES => ("table", &[0x2013], &[]),
+            RULE_NO_DASH_SUBSTITUTES => ("table", &[0x2015, 0x2e3a, 0x2e3b], &[]),
+            RULE_NO_BOX_DRAWING_DASHES => ("table", &[0x2500, 0x2501], &[]),
+            RULE_NO_MINUS_AS_DASH => ("table", &[], &["\u{2212}"]),
+            RULE_NO_DOUBLE_HYPHEN => ("double_hyphen", &[], &[" -- "]),
+            RULE_NO_OXFORD_COMMA => ("table", &[], &[", and ", ", or "]),
+            RULE_PUNCTUATION_WORD_SPACE => ("punct_word_space", &[], &[]),
+            RULE_SPACE_BEFORE_SPACED_SIGNS => ("space_before_spaced_signs", &[], &[]),
+            RULE_ATTACH_COMMA_SEMICOLON => ("table", &[], &[" ,", " ;"]),
+            RULE_ATTACH_DOUBLE_COLON => ("table", &[], &[" ::"]),
+            _ => ("unknown", &[], &[]),
+        }
+    }
+
     /// The one writing rule table as JSON text. The JavaScript surfaces read this
     /// text, so no JavaScript surface holds a private copy of the rule family.
     pub fn writing_rules_manifest_json() -> String {
-        let mut out = String::from("{\"schema\":\"aep.writing-rules.v1\",\"rules\":[");
-        let mut first = true;
-        for rule in WRITING_RULES.iter() {
-            if !first {
+        let mut out = String::from("{\n  \"schema\": \"aep.writing-rules.v1\",\n  \"rules\": [\n");
+        for (idx, rule) in WRITING_RULES.iter().enumerate() {
+            let (detector, code_points, patterns) = manifest_rule_spec(rule.id);
+            let wall_id = writing_wall_id(rule.id);
+            out.push_str("    {\"id\": \"");
+            out.push_str(&json_escape(rule.id));
+            out.push_str("\", \"wall_id\": \"");
+            out.push_str(&json_escape(&wall_id));
+            out.push_str("\", \"reason\": \"");
+            out.push_str(&json_escape(rule.description));
+            out.push_str("\", \"description\": \"");
+            out.push_str(&json_escape(rule.description));
+            out.push_str("\", \"detector\": \"");
+            out.push_str(&json_escape(detector));
+            out.push_str("\", \"code_points\": [");
+            for (ci, cp) in code_points.iter().enumerate() {
+                if ci > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&cp.to_string());
+            }
+            out.push_str("], \"patterns\": [");
+            for (pi, pat) in patterns.iter().enumerate() {
+                if pi > 0 {
+                    out.push_str(", ");
+                }
+                out.push('"');
+                out.push_str(&json_escape(pat));
+                out.push('"');
+            }
+            out.push_str("]}");
+            if idx + 1 < WRITING_RULES.len() {
                 out.push(',');
             }
-            first = false;
-            out.push_str("{\"id\":\"");
-            out.push_str(&json_escape(rule.id));
-            out.push_str("\",\"description\":\"");
-            out.push_str(&json_escape(rule.description));
-            out.push_str("\"}");
+            out.push('\n');
         }
-        out.push_str("]}");
+        out.push_str("  ]\n}\n");
         out
     }
 
@@ -133,7 +187,9 @@ pub mod compile_writing_walls {
                 '\n' => out.push_str("\\n"),
                 '\r' => out.push_str("\\r"),
                 '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+                    out.push_str(&format!("\\u{:04x}", c as u32))
+                }
                 c => out.push(c),
             }
         }
@@ -167,14 +223,17 @@ pub mod compile_writing_walls {
         Some(ids)
     }
 
-    /// True when the rule source names every rule of the compiled table and no other
-    /// writing rule. This is the compile step for the source.
-    pub fn writing_source_compiles() -> bool {
-        match writing_rule_ids_from_source(WRITING_GAP_SOURCE) {
+    /// Non-prose UI color constraint carried in writing.gap and evaluated by policy-system-admit.
+    const WRITING_GAP_NON_PROSE_CONSTRAINTS: &[&str] = &["min_brightness_f0f0f0"];
+
+    /// True when the given writing.gap source names every rule of the compiled table and no
+    /// unknown writing rule. Unknown constraints fail compilation (DENY on miss).
+    pub fn writing_source_compiles_for(source: &str) -> bool {
+        match writing_rule_ids_from_source(source) {
             Some(ids) => {
                 let mut named: Vec<String> = ids
                     .into_iter()
-                    .filter(|id| WRITING_RULES.iter().any(|r| r.id == id))
+                    .filter(|id| !WRITING_GAP_NON_PROSE_CONSTRAINTS.contains(&id.as_str()))
                     .collect();
                 named.sort();
                 let mut table: Vec<String> =
@@ -184,6 +243,12 @@ pub mod compile_writing_walls {
             }
             None => false,
         }
+    }
+
+    /// True when the rule source names every rule of the compiled table and no other
+    /// writing rule. This is the compile step for the source.
+    pub fn writing_source_compiles() -> bool {
+        writing_source_compiles_for(WRITING_GAP_SOURCE)
     }
 
     fn wall(rule: &str, closed: bool, reason: &str) -> AdmitWall {
@@ -385,7 +450,8 @@ pub mod compile_writing_walls {
             }
             RULE_ATTACH_COMMA_SEMICOLON => line.contains(" ,") || line.contains(" ;"),
             RULE_ATTACH_DOUBLE_COLON => line.contains(" ::"),
-            _ => false,
+            // Unknown writing rule closes (DENY on miss).
+            _ => true,
         }
     }
 
@@ -681,22 +747,23 @@ pub mod admit_memory {
 
 pub use admit_memory::{pure_walls, MemoryView, NoMemo, PureWallMemo, PureWallTrace};
 
-pub use admit_collect_all::admit_collect_all;
+pub use admit_collect_all::{admit_collect_all, admit_collect_all_strict, WALL_ADMIT_EMPTY_SET};
 pub use compile_writing_walls::{
     collect_payload_strings, compile_writing_walls, compile_writing_walls_for_strings,
     compile_writing_walls_line, is_allowed_double_hyphen_line, is_tree_diagram_line,
     line_closes_rule, protected_writing_token_mask, writing_rule_ids, writing_rule_ids_from_source,
-    writing_rules_manifest_json, writing_source_compiles, writing_wall_id, WritingRule,
-    RULE_ATTACH_COMMA_SEMICOLON, RULE_ATTACH_DOUBLE_COLON, RULE_NO_BOX_DRAWING_DASHES,
-    RULE_NO_DASH_SUBSTITUTES, RULE_NO_DOUBLE_HYPHEN, RULE_NO_EM_DASHES, RULE_NO_EN_DASHES,
-    RULE_NO_MINUS_AS_DASH, RULE_NO_OXFORD_COMMA, RULE_PUNCTUATION_WORD_SPACE,
+    writing_rules_manifest_json, writing_source_compiles, writing_source_compiles_for,
+    writing_wall_id, WritingRule, RULE_ATTACH_COMMA_SEMICOLON, RULE_ATTACH_DOUBLE_COLON,
+    RULE_NO_BOX_DRAWING_DASHES, RULE_NO_DASH_SUBSTITUTES, RULE_NO_DOUBLE_HYPHEN, RULE_NO_EM_DASHES,
+    RULE_NO_EN_DASHES, RULE_NO_MINUS_AS_DASH, RULE_NO_OXFORD_COMMA, RULE_PUNCTUATION_WORD_SPACE,
     RULE_SPACED_SIGN_WORD_SPACE, RULE_SPACE_BEFORE_SPACED_SIGNS, WRITING_GAP_SOURCE, WRITING_RULES,
 };
 
 pub mod compile_lattice;
 pub use compile_lattice::{
     compile_lattice_policy, compile_lattice_walls, default_rego_path, load_policy_sets,
-    parse_policy_sets, prove_rego_source, CompiledPolicy, LatticeCompileInput, PolicySets,
+    parent_satisfied_partitioned, parse_policy_sets, prove_rego_source, CompiledPolicy,
+    LatticeCompileInput, PolicySets,
 };
 
 pub mod compile_permission;
@@ -727,5 +794,40 @@ mod kernel_facade_tests {
         let closed = crate::agent_permission("agent-a", "action:write", &[]);
         assert!(closed.closed);
         assert_eq!(closed.reason, crate::DENY_NO_PERMISSION);
+    }
+
+    #[test]
+    fn manifest_json_matches_shipped_writing_rules_json_and_all_11_rules() {
+        let generated = crate::writing_rules_manifest_json();
+        let shipped = include_str!("../../rules/writing-rules.json");
+        assert_eq!(generated.trim(), shipped.trim());
+        for rule in crate::WRITING_RULES {
+            assert!(generated.contains(rule.id));
+            assert!(generated.contains(&crate::writing_wall_id(rule.id)));
+        }
+    }
+
+    #[test]
+    fn writing_source_compiles_rejects_unknown_rule_and_unknown_slug_closes() {
+        assert!(crate::writing_source_compiles());
+        let with_unknown = crate::WRITING_GAP_SOURCE.replace(
+            "\"min_brightness_f0f0f0\"",
+            "\"min_brightness_f0f0f0\", \"no_unknown_custom_rule\"",
+        );
+        assert!(!crate::writing_source_compiles_for(&with_unknown));
+        assert!(crate::line_closes_rule(
+            "no_unknown_custom_rule",
+            "clean text"
+        ));
+    }
+
+    #[test]
+    fn admit_collect_all_strict_denies_empty_wall_set() {
+        let empty = crate::admit_collect_all_strict(&[]);
+        assert!(!empty.allow);
+        assert!(empty
+            .closed
+            .iter()
+            .any(|w| w.id == crate::WALL_ADMIT_EMPTY_SET));
     }
 }

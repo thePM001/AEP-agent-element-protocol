@@ -732,6 +732,9 @@ fn run_main() -> Result<(), String> {
     // collect-all writing key+value closure and 15-row aep-evaluation-chain projection.
     let (env_refuse, env_pass, env_ok) = unified_validation_envelope_stage();
 
+    // Admit Gate stage: non-opt-in LRP binding, covenant precedence, JSON-key writing and strict empty-set DENY.
+    let (admit_refuse, admit_pass, admit_ok) = admit_gate_stage();
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -863,7 +866,8 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(mg_refuse);
     refuse_steps.push(mesh_refuse);
     refuse_steps.push(env_refuse);
-    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok;
+    refuse_steps.push(admit_refuse);
+    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok && admit_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -1006,6 +1010,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(mg_pass);
     pass_steps.push(mesh_pass);
     pass_steps.push(env_pass);
+    pass_steps.push(admit_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -1766,6 +1771,139 @@ fn unified_validation_envelope_stage() -> (Step, Step, bool) {
     (refuse_step, pass_step, refuse_ok && pass_ok)
 }
 
+/// Live Layer 13 Admit Gate verification stage:
+/// - Refuse path: folds non-opt-in operator LRP (gdpr), covenant hard-forbid precedence,
+///   JSON-key writing violation and strict empty-set DENY in one collect-all pass with zero mutation.
+/// - Pass path: admits a clean signed lattice frame with active LRP and covenant permit in one pass.
+fn admit_gate_stage() -> (Step, Step, bool) {
+    use aep_admit::{admit_collect_all, admit_collect_all_strict, WALL_ADMIT_EMPTY_SET};
+    use aep_admit_live_dock::{compile_live_walls_and_charge, LiveDockContext};
+    use aep_covenant::parse_covenant;
+    use aep_live_entry::LiveEntry;
+    const LABEL: &str = "13 admit gate";
+    let mut ok = true;
+
+    let yaml = "actions:\n  root:ping:\n    category: agent_action\n    parents: []\n    children: []\n    agent_permission: [\"agent-a\"]\n";
+    let mut live = match LiveEntry::from_yaml(yaml) {
+        Ok(le) => le,
+        Err(e) => {
+            return (
+                Step::fail(LABEL, format!("live entry failed: {e}")),
+                Step::fail(LABEL, String::from("skipped")),
+                false,
+            );
+        }
+    };
+    live.set_clock_ms(1_700_000_000_000);
+
+    let cov = match parse_covenant(
+        "covenant StageCov {\n  forbid root:ping (mode == \"unsafe\") [soft];\n  forbid root:ping (mode == \"unsafe\") [hard];\n  permit root:ping;\n}",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                Step::fail(LABEL, format!("covenant parse failed: {e}")),
+                Step::fail(LABEL, String::from("skipped")),
+                false,
+            );
+        }
+    };
+
+    let refuse_dock = LiveDockContext::from_open_frame(
+        "ex.dynaep.event",
+        "agent-a",
+        "sess-e2e",
+        "inference_engine",
+        "PM-DYNAEP-001",
+    )
+    .with_hub_permission(true)
+    .with_active_lrps(vec![String::from("gdpr")])
+    .with_covenants(vec![cov.clone()]);
+
+    let refuse_event = serde_json::json!({
+        "action_path": "root:ping",
+        "timestamp": 1_700_000_000_000_i64,
+        "payload": {
+            "mode": "unsafe",
+            "red, white, and blue": "user@example.invalid"
+        }
+    });
+    let (refuse_walls, _refuse_charge) =
+        compile_live_walls_and_charge(&live, &refuse_event, &refuse_dock);
+    let refuse_res = admit_collect_all(&refuse_walls);
+    let empty_strict = admit_collect_all_strict(&[]);
+    let saw_gdpr = refuse_res
+        .closed
+        .iter()
+        .any(|w| w.id.starts_with("policy:gdpr:"));
+    let saw_cov = refuse_res
+        .closed
+        .iter()
+        .any(|w| w.id == "covenant:StageCov:forbid:root:ping");
+    let saw_key_writing = refuse_res
+        .closed
+        .iter()
+        .any(|w| w.id == "writing:no_oxford_comma");
+    let saw_empty_deny = !empty_strict.allow
+        && empty_strict
+            .closed
+            .iter()
+            .any(|w| w.id == WALL_ADMIT_EMPTY_SET);
+
+    let refuse_step = if !refuse_res.allow
+        && saw_gdpr
+        && saw_cov
+        && saw_key_writing
+        && saw_empty_deny
+    {
+        Step::refuse(
+            LABEL,
+            format!(
+                "single collect-all pass closed {} walls together including non-opt-in gdpr LRP, covenant hard forbid, JSON-key writing rule and strict empty-set DENY",
+                refuse_res.closed.len()
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "admit gate refuse failed (allow={} gdpr={saw_gdpr} cov={saw_cov} writing={saw_key_writing} empty={saw_empty_deny})",
+                refuse_res.allow
+            ),
+        )
+    };
+
+    let pass_event = serde_json::json!({
+        "action_path": "root:ping",
+        "timestamp": 1_700_000_000_000_i64,
+        "payload": {
+            "mode": "safe",
+            "note": "Clean prose under active LRP and covenant."
+        }
+    });
+    let (pass_walls, pass_charge) = compile_live_walls_and_charge(&live, &pass_event, &refuse_dock);
+    let pass_res = admit_collect_all(&pass_walls);
+    let pass_step = if pass_res.allow && pass_res.closed.is_empty() {
+        Step::pass(
+            LABEL,
+            format!(
+                "signed frame with active gdpr LRP and StageCov covenant opened all {} walls with budget charge staged={}",
+                pass_res.open.len(),
+                pass_charge.is_some()
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!("admit gate pass closed {:?}", pass_res.closed_ids()),
+        )
+    };
+
+    (refuse_step, pass_step, ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1993,5 +2131,20 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("passed all 15 core walls")));
+    }
+
+    #[test]
+    fn admit_gate_stage_refuses_lrp_covenant_key_writing_and_passes_clean_frame() {
+        let (refuse_step, pass_step, ok) = admit_gate_stage();
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(refuse_step
+            .lines
+            .iter()
+            .any(|l| l.contains("non-opt-in gdpr LRP")));
+        assert!(pass_step.lines.iter().any(|l| l.contains("opened all")));
     }
 }

@@ -1,0 +1,45 @@
+{
+  "manifest_version": "1",
+  "id": "admit-live-dock",
+  "version": "2.9.0",
+  "kind": "library",
+  "path": "AEP-Components/admit-live-dock/",
+  "description": "Folds all product Admit wall crates, operator active LRPs, signer binding, covenants and read-only MemoryView pure writing replay into the live Base Node collect-all pass.",
+  "requires": [
+    "admit",
+    "admit-writing-walls",
+    "admit-temporal-bounds",
+    "admit-channel-order-walls",
+    "admit-budget-window",
+    "policy-system-admit",
+    "covenant"
+  ],
+  "capabilities": [
+    "eval:admit",
+    "eval:walls",
+    "eval:live-dock"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 16,
+    "min_disk_mb": 5,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Single live wall compiler folding all Component 04 wall families for Base Node admission.",
+    "use_when": [
+      "live Base Node dock admission"
+    ],
+    "avoid_when": [],
+    "pairs_with": [
+      "admit",
+      "aep-base-node"
+    ]
+  },
+  "implementation": {
+    "crate": "AEP-Components/admit-live-dock/crate"
+  },
+  "role": "kernel"
+}

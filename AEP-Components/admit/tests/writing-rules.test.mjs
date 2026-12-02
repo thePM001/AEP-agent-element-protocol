@@ -31,6 +31,9 @@ const ALL_IDS = [
   "no_double_hyphen",
   "no_oxford_comma",
   "punctuation_word_space",
+  "space_before_spaced_signs",
+  "attach_comma_semicolon",
+  "attach_double_colon",
 ];
 
 const closedIds = (text) => lintWritingRules(text).map((v) => v.rule);
@@ -117,7 +120,20 @@ describe("lintWritingRules deny", () => {
   });
 
   it("closes the punctuation rule", () => {
-    expect(closedIds("Done?Yes")).toEqual(["punctuation_word_space"]);
+    expect(closedIds("Done ?Yes")).toEqual(["punctuation_word_space"]);
+    expect(closedIds("Done?Yes")).toEqual([
+      "punctuation_word_space",
+      "space_before_spaced_signs",
+    ]);
+  });
+
+  it("closes space_before_spaced_signs, attach_comma_semicolon and attach_double_colon", () => {
+    expect(closedIds("Ready? Go")).toEqual(["space_before_spaced_signs"]);
+    expect(closedIds("Ready ? Go")).toEqual([]);
+    expect(closedIds("alpha , beta")).toEqual(["attach_comma_semicolon"]);
+    expect(closedIds("alpha ; beta")).toEqual(["attach_comma_semicolon"]);
+    expect(closedIds("std ::vec")).toEqual(["attach_double_colon"]);
+    expect(closedIds("std::vec")).toEqual([]);
   });
 
   it("reports every closed rule in table order with message and wall id", () => {
@@ -127,6 +143,7 @@ describe("lintWritingRules deny", () => {
       "no_double_hyphen",
       "no_oxford_comma",
       "punctuation_word_space",
+      "space_before_spaced_signs",
     ]);
     expect(out[0]).toEqual({
       rule: "no_em_dashes",

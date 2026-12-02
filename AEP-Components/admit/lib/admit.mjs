@@ -1,15 +1,16 @@
 // Canonical JS Admit. Live crossing: Admit collect-all walls then Apply.
 // Writing.gap compiles into Admit walls on the same collect-all pass.
 // Sequential LatticeFilter and PolicyEvaluator are lab-only.
-// Lattice policy at runtime is OPA AEP-Components/dynAEP/policies/lattice-policy.rego
-// (package dynaep.lattice, deny_lattice collect-all). Admit does not carry a restricted
-// Rego subset. HyperlatticeFilter.filterCrossing remains Admit collect-all walls then Apply.
+// HyperlatticeFilter.filterCrossing remains Admit collect-all walls then Apply.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { writingRuleIds } from "./writing-rules.mjs";
+
+export const WALL_ADMIT_EMPTY_SET = "admit.empty_wall_set";
+export const WALL_ADMIT_PARSE = "admit.parse";
 
 export function labLatticeFilterEnabled() {
   const v = String(process.env.AEP_LAB_LATTICE_FILTER ?? "").trim().toLowerCase();
@@ -44,6 +45,17 @@ export function admitCollectAll(walls) {
   return { allow: deduped.length === 0, closed: deduped };
 }
 
+/** Strict collect-all AND for gate and CLI boundaries: an empty wall set denies. */
+export function admitCollectAllStrict(walls) {
+  const list = (walls ?? []).filter(Boolean);
+  if (list.length === 0) {
+    return admitCollectAll([
+      admitWallClose(WALL_ADMIT_EMPTY_SET, "no walls evaluated; DENY on miss"),
+    ]);
+  }
+  return admitCollectAll(list);
+}
+
 export function closedSetKey(result) {
   return (result?.closed ?? [])
     .map((w) => `${w.id}\u001f${w.reason}`)
@@ -60,6 +72,9 @@ export const WRITING_RULE_NO_MINUS_AS_DASH = "no_minus_as_dash";
 export const WRITING_RULE_NO_DOUBLE_HYPHEN = "no_double_hyphen";
 export const WRITING_RULE_NO_OXFORD_COMMA = "no_oxford_comma";
 export const WRITING_RULE_PUNCTUATION_WORD_SPACE = "punctuation_word_space";
+export const WRITING_RULE_SPACE_BEFORE_SPACED_SIGNS = "space_before_spaced_signs";
+export const WRITING_RULE_ATTACH_COMMA_SEMICOLON = "attach_comma_semicolon";
+export const WRITING_RULE_ATTACH_DOUBLE_COLON = "attach_double_colon";
 
 export function writingWallId(rule) {
   return `writing:${rule}`;
@@ -91,17 +106,6 @@ export function writingRuleTable() {
   }
   return ids.filter((id) => id.startsWith("no_") || id.startsWith("punctuation") || id.startsWith("space_before") || id.startsWith("attach_"));
 }
-
-const WRITING_RULES = [
-  WRITING_RULE_NO_EM_DASHES,
-  WRITING_RULE_NO_EN_DASHES,
-  WRITING_RULE_NO_DASH_SUBSTITUTES,
-  WRITING_RULE_NO_BOX_DRAWING_DASHES,
-  WRITING_RULE_NO_MINUS_AS_DASH,
-  WRITING_RULE_NO_DOUBLE_HYPHEN,
-  WRITING_RULE_NO_OXFORD_COMMA,
-  WRITING_RULE_PUNCTUATION_WORD_SPACE,
-];
 
 /** Resolve the Base Node kernel binary for the one compiled wall set. */
 export function resolveWritingKernel(env = process.env) {
@@ -138,15 +142,16 @@ function writingWall(rule, closed, reason) {
 }
 
 export function compileWritingWalls(text) {
+  const rules = writingRuleIds();
   let closed;
   try {
     closed = kernelClosedRules(text);
   } catch (e) {
-    return WRITING_RULES.map((rule) =>
+    return rules.map((rule) =>
       writingWall(rule, true, "writing rules need the Base Node kernel: " + (e && e.message ? e.message : String(e))),
     );
   }
-  return WRITING_RULES.map((rule) =>
+  return rules.map((rule) =>
     writingWall(rule, closed.has(rule), `writing.gap rule ${rule} decided by the Base Node kernel`),
   );
 }
@@ -161,9 +166,42 @@ export function writingViolationsFromWalls(walls) {
   return out;
 }
 
-function parseBool(raw) {
+function parseClosedStrict(raw) {
   const s = String(raw ?? "").trim().toLowerCase();
-  return s === "true" || s === "1" || s === "yes" || s === "closed";
+  if (s === "true" || s === "1" || s === "yes" || s === "closed") return true;
+  if (s === "false" || s === "0" || s === "no" || s === "open") return false;
+  return null;
+}
+
+function splitWallFields(line) {
+  if (line.includes("\t")) {
+    const pairs = [];
+    for (const part of line.split("\t")) {
+      const idx = part.indexOf("=");
+      if (idx < 0) continue;
+      pairs.push([part.slice(0, idx).trim(), part.slice(idx + 1).trim()]);
+    }
+    return pairs;
+  }
+  const keys = [];
+  for (let i = 0; i < line.length; i += 1) {
+    if (i === 0 || /\s/.test(line[i - 1])) {
+      const tail = line.slice(i);
+      for (const prefix of ["id=", "closed=", "reason="]) {
+        if (tail.startsWith(prefix)) {
+          keys.push([i, prefix.slice(0, -1), i + prefix.length]);
+          break;
+        }
+      }
+    }
+  }
+  const out = [];
+  for (let idx = 0; idx < keys.length; idx += 1) {
+    const [, key, valStart] = keys[idx];
+    const valEnd = idx + 1 < keys.length ? keys[idx + 1][0] : line.length;
+    out.push([key, line.slice(valStart, valEnd).trim()]);
+  }
+  return out;
 }
 
 export function parseWallLine(line) {
@@ -174,19 +212,26 @@ export function parseWallLine(line) {
     return compileWritingWalls(trimmed.slice("writing_text=".length));
   }
   let id = "";
-  let closed = false;
+  let sawClosed = false;
+  let closedParsed = null;
   let reason = "";
-  for (const part of trimmed.split("\t")) {
-    const idx = part.indexOf("=");
-    if (idx < 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
+  for (const [k, v] of splitWallFields(trimmed)) {
     if (k === "id") id = v;
-    else if (k === "closed") closed = parseBool(v);
-    else if (k === "reason") reason = v;
+    else if (k === "closed") {
+      sawClosed = true;
+      closedParsed = parseClosedStrict(v);
+    } else if (k === "reason") reason = v;
   }
-  if (!id) return [];
-  return [closed ? admitWallClose(id, reason) : admitWallOpen(id)];
+  if (!id) {
+    return [admitWallClose(WALL_ADMIT_PARSE, `malformed wall line missing id: ${trimmed}`)];
+  }
+  if (!sawClosed) {
+    return [admitWallClose(id, reason || "missing closed flag; DENY on miss")];
+  }
+  if (closedParsed === null) {
+    return [admitWallClose(id, reason || "unrecognized closed flag; DENY on miss")];
+  }
+  return [closedParsed ? admitWallClose(id, reason) : admitWallOpen(id)];
 }
 
 export function formatAdmitResult(result) {
@@ -209,5 +254,5 @@ function runningAsCli() {
 if (runningAsCli()) {
   const buf = readFileSync(0, "utf8");
   const walls = buf.split(/\r?\n/).flatMap(parseWallLine);
-  process.stdout.write(formatAdmitResult(admitCollectAll(walls)));
+  process.stdout.write(formatAdmitResult(admitCollectAllStrict(walls)));
 }

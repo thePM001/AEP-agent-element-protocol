@@ -4,32 +4,39 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/covenant/",
-  "description": "Parse, evaluate, and compile behavioral covenant specs.",
-  "requires": [],
+  "description": "Parse, compile and evaluate behavioral covenant specs as collect-all Admit walls in Rust and TypeScript.",
+  "requires": [
+    "admit"
+  ],
   "capabilities": [
     "covenant:parse",
     "covenant:evaluate",
-    "covenant:compile"
+    "covenant:compile",
+    "eval:walls"
   ],
   "actions": [],
   "setup_hooks": [],
   "resource_requirements": {
-    "min_memory_mb": 32,
-    "min_disk_mb": 10,
+    "min_memory_mb": 16,
+    "min_disk_mb": 5,
     "requires_internet": false,
     "gpu_required": false
   },
   "cca": {
-    "summary": "Behavioral covenants beyond static policy YAML.",
+    "summary": "Behavioral covenants compiled into collect-all Admit walls with hard-forbid precedence and DENY on miss.",
     "use_when": [
       "behavioral constraints",
       "conditional rules"
     ],
     "avoid_when": [],
-    "pairs_with": []
+    "pairs_with": [
+      "admit",
+      "admit-live-dock"
+    ]
   },
   "implementation": {
+    "crate": "AEP-Components/covenant/crate",
     "module": "AEP-Components/covenant/lib/parser.ts"
   },
-  "role": "companion"
+  "role": "kernel"
 }

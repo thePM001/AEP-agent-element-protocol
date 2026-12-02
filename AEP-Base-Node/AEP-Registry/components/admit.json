@@ -4,12 +4,13 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/admit/",
-  "description": "Admit walls: AND collect-all live evaluator. Rust crate is the spec. JS admit.mjs is the live dynAEP path.",
+  "description": "Admit Gate collect-all AND wall evaluator with 11-rule writing manifest, agent permission walls, lattice compilation, space/tab CLI and cross-language Rust/JavaScript parity.",
   "requires": [],
   "capabilities": [
     "eval:admit",
     "eval:walls",
-    "eval:apply"
+    "eval:writing",
+    "eval:permission"
   ],
   "actions": [],
   "setup_hooks": [],
@@ -20,13 +21,15 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Admit collect-all walls then OPA deny_lattice then Apply.",
+    "summary": "Collect-all AND over compiled walls with DENY on miss and order-independent closed sets.",
     "use_when": [
       "live action_path crossing"
     ],
     "avoid_when": [],
     "pairs_with": [
-      "admit-parity",
+      "admit-live-dock",
+      "policy-system-admit",
+      "covenant",
       "dynAEP"
     ]
   },

@@ -10,7 +10,7 @@ pub const WALL_CHANNEL_RATE: &str = "channel:rate_limit";
 pub const WALL_ORDER_ROOT: &str = "order:root";
 pub const WALL_ORDER_PARTIAL: &str = "order:partial_order";
 
-const ALLOWED_FRAME_WIRES: &[&str] = &["frame", "lattice_channel", "lattice_frame"];
+pub const ALLOWED_FRAME_WIRES: &[&str] = &["frame", "lattice_channel", "lattice_frame"];
 const DOCKING_PORTS: &[&str] = &[
     "inference_engine",
     "validation_engine",
@@ -37,6 +37,7 @@ pub struct PartialOrderCompileInput {
     pub parents: Vec<String>,
     pub satisfied: Vec<String>,
     pub agent_id: String,
+    pub session_id: String,
 }
 
 fn emit(id: &str, closed: bool, reason: &str) -> AdmitWall {
@@ -47,7 +48,7 @@ fn emit(id: &str, closed: bool, reason: &str) -> AdmitWall {
     }
 }
 
-fn wire_is_allowed_frame(wire: &str) -> bool {
+pub fn wire_is_allowed_frame(wire: &str) -> bool {
     let w = wire.trim().to_ascii_lowercase();
     ALLOWED_FRAME_WIRES.iter().any(|n| *n == w)
 }
@@ -104,36 +105,8 @@ pub fn compile_channel_walls(input: &ChannelCompileInput) -> Vec<AdmitWall> {
     walls
 }
 
-fn parent_satisfied(parent: &str, satisfied: &[String], agent_id: &str) -> bool {
-    let agt = if agent_id.is_empty() {
-        "unbound"
-    } else {
-        agent_id
-    };
-    let mut key = String::from("agt|");
-    key.push_str(agt);
-    key.push('|');
-    key.push_str(parent);
-    if satisfied.iter().any(|s| s == &key) {
-        return true;
-    }
-    if !agent_id.is_empty() {
-        let mut legacy = String::from(agent_id);
-        legacy.push(':');
-        legacy.push_str(parent);
-        if satisfied.iter().any(|s| s == &legacy) {
-            return true;
-        }
-    }
-    let mut suffix = String::from("|");
-    suffix.push_str(parent);
-    let agent_scoped = satisfied
-        .iter()
-        .any(|s| s.contains("agt|") && s.ends_with(&suffix));
-    if agent_scoped {
-        return false;
-    }
-    satisfied.iter().any(|s| s == parent)
+fn parent_satisfied(parent: &str, satisfied: &[String], agent_id: &str, session_id: &str) -> bool {
+    aep_admit::parent_satisfied_partitioned(session_id, agent_id, parent, satisfied)
 }
 
 pub fn order_parent_wall_id(parent: &str) -> String {
@@ -152,7 +125,7 @@ pub fn compile_partial_order_walls(input: &PartialOrderCompileInput) -> Vec<Admi
     }
     let mut missing: Vec<String> = Vec::new();
     for parent in &input.parents {
-        let ok = parent_satisfied(parent, &input.satisfied, &input.agent_id);
+        let ok = parent_satisfied(parent, &input.satisfied, &input.agent_id, &input.session_id);
         let id = order_parent_wall_id(parent);
         if ok {
             walls.push(emit(&id, false, ""));
@@ -251,6 +224,7 @@ pub fn parse_order_from_text(text: &str) -> PartialOrderCompileInput {
                 }
             }
             "agent_id" => input.agent_id = v,
+            "session_id" => input.session_id = v,
             _ => {}
         }
     }
@@ -407,6 +381,7 @@ mod tests {
             parents: Vec::new(),
             satisfied: Vec::new(),
             agent_id: String::from("agent-a"),
+            session_id: String::new(),
         };
         let admit = admit_collect_all(&compile_partial_order_walls(&order));
         assert!(admit.allow);
@@ -422,6 +397,7 @@ mod tests {
             ],
             satisfied: vec![String::from("agent-a:agent:propose_action")],
             agent_id: String::from("agent-a"),
+            session_id: String::new(),
         };
         let admit = admit_collect_all(&compile_partial_order_walls(&order));
         assert!(!admit.allow);
@@ -440,6 +416,7 @@ mod tests {
             parents: vec![String::from("agent:propose_action")],
             satisfied: vec![String::from("agent:propose_action")],
             agent_id: String::from("agent-a"),
+            session_id: String::new(),
         };
         let admit = admit_collect_all(&compile_partial_order_walls(&order));
         assert!(admit.allow);
@@ -452,9 +429,28 @@ mod tests {
             parents: vec![String::from("agent:propose_action")],
             satisfied: vec![String::from("agt|agent-a|agent:propose_action")],
             agent_id: String::from("agent-b"),
+            session_id: String::new(),
         };
         let admit = admit_collect_all(&compile_partial_order_walls(&order));
         assert!(!admit.allow);
+    }
+
+    #[test]
+    fn session_partition_isolates_parent_satisfaction() {
+        let blocked = PartialOrderCompileInput {
+            action_path: String::from("agent:execute"),
+            parents: vec![String::from("agent:propose_action")],
+            satisfied: vec![String::from("ses|sess-1|agt|agent-a|agent:propose_action")],
+            agent_id: String::from("agent-a"),
+            session_id: String::from("sess-2"),
+        };
+        assert!(!admit_collect_all(&compile_partial_order_walls(&blocked)).allow);
+
+        let allowed = PartialOrderCompileInput {
+            session_id: String::from("sess-1"),
+            ..blocked
+        };
+        assert!(admit_collect_all(&compile_partial_order_walls(&allowed)).allow);
     }
 
     #[test]
@@ -466,6 +462,7 @@ mod tests {
             parents: vec![String::from("agent:propose_action")],
             satisfied: Vec::new(),
             agent_id: String::from("agent-a"),
+            session_id: String::new(),
         };
         let extra = vec![AdmitWall::close(
             "constraint:required_field:alpha",
@@ -489,6 +486,7 @@ mod tests {
             parents: vec![String::from("p1"), String::from("p2")],
             satisfied: Vec::new(),
             agent_id: String::from("a"),
+            session_id: String::new(),
         };
         let extra_a = vec![AdmitWall::close("constraint:a", "a")];
         let extra_b = vec![AdmitWall::close("constraint:a", "a")];

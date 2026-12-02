@@ -1,0 +1,117 @@
+{
+  "schema": "aep.admit-golden.v1",
+  "writing_cases": [
+    {
+      "name": "clean_prose_opens_all_11",
+      "text": "Plain prose with a single hyphen - clean, clear and valid ? Yes !",
+      "expected_closed": []
+    },
+    {
+      "name": "em_dash_closes",
+      "text": "alpha \u2014 beta",
+      "expected_closed": ["no_em_dashes"]
+    },
+    {
+      "name": "en_dash_closes",
+      "text": "pages 1\u20135",
+      "expected_closed": ["no_en_dashes"]
+    },
+    {
+      "name": "dash_substitute_closes",
+      "text": "alpha \u2015 beta",
+      "expected_closed": ["no_dash_substitutes"]
+    },
+    {
+      "name": "box_drawing_dash_closes",
+      "text": "alpha \u2500 beta",
+      "expected_closed": ["no_box_drawing_dashes"]
+    },
+    {
+      "name": "minus_sign_closes",
+      "text": "alpha \u2212 beta",
+      "expected_closed": ["no_minus_as_dash"]
+    },
+    {
+      "name": "double_hyphen_closes",
+      "text": "alpha -- beta",
+      "expected_closed": ["no_double_hyphen"]
+    },
+    {
+      "name": "oxford_comma_closes",
+      "text": "red, white, and blue",
+      "expected_closed": ["no_oxford_comma"]
+    },
+    {
+      "name": "punctuation_word_space_closes",
+      "text": "Ready ?Go",
+      "expected_closed": ["punctuation_word_space"]
+    },
+    {
+      "name": "space_before_spaced_signs_closes",
+      "text": "Ready? Go",
+      "expected_closed": ["space_before_spaced_signs"]
+    },
+    {
+      "name": "attach_comma_semicolon_closes",
+      "text": "alpha , beta ; gamma",
+      "expected_closed": ["attach_comma_semicolon"]
+    },
+    {
+      "name": "attach_double_colon_closes",
+      "text": "std ::vec",
+      "expected_closed": ["attach_double_colon"]
+    },
+    {
+      "name": "url_query_protected_from_spaced_sign_rules",
+      "text": "See https://api.example.org/items[0]?id=7&page=2 now.",
+      "expected_closed": []
+    },
+    {
+      "name": "tree_diagram_line_exempt",
+      "text": "| col1 | col2 | alpha -- beta",
+      "expected_closed": []
+    },
+    {
+      "name": "multi_violation_collect_all_in_table_order",
+      "text": "a \u2014 b, c, and d?e , f ::g",
+      "expected_closed": [
+        "no_em_dashes",
+        "no_oxford_comma",
+        "punctuation_word_space",
+        "space_before_spaced_signs",
+        "attach_comma_semicolon",
+        "attach_double_colon"
+      ]
+    }
+  ],
+  "collect_all_cases": [
+    {
+      "name": "empty_wall_set_strict_denies",
+      "strict": true,
+      "walls": [],
+      "expected_allow": false,
+      "expected_closed_ids": ["admit.empty_wall_set"]
+    },
+    {
+      "name": "order_independent_closed_set",
+      "strict": true,
+      "walls": [
+        {"id": "z.wall", "closed": true, "reason": "late"},
+        {"id": "m.wall", "closed": false, "reason": ""},
+        {"id": "a.wall", "closed": true, "reason": "early"}
+      ],
+      "expected_allow": false,
+      "expected_closed_ids": ["a.wall", "z.wall"]
+    },
+    {
+      "name": "all_open_allows",
+      "strict": true,
+      "walls": [
+        {"id": "channel:lattice_only", "closed": false, "reason": ""},
+        {"id": "writing:no_em_dashes", "closed": false, "reason": ""}
+      ],
+      "expected_allow": true,
+      "expected_closed_ids": []
+    }
+  ]
+}

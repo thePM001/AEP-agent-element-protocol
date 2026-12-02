@@ -1,0 +1,15 @@
+[package]
+name = "aep-covenant"
+version = "0.1.0"
+edition = "2021"
+description = "Rust covenant parser, collect-all AdmitWall compiler and evaluator for AEP 2.9 Component 04 Admit Gate."
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+aep-admit = { path = "../../admit/crate" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

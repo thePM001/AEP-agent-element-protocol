@@ -7,12 +7,33 @@ export interface CovenantContext {
   [key: string]: unknown;
 }
 
+export interface CovenantAdmitWall {
+  id: string;
+  closed: boolean;
+  reason: string;
+}
+
 export interface CovenantResult {
   allowed: boolean;
   reason: string;
   matchedRule?: CovenantRule;
-  /** Soft forbid matched: allow with warning (not hard deny) */
+  /** Soft forbid matched on an otherwise permitted action: allow with warning */
   softWarning?: string;
+  /** All soft forbid warnings collected on this pass */
+  softWarnings?: string[];
+  /** Collect-all closed walls from the covenant pass */
+  closedWalls?: CovenantAdmitWall[];
+}
+
+const MAX_REGEX_PATTERN_LEN = 128;
+
+/** Guard against catastrophic backtracking / ReDoS patterns in `matches` conditions. */
+export function isSafeRegexPattern(pattern: string): boolean {
+  if (pattern.length === 0 || pattern.length > MAX_REGEX_PATTERN_LEN) return false;
+  // Reject nested quantifiers such as (a+)+, (a*)*, (\w+){2,}, (a|aa)+
+  if (/\([^)]*[+*?][^)]*\)\s*[+*{]/.test(pattern)) return false;
+  if (/([+*])\s*[+*?]/.test(pattern)) return false;
+  return true;
 }
 
 /** Canonical rule bytes for signature verification. */
@@ -45,197 +66,267 @@ export function verifyCovenantSignature(covenant: CovenantSpec): boolean {
   }
 }
 
-export function evaluateCovenant(covenant: CovenantSpec, ctx: CovenantContext): CovenantResult {
-  // MEDIUM: signature field must be verified when required
+function covenantWallPrefix(covenant: CovenantSpec): string {
+  const clean = String(covenant.name || "unnamed").trim();
+  return `covenant:${clean}`;
+}
+
+function checkSignatureWall(covenant: CovenantSpec): CovenantAdmitWall {
+  const id = `${covenantWallPrefix(covenant)}:signature`;
+  const hasSig = Boolean(String(covenant.signature ?? "").trim());
+  const hasKey = Boolean(String(covenant.signingPublicKey ?? "").trim());
   if (covenant.requireSignature) {
-    if (!covenant.signature || !covenant.signingPublicKey) {
+    if (!hasSig || !hasKey) {
       return {
-        allowed: false,
+        id,
+        closed: true,
         reason: "Covenant signature required but missing signature or signingPublicKey",
       };
     }
     if (!verifyCovenantSignature(covenant)) {
       return {
-        allowed: false,
+        id,
+        closed: true,
         reason: "Covenant signature verification failed",
       };
     }
-  } else if (covenant.signature && covenant.signingPublicKey) {
-    // If both present, always verify (fail closed on bad signature)
-    if (!verifyCovenantSignature(covenant)) {
-      return {
-        allowed: false,
-        reason: "Covenant signature present but invalid",
-      };
-    }
+    return { id, closed: false, reason: "" };
   }
+  // DENY on miss when signature metadata is half-populated (one field present without the other).
+  if (hasSig !== hasKey) {
+    return {
+      id,
+      closed: true,
+      reason: "Covenant signature metadata incomplete; both signature and signingPublicKey are required",
+    };
+  }
+  if (hasSig && hasKey && !verifyCovenantSignature(covenant)) {
+    return {
+      id,
+      closed: true,
+      reason: "Covenant signature present but invalid",
+    };
+  }
+  return { id, closed: false, reason: "" };
+}
 
-  // Check require rules first
+/**
+ * Compile every covenant rule (signature, require, hard forbid, permit) into collect-all
+ * Admit walls without short-circuiting. Soft forbids record warnings and never grant allow
+ * or bypass subsequent hard forbids or missing permits.
+ */
+export function compileCovenantWalls(covenant: CovenantSpec, ctx: CovenantContext): CovenantAdmitWall[] {
+  const prefix = covenantWallPrefix(covenant);
+  const walls: CovenantAdmitWall[] = [];
+
+  walls.push(checkSignatureWall(covenant));
+
   for (const rule of covenant.rules) {
     if (rule.type !== "require") continue;
     for (const cond of rule.conditions) {
       const rawVal = readField(ctx, cond.field, true);
-      if (!evaluateCondition(cond, rawVal, false)) {
-        return {
-          allowed: false,
-          reason: `Requirement not met: ${cond.field} ${cond.operator} "${Array.isArray(cond.value) ? cond.value.join(", ") : cond.value}" (actual: "${rawVal ?? ""}")`,
-          matchedRule: rule,
-        };
+      const ok = evaluateCondition(cond, rawVal, false);
+      const id = `${prefix}:require:${cond.field}`;
+      if (ok) {
+        walls.push({ id, closed: false, reason: "" });
+      } else {
+        const expected = Array.isArray(cond.value) ? cond.value.join(", ") : cond.value;
+        walls.push({
+          id,
+          closed: true,
+          reason: `Requirement not met: ${cond.field} ${cond.operator} "${expected}" (actual: "${rawVal ?? ""}")`,
+        });
       }
     }
   }
 
-  // Check forbid rules (forbid wins over permit)
   for (const rule of covenant.rules) {
     if (rule.type !== "forbid") continue;
     if (!actionMatches(rule.action, ctx.action)) continue;
-
-    if (rule.conditions.length === 0) {
-      if (rule.severity === "soft") {
-        return {
-          allowed: true,
-          reason: `Soft forbid warning for covenant: ${rule.action}`,
-          matchedRule: rule,
-          softWarning: `Forbidden by covenant (soft): ${rule.action}`,
-        };
-      }
-      return {
-        allowed: false,
-        reason: `Forbidden by covenant: ${rule.action}`,
-        matchedRule: rule,
-      };
-    }
-
-    const allConditionsMet = rule.conditions.every(cond => {
-      const val = readField(ctx, cond.field, false);
-      return evaluateCondition(cond, val, true);
-    });
-
-    if (allConditionsMet) {
-      if (rule.severity === "soft") {
-        return {
-          allowed: true,
-          reason: `Soft forbid warning for covenant: ${rule.action}`,
-          matchedRule: rule,
-          softWarning: `Forbidden by covenant (soft): ${rule.action} (conditions matched)`,
-        };
-      }
-      return {
-        allowed: false,
-        reason: `Forbidden by covenant: ${rule.action} (conditions matched)`,
-        matchedRule: rule,
-      };
+    const matched =
+      rule.conditions.length === 0 ||
+      rule.conditions.every((cond) => evaluateCondition(cond, readField(ctx, cond.field, false), true));
+    if (!matched) continue;
+    if (rule.severity === "soft") {
+      walls.push({ id: `${prefix}:forbid_soft:${rule.action}`, closed: false, reason: "" });
+    } else {
+      const suffix = rule.conditions.length === 0 ? "" : " (conditions matched)";
+      walls.push({
+        id: `${prefix}:forbid:${rule.action}`,
+        closed: true,
+        reason: `Forbidden by covenant: ${rule.action}${suffix}`,
+      });
     }
   }
 
-  // Check permit rules
   let hasPermitForAction = false;
+  let permitted = false;
   for (const rule of covenant.rules) {
     if (rule.type !== "permit") continue;
     if (!actionMatches(rule.action, ctx.action)) continue;
-
     hasPermitForAction = true;
-
-    if (rule.conditions.length === 0) {
-      return { allowed: true, reason: `Permitted by covenant: ${rule.action}`, matchedRule: rule };
+    const ok =
+      rule.conditions.length === 0 ||
+      rule.conditions.every((cond) => evaluateCondition(cond, readField(ctx, cond.field, false), false));
+    if (ok) {
+      permitted = true;
     }
+  }
 
-    const allConditionsMet = rule.conditions.every(cond => {
-      const val = readField(ctx, cond.field, false);
-      return evaluateCondition(cond, val, false);
+  const permitId = `${prefix}:permit:${ctx.action}`;
+  if (permitted) {
+    walls.push({ id: permitId, closed: false, reason: "" });
+  } else if (hasPermitForAction) {
+    walls.push({
+      id: permitId,
+      closed: true,
+      reason: `No permit conditions matched for action: ${ctx.action}`,
     });
+  } else {
+    walls.push({
+      id: permitId,
+      closed: true,
+      reason: `Default deny: no covenant rule matches action "${ctx.action}"`,
+    });
+  }
 
-    if (allConditionsMet) {
-      return { allowed: true, reason: `Permitted by covenant: ${rule.action} (conditions matched)`, matchedRule: rule };
+  return walls;
+}
+
+export function evaluateCovenant(covenant: CovenantSpec, ctx: CovenantContext): CovenantResult {
+  const walls = compileCovenantWalls(covenant, ctx);
+  const closedWalls = walls.filter((w) => w.closed);
+
+  // Collect soft warnings separately; they never override hard forbids or missing permits.
+  const softWarnings: string[] = [];
+  for (const rule of covenant.rules) {
+    if (rule.type !== "forbid" || rule.severity !== "soft") continue;
+    if (!actionMatches(rule.action, ctx.action)) continue;
+    const matched =
+      rule.conditions.length === 0 ||
+      rule.conditions.every((cond) => evaluateCondition(cond, readField(ctx, cond.field, false), true));
+    if (matched) {
+      const suffix = rule.conditions.length === 0 ? "" : " (conditions matched)";
+      softWarnings.push(`Forbidden by covenant (soft): ${rule.action}${suffix}`);
     }
   }
 
-  // Default deny for unmatched actions
-  if (hasPermitForAction) {
-    return { allowed: false, reason: `No permit conditions matched for action: ${ctx.action}` };
+  const primary = closedWalls[0];
+  if (primary) {
+    let matchedRule: CovenantRule | undefined;
+    for (const rule of covenant.rules) {
+      if (rule.type === "require" && primary.id.endsWith(`:require:${rule.action}`)) {
+        matchedRule = rule;
+        break;
+      }
+      if (rule.type === "forbid" && rule.severity !== "soft" && primary.id.endsWith(`:forbid:${rule.action}`)) {
+        matchedRule = rule;
+        break;
+      }
+    }
+    return {
+      allowed: false,
+      reason: primary.reason,
+      ...(matchedRule ? { matchedRule } : {}),
+    };
   }
 
-  return { allowed: false, reason: `Default deny: no covenant rule matches action "${ctx.action}"` };
+  let matchedPermit: CovenantRule | undefined;
+  for (const rule of covenant.rules) {
+    if (rule.type !== "permit") continue;
+    if (!actionMatches(rule.action, ctx.action)) continue;
+    const ok =
+      rule.conditions.length === 0 ||
+      rule.conditions.every((cond) => evaluateCondition(cond, readField(ctx, cond.field, false), false));
+    if (ok) {
+      matchedPermit = rule;
+      break;
+    }
+  }
+
+  const baseReason = matchedPermit
+    ? `Permitted by covenant: ${matchedPermit.action}${matchedPermit.conditions.length > 0 ? " (conditions matched)" : ""}`
+    : `Permitted by covenant: ${ctx.action}`;
+
+  return {
+    allowed: true,
+    reason: softWarnings.length > 0 ? `${baseReason}; ${softWarnings[0]}` : baseReason,
+    ...(matchedPermit ? { matchedRule: matchedPermit } : {}),
+    ...(softWarnings.length > 0 ? { softWarning: softWarnings[0] } : {}),
+  };
 }
 
 function actionMatches(pattern: string, action: string): boolean {
-  if (pattern === action) return true;
   if (pattern === "*") return true;
+  if (pattern === action) return true;
   if (pattern.endsWith(":*")) {
-    // M-5: ns:* requires a non-empty suffix after "ns:"
-    const prefix = pattern.slice(0, -1); // "ns:"
-    if (!action.startsWith(prefix)) return false;
-    return action.length > prefix.length;
+    const prefix = pattern.slice(0, -1);
+    return action.startsWith(prefix) && action.length > prefix.length;
   }
   return false;
 }
 
-function readField(ctx: CovenantContext, field: string, ctxFirst: boolean): string | undefined {
-  const inputObj = ctx.input && typeof ctx.input === "object" ? ctx.input : undefined;
-  const first = ctxFirst
-    ? (Object.hasOwn(ctx, field) ? ctx[field] : undefined)
-    : (inputObj && Object.hasOwn(inputObj, field) ? inputObj[field] : undefined);
-  const second = ctxFirst
-    ? (inputObj && Object.hasOwn(inputObj, field) ? inputObj[field] : undefined)
-    : (Object.hasOwn(ctx, field) ? ctx[field] : undefined);
-  const resolved = first !== undefined && first !== null ? first : second;
-  if (resolved === undefined || resolved === null) return undefined;
-  return String(resolved);
+function readField(ctx: CovenantContext, field: string, preferContext: boolean): string | undefined {
+  const inputVal = ctx.input?.[field];
+  const ctxVal = ctx[field];
+  const raw = preferContext ? (ctxVal !== undefined ? ctxVal : inputVal) : (inputVal !== undefined ? inputVal : ctxVal);
+  if (raw === undefined || raw === null) return undefined;
+  return String(raw);
 }
 
 function parseStrictNumber(raw: string | undefined): number | null {
   if (raw === undefined) return null;
   const trimmed = raw.trim();
   if (trimmed === "") return null;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? n : null;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : null;
 }
 
-function evaluateCondition(
-  cond: Condition,
-  actualValue: string | undefined,
-  isForbid: boolean,
-): boolean {
+function evaluateCondition(cond: Condition, actual: string | undefined, isForbid: boolean): boolean {
   const expected = cond.value;
-  const actualStr = actualValue ?? "";
 
   switch (cond.operator) {
-    case "==":
-      // H-7: array expected means membership, not String(array) coercion
-      if (Array.isArray(expected)) {
-        return expected.map(String).includes(actualStr);
-      }
-      return actualStr === String(expected);
-    case "!=":
-      if (Array.isArray(expected)) {
-        return !expected.map(String).includes(actualStr);
-      }
-      return actualStr !== String(expected);
+    case "==": {
+      if (actual === undefined) return false;
+      if (Array.isArray(expected)) return expected.includes(actual);
+      return actual === expected;
+    }
+    case "!=": {
+      if (actual === undefined) return false;
+      if (Array.isArray(expected)) return !expected.includes(actual);
+      return actual !== expected;
+    }
     case ">": {
-      const a = parseStrictNumber(actualValue);
-      const b = parseStrictNumber(String(expected));
+      const a = parseStrictNumber(actual);
+      const b = parseStrictNumber(Array.isArray(expected) ? expected[0] : expected);
       if (a === null || b === null) return false;
       return a > b;
     }
     case "<": {
-      const a = parseStrictNumber(actualValue);
-      const b = parseStrictNumber(String(expected));
+      const a = parseStrictNumber(actual);
+      const b = parseStrictNumber(Array.isArray(expected) ? expected[0] : expected);
       if (a === null || b === null) return false;
       return a < b;
     }
     case ">=":
-      return compareNumber(actualValue, String(expected), ">=");
+      return compareNumber(actual, Array.isArray(expected) ? (expected[0] ?? "") : expected, ">=");
     case "<=":
-      return compareNumber(actualValue, String(expected), "<=");
-    case "in":
-      return Array.isArray(expected) && expected.map(String).includes(actualStr);
+      return compareNumber(actual, Array.isArray(expected) ? (expected[0] ?? "") : expected, "<=");
+    case "in": {
+      if (actual === undefined) return false;
+      if (Array.isArray(expected)) return expected.includes(actual);
+      return false;
+    }
     case "matches": {
+      if (actual === undefined) return false;
+      const pattern = Array.isArray(expected) ? (expected[0] ?? "") : expected;
+      if (!isSafeRegexPattern(pattern)) {
+        // DENY on miss: unsafe regex closes on forbid and refuses match on permit/require.
+        return isForbid;
+      }
       try {
-        const re = new RegExp(String(expected));
-        return re.test(actualStr);
+        return new RegExp(pattern).test(actual);
       } catch {
-        // Invalid regex denies on miss: inside a forbid rule it triggers the forbid,
-        // inside a permit/require rule it refuses the match.
         return isForbid;
       }
     }
@@ -247,7 +338,6 @@ function evaluateCondition(
 function compareNumber(actual: string | undefined, expected: string, op: ">=" | "<="): boolean {
   const a = parseStrictNumber(actual);
   const b = parseStrictNumber(expected);
-  // H-8: missing, blank or NaN comparisons must not pass
   if (a === null || b === null) return false;
   return op === ">=" ? a >= b : a <= b;
 }

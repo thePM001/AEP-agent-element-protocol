@@ -1,7 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { parseCovenant } from "../lib/parser.js";
-import { evaluateCovenant, verifyCovenantSignature, covenantCanonicalPayload } from "../lib/evaluator.js";
+import {
+  compileCovenantWalls,
+  covenantCanonicalPayload,
+  evaluateCovenant,
+  isSafeRegexPattern,
+  verifyCovenantSignature,
+} from "../lib/evaluator.js";
 import type { CovenantSpec } from "../lib/types.js";
 
 const parsed = parseCovenant(`covenant Agent {
@@ -9,6 +15,7 @@ const parsed = parseCovenant(`covenant Agent {
   permit file:write (path matches "^/workspace/");
   forbid file:delete;
   forbid net:fetch (host in ["evil.test"]) [soft];
+  permit net:fetch (host in ["evil.test"]);
   forbid command:run (risk == "high");
   permit command:run;
 }`);
@@ -45,7 +52,24 @@ describe("evaluateCovenant decisions", () => {
     const other = evaluateCovenant(spec, { action: "net:fetch", input: { host: "good.test" } });
     expect(other.allowed).toBe(false);
     expect(other.softWarning).toBeUndefined();
-    expect(other.reason).toMatch(/Default deny/);
+    expect(other.reason).toMatch(/No permit conditions matched/);
+  });
+
+  it("soft forbid never bypasses a subsequent hard forbid or a missing permit", () => {
+    const noPermit = parseCovenant(`covenant NoPermit {
+      forbid net:fetch (host == "evil.test") [soft];
+    }`);
+    expect(evaluateCovenant(noPermit, { action: "net:fetch", input: { host: "evil.test" } }).allowed).toBe(false);
+
+    const softThenHard = parseCovenant(`covenant SoftHard {
+      forbid deploy [soft];
+      forbid deploy [hard];
+      permit deploy;
+    }`);
+    const sh = evaluateCovenant(softThenHard, { action: "deploy", input: {} });
+    expect(sh.allowed).toBe(false);
+    const shWalls = compileCovenantWalls(softThenHard, { action: "deploy", input: {} });
+    expect(shWalls.some((w) => w.id === "covenant:SoftHard:forbid:deploy" && w.closed)).toBe(true);
   });
 
   it("forbid wins over a permit for the same action", () => {
@@ -61,7 +85,38 @@ describe("evaluateCovenant decisions", () => {
 
   it("default denies unknown actions", () => {
     const r = evaluateCovenant(spec, { action: "db:drop", input: {} });
-    expect(r).toEqual({ allowed: false, reason: 'Default deny: no covenant rule matches action "db:drop"' });
+    expect(r).toMatchObject({ allowed: false, reason: 'Default deny: no covenant rule matches action "db:drop"' });
+  });
+
+  it("collects all covenant walls without short-circuiting, guards ReDoS and rejects partial signatures", () => {
+    const multi = parseCovenant(`covenant Multi {
+      require environment == "staging";
+      forbid ops:delete [hard];
+      permit ops:read (role == "reader" && scope == "narrow");
+    }`);
+    const walls = compileCovenantWalls(multi, { action: "ops:delete", input: { environment: "production" } });
+    const closedIds = walls.filter((w) => w.closed).map((w) => w.id);
+    expect(closedIds).toContain("covenant:Multi:require:environment");
+    expect(closedIds).toContain("covenant:Multi:forbid:ops:delete");
+    expect(closedIds).toContain("covenant:Multi:permit:ops:delete");
+
+    expect(
+      evaluateCovenant(multi, {
+        action: "ops:read",
+        input: { environment: "staging", role: "reader", scope: "narrow" },
+      }).allowed,
+    ).toBe(true);
+
+    expect(isSafeRegexPattern("(a+)+$")).toBe(false);
+    expect(isSafeRegexPattern("^/workspace/")).toBe(true);
+
+    const partialSig: CovenantSpec = { ...multi, signature: "YWJj" };
+    expect(
+      evaluateCovenant(partialSig, {
+        action: "ops:read",
+        input: { environment: "staging", role: "reader", scope: "narrow" },
+      }).allowed,
+    ).toBe(false);
   });
 
   it("star permits everything", () => {

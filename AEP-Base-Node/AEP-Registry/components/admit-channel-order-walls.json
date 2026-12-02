@@ -1,0 +1,40 @@
+{
+  "manifest_version": "1",
+  "id": "admit-channel-order-walls",
+  "version": "2.9.0",
+  "kind": "library",
+  "path": "AEP-Components/admit-channel-order-walls/",
+  "description": "Compiles strict frame-wire allowlist channel invariants and (session_id, agent_id) partitioned partial-order checks into Admit walls.",
+  "requires": [
+    "admit"
+  ],
+  "capabilities": [
+    "eval:walls",
+    "eval:channel",
+    "eval:order"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 8,
+    "min_disk_mb": 2,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Lattice frame-only channel walls and partitioned partial-order Admit walls.",
+    "use_when": [
+      "channel wire and partial-order enforcement"
+    ],
+    "avoid_when": [],
+    "pairs_with": [
+      "admit",
+      "admit-live-dock",
+      "policy-system-admit"
+    ]
+  },
+  "implementation": {
+    "crate": "AEP-Components/admit-channel-order-walls/crate"
+  },
+  "role": "kernel"
+}

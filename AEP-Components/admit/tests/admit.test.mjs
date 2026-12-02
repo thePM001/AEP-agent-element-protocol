@@ -4,9 +4,15 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { join } from "node:path";
 import {
+  WALL_ADMIT_EMPTY_SET,
+  WALL_ADMIT_PARSE,
+  WRITING_RULE_ATTACH_COMMA_SEMICOLON,
+  WRITING_RULE_ATTACH_DOUBLE_COLON,
   WRITING_RULE_NO_EM_DASHES,
   WRITING_RULE_PUNCTUATION_WORD_SPACE,
+  WRITING_RULE_SPACE_BEFORE_SPACED_SIGNS,
   admitCollectAll,
+  admitCollectAllStrict,
   admitWallClose,
   admitWallOpen,
   closedSetKey,
@@ -156,20 +162,41 @@ describe("parseWallLine", () => {
     expect(parseWallLine("id=rate\tclosed=false")).toEqual([{ id: "rate", closed: false, reason: "" }]);
   });
 
+  it("parses space separated key value walls identically to tab separated", () => {
+    expect(parseWallLine("id=dag.parents closed=true reason=missing parent")).toEqual([
+      { id: "dag.parents", closed: true, reason: "missing parent" },
+    ]);
+    expect(parseWallLine("id=rate closed=false")).toEqual([{ id: "rate", closed: false, reason: "" }]);
+  });
+
   it("accepts every closed spelling", () => {
     for (const v of ["true", "1", "yes", "closed", "TRUE"]) {
       expect(parseWallLine(`id=w\tclosed=${v}`)[0].closed).toBe(true);
     }
-    for (const v of ["false", "0", "no", "open", ""]) {
+    for (const v of ["false", "0", "no", "open"]) {
       expect(parseWallLine(`id=w\tclosed=${v}`)[0].closed).toBe(false);
     }
+    expect(parseWallLine("id=w\tclosed=")[0].closed).toBe(true);
+    expect(parseWallLine("id=w closed=maybe")[0].closed).toBe(true);
+    expect(parseWallLine("id=w")[0].closed).toBe(true);
   });
 
   it("drops a line without id and ignores parts without equals and unknown keys", () => {
-    expect(parseWallLine("closed=true\treason=x")).toEqual([]);
+    const malformed = parseWallLine("closed=false\treason=x");
+    expect(malformed).toHaveLength(1);
+    expect(malformed[0].id).toBe(WALL_ADMIT_PARSE);
+    expect(malformed[0].closed).toBe(true);
+
     expect(parseWallLine("junk\tid=w\tcolor=red\treason=a=b\tclosed=1")).toEqual([
       { id: "w", closed: true, reason: "a=b" },
     ]);
+
+    const emptyStrict = admitCollectAllStrict([]);
+    expect(emptyStrict.allow).toBe(false);
+    expect(emptyStrict.closed[0].id).toBe(WALL_ADMIT_EMPTY_SET);
+    expect(WRITING_RULE_SPACE_BEFORE_SPACED_SIGNS).toBe("space_before_spaced_signs");
+    expect(WRITING_RULE_ATTACH_COMMA_SEMICOLON).toBe("attach_comma_semicolon");
+    expect(WRITING_RULE_ATTACH_DOUBLE_COLON).toBe("attach_double_colon");
   });
 
   it("feeds collect-all end to end", () => {

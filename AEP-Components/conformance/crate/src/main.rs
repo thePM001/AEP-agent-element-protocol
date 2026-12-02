@@ -709,16 +709,13 @@ fn cc_plain_event_rejected() -> Result<(), String> {
 
 fn cc_docking_rate_limit() -> Result<(), String> {
     let (_dir, rt) = temp_docking_runtime()?;
-    {
-        let mut limiter = rt.defence.rate_limiter.lock().map_err(|e| e.to_string())?;
-        *limiter = RateLimiter::new(3, std::time::Duration::from_millis(120));
-    }
     let sign_a = arm_test_agent(&rt, "AG-RATE-A", &["dynaep-action-lattice"])?;
     let sign_b = arm_test_agent(&rt, "AG-RATE-B", &["dynaep-action-lattice"])?;
     let sent_at = now_unix();
 
-    // Three live KEM-sealed signed frames from AG-RATE-A must pass rate limiting and enter pending.
-    for seq in 1u64..=3 {
+    // Pre-build sealed frames so post-quantum sealing time under load cannot expire the rate window.
+    let mut lines_a = Vec::with_capacity(4);
+    for seq in 1u64..=4 {
         let frame = conformance_frame_for_dock(
             "ch-rate-a",
             "AG-RATE-A",
@@ -729,8 +726,29 @@ fn cc_docking_rate_limit() -> Result<(), String> {
             rt.keys.dock_kem.public.as_slice(),
             &sign_a,
         )?;
-        let line = serde_json::json!({ "frame": frame }).to_string();
-        let resp = process_request(&rt, &DockingPort::ValidationEngine, &line);
+        lines_a.push(serde_json::json!({ "frame": frame }).to_string());
+    }
+    let frame_b = conformance_frame_for_dock(
+        "ch-rate-b",
+        "AG-RATE-B",
+        DockingPort::ValidationEngine,
+        "dynaep-action-lattice",
+        &admit_payload("", 1, sent_at),
+        sent_at,
+        rt.keys.dock_kem.public.as_slice(),
+        &sign_b,
+    )?;
+    let line_b = serde_json::json!({ "frame": frame_b }).to_string();
+
+    {
+        let mut limiter = rt.defence.rate_limiter.lock().map_err(|e| e.to_string())?;
+        *limiter = RateLimiter::new(3, std::time::Duration::from_millis(800));
+    }
+
+    // Three live KEM-sealed signed frames from AG-RATE-A must pass rate limiting and enter pending.
+    for (idx, line) in lines_a.iter().take(3).enumerate() {
+        let seq = idx + 1;
+        let resp = process_request(&rt, &DockingPort::ValidationEngine, line);
         if resp.pending != Some(true) {
             return Err(format!(
                 "frame {seq} within limit should be queued pending, got ok={} pending={:?} error={:?}",
@@ -740,18 +758,7 @@ fn cc_docking_rate_limit() -> Result<(), String> {
     }
 
     // Fourth live frame from AG-RATE-A must be explicitly denied by the rate limiter (never by crypto).
-    let over_frame = conformance_frame_for_dock(
-        "ch-rate-a",
-        "AG-RATE-A",
-        DockingPort::ValidationEngine,
-        "dynaep-action-lattice",
-        &admit_payload("", 4, sent_at),
-        sent_at,
-        rt.keys.dock_kem.public.as_slice(),
-        &sign_a,
-    )?;
-    let over_line = serde_json::json!({ "frame": over_frame }).to_string();
-    let over_resp = process_request(&rt, &DockingPort::ValidationEngine, &over_line);
+    let over_resp = process_request(&rt, &DockingPort::ValidationEngine, &lines_a[3]);
     if over_resp.ok || over_resp.pending == Some(true) {
         return Err("rate-limited frame should be rejected".into());
     }
@@ -778,17 +785,6 @@ fn cc_docking_rate_limit() -> Result<(), String> {
     }
 
     // Per-signer isolation: AG-RATE-B must still enter pending while AG-RATE-A is saturated.
-    let frame_b = conformance_frame_for_dock(
-        "ch-rate-b",
-        "AG-RATE-B",
-        DockingPort::ValidationEngine,
-        "dynaep-action-lattice",
-        &admit_payload("", 1, sent_at),
-        sent_at,
-        rt.keys.dock_kem.public.as_slice(),
-        &sign_b,
-    )?;
-    let line_b = serde_json::json!({ "frame": frame_b }).to_string();
     let resp_b = process_request(&rt, &DockingPort::ValidationEngine, &line_b);
     if resp_b.pending != Some(true) {
         return Err(format!(
@@ -797,8 +793,8 @@ fn cc_docking_rate_limit() -> Result<(), String> {
         ));
     }
 
-    // Post-window recovery: after the 120 ms window expires, AG-RATE-A is accepted again.
-    std::thread::sleep(std::time::Duration::from_millis(140));
+    // Post-window recovery: after the 800 ms window expires, AG-RATE-A is accepted again.
+    std::thread::sleep(std::time::Duration::from_millis(850));
     let rec_at = now_unix();
     let rec_frame = conformance_frame_for_dock(
         "ch-rate-a",

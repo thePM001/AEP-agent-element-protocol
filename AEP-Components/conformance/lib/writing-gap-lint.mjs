@@ -57,9 +57,15 @@ function buildFixTable() {
       for (const cp of rule.code_points ?? []) {
         dashes.push({ char: String.fromCodePoint(cp), replacement: " - " });
       }
+      for (const pat of rule.patterns ?? []) {
+        if (pat) dashes.push({ char: pat, replacement: " - " });
+      }
     } else if (COMPACT_DASH_RULE_IDS.has(rule.id)) {
       for (const cp of rule.code_points ?? []) {
         dashes.push({ char: String.fromCodePoint(cp), replacement: "-" });
+      }
+      for (const pat of rule.patterns ?? []) {
+        if (pat) dashes.push({ char: pat, replacement: "-" });
       }
     } else if (rule.id === "no_oxford_comma") {
       for (const pat of rule.patterns ?? []) {

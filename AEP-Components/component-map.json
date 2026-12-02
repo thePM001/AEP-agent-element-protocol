@@ -79,11 +79,11 @@
         "AEP-Components/covenant",
         "AEP-Components/permissions"
       ],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 70,
-      "readiness_note": "Rust Admit Gate is live with signer binding, writing walls, temporal bounds and windowed budget caps; mandatory channel policy binding, non-opt-in LRP walls, closed unknown invariants, full 11-rule JS parity and covenant hardening remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 93,
+      "readiness_note": "Rust and JavaScript Admit Gate runs live with Base Node non-opt-in LRP binding, strict frame-wire mandatory channel enforcement, DENY-on-miss unknown invariants across all GAP and LRP frameworks, full 11-rule Rust/JS parity, partitioned causal/order walls, hardened Rust and TypeScript collect-all covenants, complete AEP-Registry coverage, golden conformance vectors, extended TLC-verified AdmitConjunction TLA+ proof and live end-to-end-run verification.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "01.12.2026"
     },
     {
       "number": "05",

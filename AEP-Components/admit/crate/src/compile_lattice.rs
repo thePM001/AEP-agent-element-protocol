@@ -13,6 +13,7 @@ pub struct LatticeCompileInput {
     pub action_path: String,
     pub category: String,
     pub agent_id: String,
+    pub session_id: String,
     pub agent_permission: Vec<String>,
     pub satisfied_actions: Vec<String>,
     pub parents_of: Vec<String>,
@@ -211,31 +212,55 @@ fn agent_record_key(session_id: &str, agent_id: &str, path: &str) -> String {
     }
 }
 
-fn parent_recorded(items: &[String], parent: &str, agent_id: &str) -> bool {
+/// Shared (session_id, agent_id) partitioned parent check used across compile_lattice,
+/// admit-channel-order-walls and admit-temporal-bounds. Prevents cross-session and
+/// cross-agent parent satisfaction spoofing while keeping plain unit keys compatible.
+pub fn parent_satisfied_partitioned(
+    session_id: &str,
+    agent_id: &str,
+    parent: &str,
+    satisfied: &[String],
+) -> bool {
+    let suffix = {
+        let mut s = String::from("|");
+        s.push_str(parent);
+        s
+    };
+    let session_scoped = satisfied
+        .iter()
+        .any(|s| s.starts_with("ses|") && s.ends_with(&suffix));
+    if !session_id.is_empty() {
+        let ses_key = agent_record_key(session_id, agent_id, parent);
+        if set_has(satisfied, &ses_key) {
+            return true;
+        }
+    }
+    if session_scoped {
+        return false;
+    }
     let key = agent_record_key("", agent_id, parent);
-    if set_has(items, &key) {
+    if set_has(satisfied, &key) {
         return true;
     }
     if !agent_id.is_empty() {
         let mut legacy = String::from(agent_id);
         legacy.push(':');
         legacy.push_str(parent);
-        if set_has(items, &legacy) {
+        if set_has(satisfied, &legacy) {
             return true;
         }
     }
-    let suffix = {
-        let mut s = String::from("|");
-        s.push_str(parent);
-        s
-    };
-    let agent_scoped = items
+    let agent_scoped = satisfied
         .iter()
         .any(|s| s.contains("agt|") && s.ends_with(&suffix));
     if agent_scoped {
         return false;
     }
-    set_has(items, parent)
+    set_has(satisfied, parent)
+}
+
+fn parent_recorded(items: &[String], parent: &str, agent_id: &str, session_id: &str) -> bool {
+    parent_satisfied_partitioned(session_id, agent_id, parent, items)
 }
 
 fn rate_text(rate: f64) -> String {
@@ -284,7 +309,12 @@ pub fn compile_lattice_policy(input: &LatticeCompileInput, sets: &PolicySets) ->
     if !input.is_root && !input.parents_of.is_empty() {
         let mut any_parent = false;
         for p in &input.parents_of {
-            if parent_recorded(&input.satisfied_actions, p, &input.agent_id) {
+            if parent_recorded(
+                &input.satisfied_actions,
+                p,
+                &input.agent_id,
+                &input.session_id,
+            ) {
                 any_parent = true;
             }
         }
@@ -300,8 +330,12 @@ pub fn compile_lattice_policy(input: &LatticeCompileInput, sets: &PolicySets) ->
     }
 
     for (parent, child) in &sets.forbidden_pairs {
-        if parent_recorded(&input.satisfied_actions, parent, &input.agent_id)
-            && child == &input.action_path
+        if parent_recorded(
+            &input.satisfied_actions,
+            parent,
+            &input.agent_id,
+            &input.session_id,
+        ) && child == &input.action_path
         {
             let mut reason = String::from("Forbidden sequence: '");
             reason.push_str(&input.action_path);

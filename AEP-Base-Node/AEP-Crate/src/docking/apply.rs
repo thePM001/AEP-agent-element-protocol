@@ -268,7 +268,8 @@ fn answer_held_capsule(
         dock_port_name(&held.expected_port),
         &held.frame.contract_id,
     )
-    .with_hub_permission(hub_permitted);
+    .with_hub_permission(hub_permitted)
+    .with_active_lrps(runtime.admit.lrps.clone());
     // Only an event on the gateway path is a request. A url field of any other event is
     // data. The route list and the slot of the signer become Admit walls. The slot guard
     // returns the slot on every path except the one that hands it to the request.

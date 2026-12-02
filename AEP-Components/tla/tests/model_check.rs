@@ -289,8 +289,29 @@ fn mutants_fail_for_their_reason() {
             vec![("(~reqIsOutput \\/ outputsUsed < MaxOutputs)", "TRUE")],
             "tlc-safety",
         ),
+        // 21-22: AdmitConjunction extended invariants
+        (
+            "AdmitConjunction",
+            "AdmitConjunction.tla",
+            "AdmitAllowUnboundSigner",
+            vec![(
+                "verdict' = IF holds = Walls /\\ signerBound /\\ mandatoryOk THEN \"allow\" ELSE \"deny\"",
+                "verdict' = IF holds = Walls /\\ mandatoryOk THEN \"allow\" ELSE \"deny\"",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "AdmitConjunction",
+            "AdmitConjunction.tla",
+            "AdmitCommitBudgetOnDeny",
+            vec![(
+                "budgetCommitted' = (holds = Walls /\\ signerBound /\\ mandatoryOk)",
+                "budgetCommitted' = TRUE",
+            )],
+            "tlc-safety",
+        ),
     ];
-    assert_eq!(cases.len(), 20);
+    assert_eq!(cases.len(), 22);
     for (base_name, base_rel, mutant_name, edits, reason) in cases {
         assert_eq!(
             mutant(base_name, base_rel, mutant_name, &edits),

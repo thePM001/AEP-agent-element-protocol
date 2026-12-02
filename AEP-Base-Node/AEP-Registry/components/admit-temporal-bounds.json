@@ -1,0 +1,38 @@
+{
+  "manifest_version": "1",
+  "id": "admit-temporal-bounds",
+  "version": "2.9.0",
+  "kind": "library",
+  "path": "AEP-Components/admit-temporal-bounds/",
+  "description": "Compiles temporal drift, future tolerance, staleness, negative-bound closure and partitioned causal parent checks into Admit walls.",
+  "requires": [
+    "admit"
+  ],
+  "capabilities": [
+    "eval:walls",
+    "eval:temporal"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 8,
+    "min_disk_mb": 2,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Clock skew, future tolerance, staleness and partitioned causal parent Admit walls.",
+    "use_when": [
+      "temporal and causal ordering checks"
+    ],
+    "avoid_when": [],
+    "pairs_with": [
+      "admit",
+      "admit-live-dock"
+    ]
+  },
+  "implementation": {
+    "crate": "AEP-Components/admit-temporal-bounds/crate"
+  },
+  "role": "kernel"
+}

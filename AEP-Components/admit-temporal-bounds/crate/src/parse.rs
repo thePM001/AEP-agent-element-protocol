@@ -55,6 +55,7 @@ pub fn parse_temporal_from_text(text: &str) -> TemporalCompileInput {
             }
             "causal_violation_type" | "violation_type" => input.causal_violation_type = v,
             "agent_id" => input.agent_id = v,
+            "session_id" => input.session_id = v,
             "target_id" => input.target_id = v,
             "event_id" => input.event_id = v,
             _ => {}

@@ -20,6 +20,7 @@ aep-wall-set-backpressure = { path = "../../wall-set-backpressure/crate" }
 
 [dev-dependencies]
 proptest = "1"
+serde_json = "1"
 
 [lints]
 workspace = true

@@ -148,5 +148,43 @@ mod tests {
         assert!(admit.closed.iter().any(|w| w.id == WALL_TEMPORAL_DRIFT));
         assert!(admit.closed.iter().any(|w| w.reason == "no timestamps"));
     }
+
+    #[test]
+    fn negative_temporal_bounds_close_invalid_wall() {
+        let mut t = TemporalCompileInput::with_defaults();
+        t.has_agent_time = true;
+        t.agent_time_ms = 10_000;
+        t.bridge_time_ms = 10_000;
+        t.max_drift_ms = -5;
+        let admit = admit_collect_all(&compile_temporal_walls(&t));
+        assert!(!admit.allow);
+        assert!(admit
+            .closed
+            .iter()
+            .any(|w| w.id == WALL_TEMPORAL_BOUNDS_INVALID));
+    }
+
+    #[test]
+    fn causal_parent_uses_session_and_agent_partition() {
+        let mut t = TemporalCompileInput::with_defaults();
+        t.has_agent_time = true;
+        t.agent_time_ms = 10_000;
+        t.bridge_time_ms = 10_000;
+        t.agent_id = String::from("agent-b");
+        t.session_id = String::from("sess-1");
+        t.causal_parents.push(String::from("root:ping"));
+        t.causal_satisfied
+            .push(String::from("ses|sess-1|agt|agent-a|root:ping"));
+        let denied = admit_collect_all(&compile_temporal_walls(&t));
+        assert!(!denied.allow);
+
+        t.agent_id = String::from("agent-a");
+        let allowed = admit_collect_all(&compile_temporal_walls(&t));
+        assert!(allowed.allow);
+
+        t.session_id = String::from("sess-2");
+        let wrong_session = admit_collect_all(&compile_temporal_walls(&t));
+        assert!(!wrong_session.allow);
+    }
 }
 
