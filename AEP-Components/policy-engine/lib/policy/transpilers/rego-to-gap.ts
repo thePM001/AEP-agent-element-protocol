@@ -25,6 +25,7 @@ export function transpileRegoToGap(regoSource: string): string {
       expr: "rego_" + r.kind + "_" + String(i + 1),
       lang: "gapdsl",
       severity: r.kind === "deny" ? "hard" : "soft",
+      effect: r.kind === "allow" ? "permit" : "forbid",
       description: r.body.slice(0, 240),
     });
   }

@@ -52,10 +52,22 @@ describe("SessionManager", () => {
     a.activate();
     b.activate();
     b.pause();
-    expect(m.getActiveCount()).toBe(2);
-    expect(m.listActiveSessions().map((s) => s.id).sort()).toEqual([a.id, c.id].sort());
+    expect(m.getActiveCount()).toBe(3);
+    expect(m.listActiveSessions().map((s) => s.id).sort()).toEqual([a.id, b.id, c.id].sort());
     m.terminateSession(a.id, "done");
-    expect(m.getActiveCount()).toBe(1);
+    expect(m.getActiveCount()).toBe(2);
+  });
+
+  it("keeps paused sessions under concurrency cap so pausing cannot bypass maxConcurrentSessions", () => {
+    const m = new SessionManager();
+    m.setMaxConcurrentSessions(2);
+    const a = m.createSessionFromPolicy(policy());
+    const b = m.createSessionFromPolicy(policy());
+    a.activate();
+    a.pause();
+    b.activate();
+    b.pause();
+    expect(() => m.createSessionFromPolicy(policy())).toThrow(/maximum concurrent sessions \(2\) reached/);
   });
 
   it("refuses new sessions at the concurrency cap until one ends", () => {

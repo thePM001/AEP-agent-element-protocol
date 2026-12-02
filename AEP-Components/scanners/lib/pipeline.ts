@@ -28,11 +28,13 @@ export class ScannerPipeline {
   private scanners: Scanner[];
   private maxInputBytes: number;
   private maxFindings: number;
+  private maxScanMs: number | undefined;
 
   constructor(scanners: Scanner[], limits?: ScanLimitsConfig) {
     this.scanners = scanners;
     this.maxInputBytes = limits?.max_input_bytes ?? DEFAULT_MAX_INPUT_BYTES;
     this.maxFindings = limits?.max_findings ?? DEFAULT_MAX_FINDINGS;
+    this.maxScanMs = limits?.max_scan_ms;
   }
 
   getScanners(): Scanner[] {
@@ -73,6 +75,16 @@ export class ScannerPipeline {
     for (const scanner of this.scanners) {
       for (const variant of variants) {
         if (findings.length >= this.maxFindings) break;
+        if (this.maxScanMs !== undefined && performance.now() - startMs > this.maxScanMs) {
+          findings.push({
+            scanner: "pipeline",
+            category: "scanner:time_limit_exceeded",
+            severity: "hard",
+            match: `scan exceeded max_scan_ms limit (${this.maxScanMs} ms)`,
+            position: 0,
+          });
+          return this.buildResult(findings, startMs, norm.passes);
+        }
         try {
           const part = scanner.scan(variant);
           if (!Array.isArray(part)) {
@@ -101,6 +113,16 @@ export class ScannerPipeline {
             match: err instanceof Error ? err.message : String(err),
             position: 0,
           });
+        }
+        if (this.maxScanMs !== undefined && performance.now() - startMs > this.maxScanMs) {
+          findings.push({
+            scanner: "pipeline",
+            category: "scanner:time_limit_exceeded",
+            severity: "hard",
+            match: `scan exceeded max_scan_ms limit (${this.maxScanMs} ms)`,
+            position: 0,
+          });
+          return this.buildResult(findings, startMs, norm.passes);
         }
       }
     }

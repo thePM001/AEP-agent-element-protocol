@@ -118,6 +118,7 @@ fn golden_vectors_match_rust_engine() {
                     on_unavailable: Default::default(),
                     on_low_confidence: Default::default(),
                 }],
+                consume_parents: false,
             },
         );
         let snap = Snapshot {

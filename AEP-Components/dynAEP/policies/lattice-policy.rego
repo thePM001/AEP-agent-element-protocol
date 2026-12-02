@@ -46,6 +46,12 @@ agent_has_permission {
     input.agent_id != ""
 }
 
+agent_has_permission {
+    some i
+    input.agent_permission[i] == "unbound"
+    input.agent_id == ""
+}
+
 # Critical action paths that require a listed agent
 critical_actions := {
     "market:trade:execute",

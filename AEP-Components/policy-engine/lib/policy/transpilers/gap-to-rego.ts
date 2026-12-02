@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export function transpileGapToRego(gapSource: string): string {
   if (typeof gapSource !== "string" || gapSource.trim().length === 0) {
     throw new Error("GAP source is empty; refusing pass-through");
@@ -126,11 +128,19 @@ function toPackage(domain: string): string {
 }
 
 function identOf(expr: string, i: number): string {
-  const cleaned = expr.replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_");
-  if (cleaned.length === 0) {
+  if (expr.length === 0) {
     return "item_" + String(i + 1);
   }
-  return cleaned.slice(0, 72);
+  const cleaned = expr.replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+  // Preserve exact identifier when purely alphanumeric/underscore and <= 72 chars;
+  // otherwise append a deterministic 8-hex digest suffix so distinct expressions
+  // (e.g. `size < 10` vs `size > 10` or long shared prefixes) never collide.
+  if (cleaned === expr && cleaned.length > 0 && cleaned.length <= 72) {
+    return cleaned;
+  }
+  const digest = createHash("sha256").update(expr).digest("hex").slice(0, 8);
+  const base = cleaned.length > 0 ? cleaned.slice(0, 63) : "item_" + String(i + 1);
+  return `${base}_${digest}`;
 }
 
 /** Text for a sprintf format string with no arguments: escaped, with `%` doubled. */

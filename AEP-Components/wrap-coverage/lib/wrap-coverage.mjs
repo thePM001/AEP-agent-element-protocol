@@ -291,15 +291,26 @@ function gapFiles(dir) {
  * @param {unknown} list
  * @returns {Grant[]}
  */
-function grantsOf(list) {
-  if (!Array.isArray(list)) return [];
+function grantsOf(list, source = "GAP document") {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) {
+    throw new InventoryError(`${source}: metadata.agent_permission must be a list`);
+  }
   /** @type {Grant[]} */
   const out = [];
-  for (const item of list) {
-    if (!isRecord(item)) continue;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!isRecord(item)) {
+      throw new InventoryError(`${source}: metadata.agent_permission[${i}] must be a mapping`);
+    }
     const agent = item.agent_id;
     const action = item.action;
-    if (typeof agent === "string" && typeof action === "string") out.push({ agent_id: agent, action });
+    if (typeof agent !== "string" || agent.trim() === "" || typeof action !== "string" || action.trim() === "") {
+      throw new InventoryError(
+        `${source}: metadata.agent_permission[${i}] requires non-empty string agent_id and action`,
+      );
+    }
+    out.push({ agent_id: agent.trim(), action: action.trim() });
   }
   return out;
 }
@@ -320,7 +331,7 @@ export function addWrapsFromDocuments(table, docs, source) {
       wrap = { name, grants: [], sources: [] };
       table.set(name, wrap);
     }
-    wrap.grants.push(...grantsOf(doc.metadata.agent_permission));
+    wrap.grants.push(...grantsOf(doc.metadata.agent_permission, source));
     if (!wrap.sources.includes(source)) wrap.sources.push(source);
   }
   return table;
@@ -407,9 +418,46 @@ export function findWrapForAgent(wraps, agent) {
  * @param {unknown} value
  * @returns {string[]}
  */
-function stringList(value) {
-  if (!Array.isArray(value)) return [];
-  return value.filter((v) => typeof v === "string").map((v) => v.trim());
+function stringListStrict(value, label, source) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new InventoryError(`${source}: ${label} must be a list`);
+  }
+  const out = [];
+  for (let i = 0; i < value.length; i++) {
+    const v = value[i];
+    if (typeof v !== "string" || v.trim() === "") {
+      throw new InventoryError(`${source}: ${label}[${i}] must be a non-empty string`);
+    }
+    out.push(v.trim());
+  }
+  return out;
+}
+
+function findWrapForUcbAgent(wraps, agent, requiredWrap = null) {
+  const candidates =
+    requiredWrap !== null
+      ? (wraps.has(requiredWrap) ? [wraps.get(requiredWrap)] : [])
+      : [...wraps.values()];
+  for (const wrap of candidates) {
+    if (!wrap) continue;
+    const hasGrant = wrap.grants.some(
+      (g) =>
+        (g.agent_id === agent || g.agent_id === "*") &&
+        (g.action === "*" ||
+          g.action.startsWith("ucb:") ||
+          g.action.startsWith("egress:") ||
+          g.action.startsWith("net:")),
+    );
+    if (hasGrant) return wrap.name;
+  }
+  return null;
+}
+
+function instructionGrants(docs, source) {
+  const instruction = docs.find((d) => isRecord(d) && isRecord(d.address));
+  if (!isRecord(instruction) || !isRecord(instruction.metadata)) return [];
+  return grantsOf(instruction.metadata.agent_permission, source);
 }
 
 /**
@@ -456,8 +504,14 @@ function instructionWrap(docs) {
  * @param {string} source
  * @returns {Entry[]}
  */
-export function egressEntries(docs, source) {
+export function egressEntries(docs, source, wraps = null) {
   const wrap = instructionWrap(docs);
+  const localGrants = instructionGrants(docs, source);
+  const wrapGrants =
+    wrap !== null && wraps !== null && wraps.has(wrap)
+      ? wraps.get(wrap).grants
+      : localGrants;
+  const hasBoundAgent = wrapGrants.length > 0;
   /** @type {Entry[]} */
   const out = [];
   /**
@@ -469,6 +523,8 @@ export function egressEntries(docs, source) {
       out.push({ kind: "egress_route", id, status: "UNMATCHED", wrap: null, reason: `${problem}; the CAW refuses the policy`, source });
     } else if (wrap === null) {
       out.push({ kind: "egress_route", id, status: "UNMATCHED", wrap: null, reason: "the GAP file declares no wrap", source });
+    } else if (!hasBoundAgent) {
+      out.push({ kind: "egress_route", id, status: "UNMATCHED", wrap: null, reason: `wrap ${wrap} grants no agent permission`, source });
     } else {
       out.push({ kind: "egress_route", id, status: "MATCHED", wrap, reason: null, source });
     }
@@ -479,9 +535,15 @@ export function egressEntries(docs, source) {
     if (doc.unmatched !== undefined && doc.unmatched !== "deny") {
       push(policy, `unmatched is ${String(doc.unmatched)} so a destination with no route would pass`);
     }
-    const routes = Array.isArray(doc.routes) ? doc.routes : [];
+    if (doc.routes !== undefined && !Array.isArray(doc.routes)) {
+      throw new InventoryError(`${source}: egress policy ${policy} routes must be a list`);
+    }
+    const routes = doc.routes ?? [];
     routes.forEach((route, j) => {
-      if (!isRecord(route) || route.decision === "deny") return;
+      if (!isRecord(route)) {
+        throw new InventoryError(`${source}: egress policy ${policy} routes[${j}] must be a mapping`);
+      }
+      if (route.decision === "deny") return;
       const name = typeof route.name === "string" && route.name !== "" ? route.name : `[${j}]`;
       push(`${policy}/${name}`, routeHostProblem(route.host));
     });
@@ -500,15 +562,33 @@ export function ucbEntries(manifest, wraps, source) {
   if (!isRecord(manifest)) throw new InventoryError(`${source}: a UCB manifest must be a mapping`);
   const agent = manifest.agent_id;
   if (typeof agent !== "string" || agent.trim() === "") throw new InventoryError(`${source}: agent_id is required`);
-  const wrap = findWrapForAgent(wraps, agent);
-  const reason = wrap === null ? `no wrap grants agent ${agent} any action` : null;
+  const requiredWrap =
+    typeof manifest.wrap === "string" && manifest.wrap.trim() !== "" ? manifest.wrap.trim() : null;
+  if (manifest.wrap !== undefined && requiredWrap === null) {
+    throw new InventoryError(`${source}: manifest.wrap must be a non-empty string`);
+  }
+  const wrap = findWrapForUcbAgent(wraps, agent, requiredWrap);
+  const reason =
+    wrap === null
+      ? requiredWrap !== null
+        ? `wrap ${requiredWrap} does not grant agent ${agent} a UCB/egress action`
+        : `no wrap grants agent ${agent} any action`
+      : null;
   const status = wrap === null ? "UNMATCHED" : "MATCHED";
   /** @type {Entry[]} */
   const out = [];
-  const egress = isRecord(manifest.egress) ? manifest.egress : {};
-  const routes = Array.isArray(egress.routes) ? egress.routes : [];
+  if (manifest.egress !== undefined && !isRecord(manifest.egress)) {
+    throw new InventoryError(`${source}: manifest.egress must be a mapping`);
+  }
+  const egress = manifest.egress ?? {};
+  if (egress.routes !== undefined && !Array.isArray(egress.routes)) {
+    throw new InventoryError(`${source}: manifest.egress.routes must be a list`);
+  }
+  const routes = egress.routes ?? [];
   routes.forEach((route, i) => {
-    if (!isRecord(route)) return;
+    if (!isRecord(route)) {
+      throw new InventoryError(`${source}: manifest.egress.routes[${i}] must be a mapping`);
+    }
     const prefix = typeof route.path_prefix === "string" && route.path_prefix !== "" ? route.path_prefix : `[${i}]`;
     out.push({ kind: "egress_route", id: `${agent}:egress${prefix}`, status, wrap, reason, source });
     if (typeof route.auth_token_env === "string" && route.auth_token_env !== "") {
@@ -527,12 +607,16 @@ export function ucbEntries(manifest, wraps, source) {
  */
 export function latticeEntries(lattice, wraps, source) {
   if (!isRecord(lattice)) throw new InventoryError(`${source}: a lattice must be a mapping`);
-  const actions = isRecord(lattice.actions) ? lattice.actions : {};
+  if (!isRecord(lattice.actions)) {
+    throw new InventoryError(`${source}: lattice.actions must be a mapping`);
+  }
   /** @type {Entry[]} */
   const out = [];
-  for (const [action, node] of Object.entries(actions)) {
-    if (!isRecord(node)) continue;
-    for (const agent of stringList(node.agent_permission)) {
+  for (const [action, node] of Object.entries(lattice.actions)) {
+    if (!isRecord(node)) {
+      throw new InventoryError(`${source}: lattice action ${action} must be a mapping`);
+    }
+    for (const agent of stringListStrict(node.agent_permission, `actions.${action}.agent_permission`, source)) {
       const wrap = findWrapFor(wraps, agent, action);
       out.push(
         wrap === null
@@ -596,7 +680,7 @@ export function buildCoverage(inventory, baseDir, options = {}) {
     const label = displayPath(file, root);
     entries.push(...latticeEntries(readSingleDocument(file, label), wraps, label));
   }
-  for (const file of gapFiles) entries.push(...egressEntries(file.docs, file.label));
+  for (const file of gapFiles) entries.push(...egressEntries(file.docs, file.label, wraps));
   for (const manifest of inventory.ucb_manifests) {
     const file = resolve(baseDir, manifest);
     const label = displayPath(file, root);

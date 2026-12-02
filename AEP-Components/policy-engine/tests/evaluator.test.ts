@@ -207,16 +207,24 @@ describe("PolicyEvaluator forbidden patterns", () => {
   });
 
   it("uses literal matching for invalid or unsafe patterns", () => {
+    // Invalid or unsafe forbidden regexes now fail DENY on miss rather than weakening to literal matching.
     const invalid = policy({ forbidden: [{ pattern: "([" }] });
     expect(decide(invalid, act("x", { q: "a([b" }))).toBe("deny");
-    expect(decide(invalid, act("x", { q: "ab" }))).toBe("allow");
+    expect(decide(invalid, act("x", { q: "ab" }))).toBe("deny");
 
     const nested = policy({ forbidden: [{ pattern: "(a+)+b" }] });
-    expect(decide(nested, act("x", { q: "aaaab" }))).toBe("allow");
+    expect(decide(nested, act("x", { q: "aaaab" }))).toBe("deny");
     expect(decide(nested, act("x", { q: "(a+)+b" }))).toBe("deny");
 
     const long = "z".repeat(130);
     expect(decide(policy({ forbidden: [{ pattern: long }] }), act("x", { q: long }))).toBe("deny");
+  });
+
+  it("scans unescaped string values so JSON quotes and newlines cannot hide forbidden matches", () => {
+    const p = policy({ forbidden: [{ pattern: "drop\\s+table" }] });
+    expect(decide(p, act("sql", { query: 'drop\ntable users' }))).toBe("deny");
+    const quotePolicy = policy({ forbidden: [{ pattern: 'mode="unsafe"' }] });
+    expect(decide(quotePolicy, act("shell", { nested: { cmd: 'export mode="unsafe"' } }))).toBe("deny");
   });
 });
 

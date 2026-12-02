@@ -311,7 +311,12 @@ export class EconomicsGatewayHooks {
 
     if (priceCatalog && budget) {
       const priceEntry = priceCatalog.lookup(config.provider, response.model);
-      if (priceEntry) {
+      const validTokens =
+        Number.isFinite(response.usage.inputTokens) &&
+        response.usage.inputTokens >= 0 &&
+        Number.isFinite(response.usage.outputTokens) &&
+        response.usage.outputTokens >= 0;
+      if (priceEntry && validTokens) {
         const actual = estimateCostFromUsage(
           response.usage.inputTokens,
           response.usage.outputTokens,
@@ -319,21 +324,24 @@ export class EconomicsGatewayHooks {
           response.model,
           priceEntry,
         );
-        this.releaseReservation(precheck);
-        budget.record(actual, budgetScope);
-        const tripped = budget.recordGovernedBlock?.(budgetScope) ?? false;
-        auditSink?.emit({
-          kind: tripped ? "economics:governed_block_trip" : "economics:settle",
-          actorId: actor,
-          estimate: actual,
-          amountMicroUsd: totalMicroUsd(actual),
-          metadata: {
-            provider: config.provider,
-            model: response.model,
-            governed_block: true,
-            breaker_tripped: tripped,
-          },
-        });
+        const actualTotal = totalMicroUsd(actual);
+        if (Number.isFinite(actualTotal) && actualTotal >= 0) {
+          this.releaseReservation(precheck);
+          budget.record(actual, budgetScope);
+          const tripped = budget.recordGovernedBlock?.(budgetScope) ?? false;
+          auditSink?.emit({
+            kind: tripped ? "economics:governed_block_trip" : "economics:settle",
+            actorId: actor,
+            estimate: actual,
+            amountMicroUsd: actualTotal,
+            metadata: {
+              provider: config.provider,
+              model: response.model,
+              governed_block: true,
+              breaker_tripped: tripped,
+            },
+          });
+        }
       }
     }
 

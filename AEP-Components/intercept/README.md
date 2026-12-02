@@ -2,10 +2,10 @@
 
 Status: reference. Stability: experimental.
 
-Pre/post action intercept hooks.
+In-process pre/post method intercept `Proxy` helper (`createInterceptProxy` and `InterceptHooks`).
 
 - **Component ID:** `intercept`
-- **Path:** `intercept/`
+- **Path:** `AEP-Components/intercept/`
 - **Manifest:** `AEP-Base-Node/AEP-Registry/components/intercept.json`
 
-Runtime code lives in `lib/`.
+Runtime code lives in `lib/proxy.ts` and API notes live in `lib/README.md`.

@@ -19,6 +19,7 @@ import {
   gapEngineConfigured,
   GAP_ENGINE_UNSET_REASON,
 } from "./gap-constrained-engine.mjs";
+import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,8 +37,8 @@ export const CCA_HYPERLATTICE_ACTIONS = {
 
 export const CCA_COMPOSER_PROTOCOL = buildComposerProtocolSpec();
 
-async function assertCcaGapPoliciesOnline(env = process.env) {
-  const policies = loadCcaGapPolicies(__repoRoot, env);
+async function assertCcaGapPoliciesOnline(env = process.env, repoRoot = __repoRoot) {
+  const policies = loadCcaGapPolicies(repoRoot, env);
   const writing = policies.find((p) => p.file === "cca-writing-chat.gap");
   if ( ! writing  ?.  instruction) {
     throw new Error("CCA GAP policy cca-writing-chat.gap missing; run materialize-cca-gap.mjs");
@@ -199,7 +200,7 @@ export async function releaseCcaReplyViaHyperlattice(text, opts = {}) {
   let gapPolicyValidation;
 
   try {
-    gapPolicyValidation = await assertCcaGapPoliciesOnline(opts.env);
+    gapPolicyValidation = await assertCcaGapPoliciesOnline(opts.env, opts.repoRoot ?? __repoRoot);
     const dockOpts = { ...opts, requireDockRecord: true };
 
     const writingValidation = validateCcaChatWritingDraft(text, {
@@ -247,6 +248,8 @@ export async function releaseCcaReplyViaHyperlattice(text, opts = {}) {
       validation: writingValidation,
     };
 
+    const releasedTextDigest = `sha256:${createHash("sha256").update(released.text, "utf8").digest("hex")}`;
+
     if (opts.socketBase) {
       stages.push(
         recordCcaLatticeStage(
@@ -256,7 +259,7 @@ export async function releaseCcaReplyViaHyperlattice(text, opts = {}) {
             mode,
             text_len: released.text.length,
             writing_validation: released.validation,
-            released_text_digest: released.text.length,
+            released_text_digest: releasedTextDigest,
           },
           dockOpts,
         ),
@@ -264,6 +267,14 @@ export async function releaseCcaReplyViaHyperlattice(text, opts = {}) {
     }
 
     assertCcaHyperlatticeDockStages(stages, opts);
+
+    const dockAuditRan =
+      Boolean(opts.socketBase) &&
+      stages.length > 0 &&
+      stages.every((s) => s?.recorded === true && !s?.audit_error);
+    const governedBy = dockAuditRan
+      ? ["writing.gap", "epscom-core", "gapc_validated", "validation_engine_dock"]
+      : ["writing.gap", "epscom-core", "gapc_validated"];
 
     return {
       text: released.text,
@@ -273,7 +284,7 @@ export async function releaseCcaReplyViaHyperlattice(text, opts = {}) {
         topology: "hyperlattice",
         mechanism: "one",
         agent_id: "cca",
-        governed_by: ["writing.gap", "epscom-core", "gapc_validated", "validation_engine_dock"],
+        governed_by: governedBy,
         gap_policy: {
           ...CCA_WRITING_GAP_POLICY,
           cca_gap_address:
@@ -285,9 +296,12 @@ export async function releaseCcaReplyViaHyperlattice(text, opts = {}) {
           CCA_HYPERLATTICE_ACTIONS.validateWriting,
           CCA_HYPERLATTICE_ACTIONS.release,
         ],
+        released_text_digest: releasedTextDigest,
         lattice_stages: stages,
-        dock_audit_ok: true,
-        dock_audit_warnings: [],
+        dock_audit_ok: dockAuditRan,
+        dock_audit_warnings: dockAuditRan
+          ? []
+          : ["validation_engine dock audit skipped: no socketBase or strict lattice mode disabled"],
       },
     };
   } catch (err) {
@@ -389,6 +403,11 @@ export function validateCcaTopologyViaHyperlattice(topology, opts = {}) {
 
   assertCcaHyperlatticeDockStages(stages, opts);
 
+  const dockAuditRan =
+    Boolean(opts.socketBase) &&
+    stages.length > 0 &&
+    stages.every((s) => s?.recorded === true && !s?.audit_error);
+
   return {
     validation: {
       ok: true,
@@ -397,7 +416,9 @@ export function validateCcaTopologyViaHyperlattice(topology, opts = {}) {
     hyperlattice_validation: {
       ok: true,
       topology: "hyperlattice",
-      governed_by: ["composer-protocol", "validation_engine_dock"],
+      governed_by: dockAuditRan
+        ? ["composer-protocol", "validation_engine_dock"]
+        : ["composer-protocol"],
       action_paths: [
         CCA_HYPERLATTICE_ACTIONS.topologyPropose,
         CCA_HYPERLATTICE_ACTIONS.topologyValidate,
@@ -405,6 +426,7 @@ export function validateCcaTopologyViaHyperlattice(topology, opts = {}) {
       ],
       composer_protocol: CCA_COMPOSER_PROTOCOL,
       lattice_stages: stages,
+      dock_audit_ok: dockAuditRan,
     },
   };
 }

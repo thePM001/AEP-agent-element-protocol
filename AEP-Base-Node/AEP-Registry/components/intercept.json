@@ -4,10 +4,8 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/intercept/",
-  "description": "Pre/post action intercept hooks.",
-  "requires": [
-    "policy-engine"
-  ],
+  "description": "In-process pre/post method intercept Proxy helper.",
+  "requires": [],
   "capabilities": [
     "intercept:pre",
     "intercept:post"

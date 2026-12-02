@@ -8,41 +8,53 @@ export function transpileGapToCedar(gapSource: string): string {
   if (invariants.length === 0 && gap.constraints.length === 0) {
     throw new Error("GAP source has no invariants or constraints");
   }
-  const lines: string[] = [];
-  if (invariants.length === 0) {
-    const cond = gap.constraints.map((c) => 'context.constraint == "' + escapeCedar(c) + '"').join(" && ");
-    lines.push("forbid (");
-    lines.push('  principal,');
-    lines.push('  action,');
-    lines.push('  resource');
-    lines.push(") when {");
-    lines.push("  " + (cond.length > 0 ? cond : "true"));
-    lines.push("};");
+  const blocks: string[] = [];
+  // Emit a separate forbid block for each real GAP constraint (skipping transpiler
+  // provenance metadata tags emitted by cedar-to-gap / rego-to-gap when invariants exist).
+  const emittedConstraints =
+    invariants.length > 0
+      ? gap.constraints.filter((c) => !c.startsWith("cedar:") && !c.startsWith("rego:"))
+      : gap.constraints;
+  for (const c of emittedConstraints) {
+    const block: string[] = [];
+    block.push("forbid (");
+    block.push("  principal,");
+    block.push("  action,");
+    block.push('  resource == Resource::"' + escapeCedar(domain) + '"');
+    block.push(") when {");
+    block.push('  context.constraint == "' + escapeCedar(c) + '"');
+    block.push("};");
+    blocks.push(block.join("\n"));
   }
-  for (const [i, inv] of invariants.entries()) {
-    const effect = inv.severity === "hard" ? "forbid" : "permit";
-    lines.push(effect + " (");
-    lines.push("  principal,");
-    lines.push('  action == Action::"' + escapeCedar(inv.expr.length > 0 ? inv.expr : "policy") + '",');
-    lines.push('  resource == Resource::"' + escapeCedar(domain) + '"');
-    lines.push(") when {");
-    lines.push('  context.invariant == "' + escapeCedar(inv.expr) + '"');
+  for (const inv of invariants) {
+    // Only explicit Cedar permit statements (round-tripped via cedar-to-gap) emit permit;
+    // soft/advisory GAP invariants never weaken into permit grants.
+    const effect =
+      inv.effect === "permit" || inv.expr.startsWith("cedar_effect_permit_") ? "permit" : "forbid";
+    const block: string[] = [];
+    block.push(effect + " (");
+    block.push("  principal,");
+    block.push('  action == Action::"' + escapeCedar(inv.expr.length > 0 ? inv.expr : "policy") + '",');
+    block.push('  resource == Resource::"' + escapeCedar(domain) + '"');
+    block.push(") when {");
+    block.push('  context.invariant == "' + escapeCedar(inv.expr) + '"');
+    if (effect === "forbid" && inv.severity !== "hard") {
+      block.push("  // severity: " + escapeCedar(inv.severity));
+    }
     if (inv.description.length > 0) {
-      lines.push('  // ' + inv.description.replace(/\n/g, " ").slice(0, 160));
+      block.push("  // " + inv.description.replace(/\n/g, " ").slice(0, 160));
     }
-    lines.push("};");
-    if (i + 1 < invariants.length) {
-      lines.push("");
-    }
+    block.push("};");
+    blocks.push(block.join("\n"));
   }
-  const out = lines.join("\n");
+  const out = blocks.join("\n\n");
   if (out.trim().length === 0) {
     throw new Error("GAP to Cedar produced no statements");
   }
   return out + "\n";
 }
 
-type GapInv = { expr: string; severity: string; description: string };
+type GapInv = { expr: string; severity: string; description: string; effect?: string };
 type GapDoc = { domain: string; invariants: GapInv[]; constraints: string[] };
 
 function parseGap(src: string): GapDoc {
@@ -87,6 +99,7 @@ function fromUnknown(v: unknown): GapDoc {
           expr: typeof r.expr === "string" ? r.expr : "gap_item",
           severity: typeof r.severity === "string" ? r.severity : "hard",
           description: typeof r.description === "string" ? r.description : "",
+          ...(typeof r.effect === "string" ? { effect: r.effect } : {}),
         });
       }
     }

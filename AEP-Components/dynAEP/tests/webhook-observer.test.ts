@@ -43,13 +43,15 @@ describe("isLoopbackHost", () => {
 describe("WebhookObserverAdapter configuration", () => {
   it("refuses a non-loopback bind without an HMAC secret", () => {
     expect(() => new WebhookObserverAdapter({ host: "0.0.0.0" })).toThrow(/hmacSecret is required/);
+    expect(() => new WebhookObserverAdapter({ host: "0.0.0.0", allowUnauthenticatedLoopback: true })).toThrow(/hmacSecret is required/);
+    expect(() => new WebhookObserverAdapter()).toThrow(/hmacSecret is required/);
     expect(() => new WebhookObserverAdapter({ host: "0.0.0.0", hmacSecret: SECRET })).not.toThrow();
   });
 
   it("defaults to loopback and names itself after the port", () => {
-    expect(new WebhookObserverAdapter().name).toBe("webhook:9000");
-    expect(new WebhookObserverAdapter({ port: 9100 }).name).toBe("webhook:9100");
-    expect(new WebhookObserverAdapter({ name: "hooks" }).name).toBe("hooks");
+    expect(new WebhookObserverAdapter({ allowUnauthenticatedLoopback: true }).name).toBe("webhook:9000");
+    expect(new WebhookObserverAdapter({ port: 9100, allowUnauthenticatedLoopback: true }).name).toBe("webhook:9100");
+    expect(new WebhookObserverAdapter({ name: "hooks", allowUnauthenticatedLoopback: true }).name).toBe("hooks");
   });
 
   it("exposes the 1 MiB default body cap", () => {
@@ -57,7 +59,7 @@ describe("WebhookObserverAdapter configuration", () => {
   });
 
   it("stop before start is a no-op and address is null", async () => {
-    const a = new WebhookObserverAdapter({ port: 0 });
+    const a = new WebhookObserverAdapter({ port: 0, allowUnauthenticatedLoopback: true });
     await expect(a.stop()).resolves.toBeUndefined();
     expect(a.address()).toBeNull();
   });
@@ -69,7 +71,11 @@ describe("WebhookObserverAdapter over loopback HTTP", () => {
   let adapters: WebhookObserverAdapter[];
 
   async function listen(cfg: WebhookObserverConfig = {}): Promise<WebhookObserverAdapter> {
-    const a = new WebhookObserverAdapter({ port: 0, ...cfg });
+    const a = new WebhookObserverAdapter({
+      port: 0,
+      ...(cfg.hmacSecret ? {} : { allowUnauthenticatedLoopback: true }),
+      ...cfg,
+    });
     a.onEvent((e) => events.push(e));
     adapters.push(a);
     await a.start();
@@ -126,10 +132,15 @@ describe("WebhookObserverAdapter over loopback HTTP", () => {
   });
 
   it("accepts a JSON event and forwards it to the callback", async () => {
-    const a = await listen();
+    const a = await listen({ authenticatedAgentId: "agent-g" });
     const before = Date.now();
     const reply = await send(a, {
-      body: JSON.stringify({ source: "stripe", action_path: "webhook:incoming", payload: { amount: 5 }, agent_id: "agent-g" }),
+      body: JSON.stringify({
+        source: "stripe",
+        action_path: "webhook:incoming",
+        payload: { amount: 5, signature: "spoofed" },
+        agent_id: "untrusted-caller",
+      }),
     });
     expect(reply).toEqual({ status: 200, body: { accepted: true, action_path: "webhook:incoming" } });
     expect(events).toHaveLength(1);
@@ -139,6 +150,8 @@ describe("WebhookObserverAdapter over loopback HTTP", () => {
       payload: { amount: 5 },
       agent_id: "agent-g",
     });
+    // Unauthenticated payload.signature is stripped and untrusted body.agent_id is ignored.
+    expect(events[0]?.payload).not.toHaveProperty("signature");
     expect(events[0]?.bridge_timestamp).toBeGreaterThanOrEqual(before);
   });
 
@@ -215,10 +228,50 @@ describe("WebhookObserverAdapter over loopback HTTP", () => {
     });
 
     it("does not overwrite a signature already in the payload", async () => {
+      // Verified header signature always overwrites any untrusted payload.signature.
       const a = await listen({ hmacSecret: SECRET });
       const body = JSON.stringify({ payload: { signature: "upstream" } });
-      await send(a, { body, headers: { "x-signature-256": sign(body) } });
-      expect(events[0]?.payload).toEqual({ signature: "upstream" });
+      const sig = sign(body);
+      await send(a, { body, headers: { "x-signature-256": sig } });
+      expect(events[0]?.payload).toEqual({ signature: sig });
+    });
+
+    it("rejects replayed deliveries and expired timestamps", async () => {
+      const a = await listen({ hmacSecret: SECRET, replayWindowMs: 60_000 });
+      const ts = String(Date.now());
+      const delivery = "deliv-101";
+      const body = JSON.stringify({ action_path: "webhook:incoming", payload: { ok: true } });
+      const sig = sign(`${ts}.${delivery}.${body}`);
+      const first = await send(a, {
+        body,
+        headers: {
+          "x-signature-256": sig,
+          "x-webhook-timestamp": ts,
+          "x-webhook-delivery": delivery,
+        },
+      });
+      expect(first.status).toBe(200);
+      const replay = await send(a, {
+        body,
+        headers: {
+          "x-signature-256": sig,
+          "x-webhook-timestamp": ts,
+          "x-webhook-delivery": delivery,
+        },
+      });
+      expect(replay.status).toBe(409);
+
+      const oldTs = String(Date.now() - 120_000);
+      const oldSig = sign(`${oldTs}.deliv-102.${body}`);
+      const stale = await send(a, {
+        body,
+        headers: {
+          "x-signature-256": oldSig,
+          "x-webhook-timestamp": oldTs,
+          "x-webhook-delivery": "deliv-102",
+        },
+      });
+      expect(stale.status).toBe(401);
     });
 
     it("reads a custom signature header", async () => {
@@ -246,7 +299,7 @@ describe("WebhookObserverAdapter over loopback HTTP", () => {
     const first = await listen();
     const port = first.address()?.port;
     if (port === undefined) throw new Error("no port");
-    const second = new WebhookObserverAdapter({ port });
+    const second = new WebhookObserverAdapter({ port, allowUnauthenticatedLoopback: true });
     await expect(second.start()).rejects.toThrow(/EADDRINUSE/);
   });
 });

@@ -58,6 +58,9 @@ export interface SSEConsumerConfig {
 
   /** AbortSignal to allow external cancellation. */
   signal?: AbortSignal;
+
+  /** Maximum number of seen SSE event IDs retained for deduplication (default: 4096). */
+  maxSeenEventIds?: number;
 }
 
 // ── Defaults ───────────────────────────────────────────────────────────────
@@ -66,6 +69,7 @@ const DEFAULTS = {
   reconnectBaseMs: 1_000,
   maxReconnectMs: 30_000,
   defaultActionPath: "sse:event",
+  maxSeenEventIds: 4096,
 };
 
 // ── Adapter ────────────────────────────────────────────────────────────────
@@ -85,6 +89,8 @@ export class SSEConsumerAdapter implements ObserverAdapter {
   private abortController: AbortController | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
+  private lastEventId = "";
+  private seenEventIds = new Set<string>();
 
   constructor(config: SSEConsumerConfig) {
     const urlHost = (() => {
@@ -102,6 +108,7 @@ export class SSEConsumerAdapter implements ObserverAdapter {
       defaultActionPath: config.defaultActionPath ?? DEFAULTS.defaultActionPath,
       source: config.source ?? `sse:${urlHost}`,
       name: config.name ?? `sse:${urlHost}`,
+      maxSeenEventIds: config.maxSeenEventIds ?? DEFAULTS.maxSeenEventIds,
       typeToActionPath: config.typeToActionPath,
       signal: config.signal,
     };
@@ -174,14 +181,19 @@ export class SSEConsumerAdapter implements ObserverAdapter {
     );
 
     try {
+      const headers: Record<string, string> = {
+        Accept: "text/event-stream",
+        "Cache-Control": "no-cache",
+      };
+      if (this.lastEventId) {
+        headers["Last-Event-ID"] = this.lastEventId;
+      }
+
       const response = await observerLatticeFetch(
         this.config.url,
         {
           method: "GET",
-          headers: {
-            Accept: "text/event-stream",
-            "Cache-Control": "no-cache",
-          },
+          headers,
           signal: this.abortController?.signal ?? null,
         },
         {
@@ -203,25 +215,52 @@ export class SSEConsumerAdapter implements ObserverAdapter {
       console.log(`[${this.name}] Connected (HTTP ${response.status})`);
       this.attemptCount = 0; // reset counter on successful connection
 
-      // Stream the response body as text
+      // Stream the response body as text with chunk-safe CRLF normalisation.
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let pendingCR = false;
+
+      const appendChunk = (rawText: string): void => {
+        let text = rawText;
+        if (pendingCR) {
+          pendingCR = false;
+          if (text.startsWith("\n")) {
+            text = text.slice(1);
+          }
+        }
+        if (text.endsWith("\r")) {
+          pendingCR = true;
+          text = text.slice(0, -1) + "\n";
+        }
+        buffer += text.replace(/\r\n?/g, "\n");
+      };
+
+      const drainComplete = (): void => {
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          this.processSSEMessage(part.trim());
+        }
+      };
 
       while (this.started) {
         const { done, value } = await reader.read();
         if (done) break;
+        appendChunk(decoder.decode(value, { stream: true }));
+        drainComplete();
+      }
 
-        // Normalise CRLF / CR line endings so the "\n\n" split works.
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
-
-        // Process complete SSE messages (delimited by double newline)
-        const parts = buffer.split("\n\n");
-        // The last element may be incomplete - keep it in the buffer.
-        buffer = parts.pop() ?? "";
-
-        for (const part of parts) {
-          this.processSSEMessage(part.trim());
+      // Flush remaining UTF-8 bytes and any trailing message terminated at EOF.
+      const tail = decoder.decode();
+      if (tail) {
+        appendChunk(tail);
+      }
+      if (this.started && buffer.trim().length > 0) {
+        drainComplete();
+        if (buffer.trim().length > 0) {
+          this.processSSEMessage(buffer.trim());
+          buffer = "";
         }
       }
 
@@ -303,6 +342,17 @@ export class SSEConsumerAdapter implements ObserverAdapter {
 
     // SSE heartbeat (empty data) - skip
     if (!data && !eventType) return;
+
+    // Deduplicate replayed SSE event IDs and track Last-Event-ID for reconnects.
+    if (eventId) {
+      if (this.seenEventIds.has(eventId)) return;
+      if (this.seenEventIds.size >= this.config.maxSeenEventIds) {
+        const oldest = this.seenEventIds.values().next().value;
+        if (oldest !== undefined) this.seenEventIds.delete(oldest);
+      }
+      this.seenEventIds.add(eventId);
+      this.lastEventId = eventId;
+    }
 
     // Determine action_path
     const mapped = eventType ? this.config.typeToActionPath?.[eventType] : undefined;

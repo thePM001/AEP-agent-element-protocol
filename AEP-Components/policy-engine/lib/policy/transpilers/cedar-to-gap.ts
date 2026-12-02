@@ -31,6 +31,7 @@ export function transpileCedarToGap(cedarSource: string): string {
     invariants.push({
       expr: "cedar_effect_" + effect + "_" + String(i + 1),
       lang: "gapdsl",
+      effect,
       severity: effect === "forbid" ? "hard" : "soft",
       description: st.raw.slice(0, 240),
     });

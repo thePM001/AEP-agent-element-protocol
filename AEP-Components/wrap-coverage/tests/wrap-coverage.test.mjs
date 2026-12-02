@@ -298,6 +298,30 @@ describe("wrap coverage inventory validation", () => {
   it("an inventory that names a missing GAP folder is rejected", () => {
     expect(() => coverageForFile(fixture("invalid/missing-gap-dir.yaml"))).toThrow(InventoryError);
   });
+
+  it("malformed referenced GAP or egress structures throw InventoryError", () => {
+    const badDocs = parseDocuments(
+      "metadata:\n  wrap: alpha\n  agent_permission:\n    - not-an-object\n",
+      "bad.gap",
+    );
+    expect(() => addWrapsFromDocuments(new Map(), badDocs, "bad.gap")).toThrow(InventoryError);
+
+    const badEgress = parseDocuments(
+      "metadata:\n  wrap: alpha\n  agent_permission:\n    - agent_id: a\n      action: x\n---\nkind: aep.caw.egress_policy\npolicy_id: p\nroutes: not-a-list\n",
+      "bad-egress.gap",
+    );
+    expect(() => egressEntries(badEgress, "bad-egress.gap")).toThrow(InventoryError);
+  });
+
+  it("egress routes in a GAP file with a wrap name but zero agent grants are unmatched", () => {
+    const noGrants = parseDocuments(
+      "metadata:\n  wrap: empty-wrap\n---\nkind: aep.caw.egress_policy\npolicy_id: p\nunmatched: deny\nroutes:\n  - name: api\n    host: api.example.com\n    action: allow\n",
+      "no-grants.gap",
+    );
+    const entries = egressEntries(noGrants, "no-grants.gap");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ status: "UNMATCHED", wrap: null });
+  });
 });
 
 describe("wrap coverage command line", () => {

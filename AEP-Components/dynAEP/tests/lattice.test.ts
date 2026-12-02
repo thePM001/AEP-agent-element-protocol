@@ -280,23 +280,28 @@ describe("ActionLattice.partialOrderSatisfied and agentPermission", () => {
   });
 
   it("system parents are satisfied globally", () => {
-    expect(lattice.partialOrderSatisfied("agent:plan", new Set()).missing).toEqual(["system:ready"]);
-    expect(lattice.partialOrderSatisfied("agent:plan", new Set(["system:ready"]), "alice").satisfied).toBe(true);
+    expect(lattice.partialOrderSatisfied("agent:plan", new Set()).missing).toEqual(["system:ready", "system:startup"]);
+    expect(lattice.partialOrderSatisfied("agent:plan", new Set(["system:startup", "system:ready"]), "alice").satisfied).toBe(true);
+    // Grandparent missing under a satisfied parent is refused.
+    expect(lattice.partialOrderSatisfied("agent:plan", new Set(["system:ready"]), "alice")).toEqual({
+      satisfied: false,
+      missing: ["system:startup"],
+    });
   });
 
   it("agent parents are satisfied per agent", () => {
-    const sat = new Set(["agt|alice|agent:plan"]);
+    const sat = new Set(["system:startup", "system:ready", "agt|alice|agent:plan"]);
     expect(lattice.partialOrderSatisfied("agent:execute", sat, "alice").satisfied).toBe(true);
     expect(lattice.partialOrderSatisfied("agent:execute", sat, "bob")).toEqual({
       satisfied: false,
       missing: ["agent:plan"],
     });
-    expect(lattice.partialOrderSatisfied("agent:execute", new Set(["agent:plan"]), "alice").satisfied).toBe(false);
+    expect(lattice.partialOrderSatisfied("agent:execute", new Set(["system:startup", "system:ready", "agent:plan"]), "alice").satisfied).toBe(false);
   });
 
   it("accepts the legacy agent:parent key and the unbound bucket", () => {
-    expect(lattice.partialOrderSatisfied("agent:execute", new Set(["bob:agent:plan"]), "bob").satisfied).toBe(true);
-    expect(lattice.partialOrderSatisfied("agent:execute", new Set(["agt|unbound|agent:plan"])).satisfied).toBe(true);
+    expect(lattice.partialOrderSatisfied("agent:execute", new Set(["system:startup", "system:ready", "bob:agent:plan"]), "bob").satisfied).toBe(true);
+    expect(lattice.partialOrderSatisfied("agent:execute", new Set(["system:startup", "system:ready", "agt|unbound|agent:plan"])).satisfied).toBe(true);
   });
 
   it("agent permission honours *, unbound and explicit names", () => {
@@ -378,14 +383,18 @@ describe("ActionLattice.evaluateConstraints", () => {
   });
 
   it("threshold within_range reads bounds from the payload", () => {
-    const c: LatticeConstraint = { type: "threshold", field: "v", condition: "within_range" };
-    expect(passes(c, { v: 5, min: 1, max: 10 })).toBe(true);
-    expect(passes(c, { v: 5, v_min: 6, v_max: 10 })).toBe(false);
-    expect(passes(c, { v: "7", range: { min: "1", max: "7" } })).toBe(true);
-    expect(reason(c, { v: 5 })).toMatch(/requires min\/max/);
-    expect(reason(c, { v: 5, min: 9, max: 1 })).toMatch(/invalid bounds/);
-    expect(reason(c, { v: 5, min: "a", max: 9 })).toMatch(/not numeric/);
-    expect(reason(c, { v: "x", min: 1, max: 9 })).toMatch(/not numeric/);
+    // Bounds must be defined on the constraint; untrusted payload bounds are ignored and denied.
+    const c: LatticeConstraint = { type: "threshold", field: "v", condition: "within_range", min: 1, max: 10 };
+    expect(passes(c, { v: 5 })).toBe(true);
+    expect(passes(c, { v: 11, min: 0, max: 100 })).toBe(false);
+    expect(passes(c, { v: 0, range: { min: -10, max: 10 } })).toBe(false);
+    expect(passes(c, { v: "7" })).toBe(true);
+    expect(passes(c, { v: 1 })).toBe(true);
+    const noBounds: LatticeConstraint = { type: "threshold", field: "v", condition: "within_range" };
+    expect(reason(noBounds, { v: 5, min: 1, max: 10 })).toMatch(/constraint definition/);
+    const inverted: LatticeConstraint = { type: "threshold", field: "v", condition: "within_range", min: 9, max: 1 };
+    expect(reason(inverted, { v: 5 })).toMatch(/invalid bounds/);
+    expect(reason(c, { v: "x" })).toMatch(/not numeric/);
   });
 
   it("threshold between", () => {
@@ -462,7 +471,7 @@ describe("LatticeFilter.filter", () => {
     const early = filter.filter(event("agent:plan", { agent_id: "alice", payload: { task: "x" } }));
     expect(early.passed).toBe(false);
     expect(early.partial_order_satisfied).toBe(false);
-    expect(early.missing_parents).toEqual(["system:ready"]);
+    expect(early.missing_parents).toEqual(["system:ready", "system:startup"]);
 
     filter.seedStartupSequence();
     const plan = filter.filter(event("agent:plan", { agent_id: "alice", payload: { task: "x" } }));

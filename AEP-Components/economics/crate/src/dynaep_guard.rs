@@ -73,6 +73,7 @@ pub fn default_economics_lattice_nodes(
                 constraints: Vec::new(),
                 temporal_rules: Vec::new(),
                 system1_rules: Vec::new(),
+                consume_parents: false,
             },
         );
     }

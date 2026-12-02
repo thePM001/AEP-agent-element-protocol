@@ -13,7 +13,7 @@ export class SessionManager {
   getActiveCount(): number {
     let count = 0;
     for (const session of this.sessions.values()) {
-      if (session.state === "active" || session.state === "created") {
+      if (session.state !== "terminated") {
         count++;
       }
     }
@@ -60,7 +60,7 @@ export class SessionManager {
   listActiveSessions(): Session[] {
     const active: Session[] = [];
     for (const session of this.sessions.values()) {
-      if (session.state === "active" || session.state === "created") {
+      if (session.state !== "terminated") {
         active.push(session);
       }
     }

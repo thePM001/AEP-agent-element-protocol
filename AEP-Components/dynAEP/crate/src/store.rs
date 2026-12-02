@@ -8,7 +8,7 @@ use crate::causal::{canonical_json, sha256_hex, CausalEventRecord, CausalOrderin
 use crate::mtl::TemporalHistory;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -20,6 +20,8 @@ pub struct DurableCheckpoint {
     pub session_id: String,
     pub saved_at_ms: i64,
     pub satisfied_actions: BTreeSet<String>,
+    #[serde(default)]
+    pub satisfaction_counts: BTreeMap<String, u64>,
     pub temporal_history: TemporalHistory,
     pub causal: CausalOrderingEngine,
     pub chain_sha256: String,
@@ -32,6 +34,7 @@ impl DurableCheckpoint {
             "session_id": self.session_id,
             "saved_at_ms": self.saved_at_ms,
             "satisfied_actions": self.satisfied_actions,
+            "satisfaction_counts": self.satisfaction_counts,
             "temporal_history": self.temporal_history,
             "causal": self.causal,
         });
@@ -191,6 +194,33 @@ impl FileCausalStore {
         let mut all = self.load_all_strict()?;
         Ok(all.pop())
     }
+
+    /// Compact the JSONL file to only the latest verified checkpoint via atomic write + rename.
+    pub fn compact(&self) -> Result<Option<DurableCheckpoint>, String> {
+        let Some(latest) = self.load_latest_strict()? else {
+            return Ok(None);
+        };
+        let line =
+            serde_json::to_string(&latest).map_err(|e| format!("serialize checkpoint: {e}"))?;
+        let tmp = self
+            .path
+            .with_extension(format!("compact.{}.tmp", std::process::id()));
+        {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&tmp)
+                .map_err(|e| format!("open compact temp {}: {e}", tmp.display()))?;
+            f.write_all(line.as_bytes())
+                .and_then(|_| f.write_all(b"\n"))
+                .and_then(|_| f.sync_data())
+                .map_err(|e| format!("write compact temp {}: {e}", tmp.display()))?;
+        }
+        fs::rename(&tmp, &self.path)
+            .map_err(|e| format!("rename compact temp {}: {e}", self.path.display()))?;
+        Ok(Some(latest))
+    }
 }
 
 /// SQLite WAL durable causal store backed by `rusqlite`.
@@ -323,5 +353,17 @@ impl SqliteCausalStore {
             })
             .map_err(|e| format!("sqlite count: {e}"))?;
         Ok(count.max(0) as u64)
+    }
+
+    /// Compact old checkpoint rows while retaining the latest verified checkpoint.
+    pub fn compact(&mut self) -> Result<usize, String> {
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM dynaep_checkpoints WHERE id < (SELECT COALESCE(MAX(id), 0) FROM dynaep_checkpoints)",
+                [],
+            )
+            .map_err(|e| format!("sqlite compact: {e}"))?;
+        Ok(deleted)
     }
 }

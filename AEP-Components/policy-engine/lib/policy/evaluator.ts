@@ -14,9 +14,55 @@ import { evaluateCovenant, type CovenantContext } from "../../../covenant/lib/ev
 import type { IntentDriftDetector } from "../../../intent/lib/detector.js";
 import {
   createDefaultPipeline,
+  normalizeForScanning,
   type ScannerPipeline,
 } from "../../../scanners/lib/pipeline.js";
 import type { ScannersConfig } from "../../../scanners/lib/types.js";
+
+const MAX_FORBIDDEN_PATTERN_LEN = 128;
+
+/** Reject oversized or catastrophic-backtracking regex patterns (DENY on miss). */
+function isSafeForbiddenRegex(pattern: string): boolean {
+  if (pattern.length === 0 || pattern.length > MAX_FORBIDDEN_PATTERN_LEN) return false;
+  if (/(?:\+\+|\*\*|\{\d{3,}|\(\?[^)]*\)[*+]|\.\*[\\.*+{])/.test(pattern)) return false;
+  if (/\([^)]*[+*?][^)]*\)\s*[+*{]/.test(pattern)) return false;
+  if (/([+*])\s*[+*?]/.test(pattern)) return false;
+  return true;
+}
+
+/**
+ * Recursively collect unescaped string leaves and keys from action input so
+ * forbidden patterns and scanners see real values rather than JSON-escaped text.
+ */
+function collectUnescapedValues(value: unknown, out: string[], depth = 0): void {
+  if (depth > 16 || out.length >= 2048 || value === null || value === undefined) return;
+  if (typeof value === "string") {
+    out.push(value);
+    return;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    out.push(String(value));
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectUnescapedValues(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out.push(k);
+      collectUnescapedValues(v, out, depth + 1);
+    }
+  }
+}
+
+function extractScannableText(tool: string, input: unknown): string {
+  const parts: string[] = [tool];
+  collectUnescapedValues(input, parts);
+  const raw = parts.join("\n");
+  const normalized = normalizeForScanning(raw);
+  return normalized === raw ? raw : `${raw}\n${normalized}`;
+}
 
 /**
  * Policy scanner block as scanner pipeline config. The parsed policy carries
@@ -412,10 +458,7 @@ export class PolicyEvaluator {
           session,
         );
       }
-      const content = [
-        action.tool,
-        typeof action.input === "object" ? JSON.stringify(action.input) : String(action.input ?? ""),
-      ].join("\n");
+      const content = extractScannableText(action.tool, action.input);
       const scan = this.scanner.scan(content);
       const hard = scan.findings.filter(
         (f) => f.severity === "hard" || f.category === "scanner:exception",
@@ -458,32 +501,30 @@ export class PolicyEvaluator {
   }
 
   private checkForbidden(action: AgentAction): ForbiddenPattern | null {
-    const serialized = JSON.stringify(action.input);
+    const scannable = extractScannableText(action.tool, action.input);
     for (const fp of this.policy.forbidden) {
-      // BM-13: broader ReDoS guard - nested quantifiers, huge patterns, catastrophic forms
-      if (
-        fp.pattern.length > 128 ||
-        /(?:\+\+|\*\*|\{\d{3,}|\(\?[^)]*\)[*+]|\.\*[\\.*+{])/.test(fp.pattern) ||
-        /(a\+)+|(\w\*){3,}/.test(fp.pattern)
-      ) {
-        // Unsafe as RegExp: literal substring match only
-        if (action.tool.includes(fp.pattern) || serialized.includes(fp.pattern)) {
-          return fp;
-        }
-        continue;
+      // DENY on miss: invalid or unsafe (ReDoS/oversized) forbidden patterns refuse the action
+      // rather than silently degrading to a literal substring check.
+      if (!isSafeForbiddenRegex(fp.pattern)) {
+        return {
+          ...fp,
+          reason: fp.reason
+            ? `${fp.reason} (unsafe forbidden pattern refused, DENY on miss)`
+            : "unsafe forbidden pattern refused (DENY on miss)",
+        };
       }
       try {
         const regex = new RegExp(fp.pattern, "u");
-        if (regex.test(action.tool) || regex.test(serialized)) {
+        if (regex.test(action.tool) || regex.test(scannable)) {
           return fp;
         }
       } catch {
-        if (
-          action.tool.includes(fp.pattern) ||
-          serialized.includes(fp.pattern)
-        ) {
-          return fp;
-        }
+        return {
+          ...fp,
+          reason: fp.reason
+            ? `${fp.reason} (invalid forbidden regex refused, DENY on miss)`
+            : "invalid forbidden regex refused (DENY on miss)",
+        };
       }
     }
     return null;

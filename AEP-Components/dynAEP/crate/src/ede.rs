@@ -108,15 +108,14 @@ fn wall_membership(nodes: &HashMap<String, LatticeNode>, req: &EdeRequest) -> Ad
 }
 
 fn wall_parents(nodes: &HashMap<String, LatticeNode>, req: &EdeRequest) -> AdmitWall {
-    let node = match nodes.get(&node_of(&req.verb)) {
-        Some(n) => n,
-        None => return open("dag.parents", "dag", "membership wall covers miss"),
-    };
-    let missing: Vec<&str> = node
-        .parents
-        .iter()
-        .filter(|p| !req.satisfied.contains(*p))
-        .map(|s| s.as_str())
+    let target = node_of(&req.verb);
+    if !nodes.contains_key(&target) {
+        return open("dag.parents", "dag", "membership wall covers miss");
+    }
+    let ancestors = crate::governance::compute_ancestors(nodes, &target);
+    let missing: Vec<String> = ancestors
+        .into_iter()
+        .filter(|p| !req.satisfied.contains(p))
         .collect();
     if missing.is_empty() {
         open("dag.parents", "dag", "parents satisfied")

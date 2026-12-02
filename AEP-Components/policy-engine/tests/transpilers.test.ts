@@ -135,6 +135,7 @@ describe("transpileGapToCedar", () => {
       },
     });
     const cedar = transpileGapToCedar(gap);
+    // Soft GAP invariants remain restrictive forbid blocks (never turned into permit).
     expect(cedar).toBe(
       [
         "forbid (",
@@ -146,12 +147,13 @@ describe("transpileGapToCedar", () => {
         "  // never delete",
         "};",
         "",
-        "permit (",
+        "forbid (",
         "  principal,",
         '  action == Action::"say \\"hi\\"",',
         '  resource == Resource::"acme.files"',
         ") when {",
         '  context.invariant == "say \\"hi\\""',
+        "  // severity: soft",
         "};",
         "",
       ].join("\n"),
@@ -160,9 +162,28 @@ describe("transpileGapToCedar", () => {
 
   it("emits one forbid over all constraints when there are no invariants", () => {
     const cedar = transpileGapToCedar(JSON.stringify({ pattern: { constraints: ["a", "line\nbreak", 5] } }));
-    expect(cedar).toContain('  context.constraint == "a" && context.constraint == "line\\nbreak"');
-    expect(cedar.startsWith("forbid (")).toBe(true);
+    // Each constraint gets its own independent forbid block (no unsatisfiable single-key conjunction).
+    expect(cedar.split("forbid (").length - 1).toBe(2);
+    expect(cedar).toContain('  context.constraint == "a"');
+    expect(cedar).toContain('  context.constraint == "line\\nbreak"');
+    expect(cedar).not.toContain("&&");
     expect(cedar).not.toContain("5");
+  });
+
+  it("emits constraints alongside invariants so constraints are never dropped", () => {
+    const cedar = transpileGapToCedar(
+      JSON.stringify({
+        address: { domain: "acme.files" },
+        pattern: {
+          invariants: [{ expr: "no_delete", severity: "hard" }],
+          constraints: ["owner == alice", "scope == read"],
+        },
+      }),
+    );
+    expect(cedar.split("forbid (").length - 1).toBe(3);
+    expect(cedar).toContain('context.invariant == "no_delete"');
+    expect(cedar).toContain('context.constraint == "owner == alice"');
+    expect(cedar).toContain('context.constraint == "scope == read"');
   });
 
   it("reads the line format with dash constraints", () => {
@@ -192,27 +213,36 @@ describe("transpileGapToRego", () => {
         },
       }),
     );
-    expect(rego).toBe(
-      [
-        "package acme_files",
-        "",
-        "deny[msg] {",
-        '  not input.satisfied["size_10"]',
-        '  msg := sprintf("quota \\"hard\\" at 100%%", [])',
-        "}",
-        "",
-        "deny[msg] {",
-        '  not input.satisfied["item_2"]',
-        '  msg := sprintf("", [])',
-        "}",
-        "",
-        "deny[msg] {",
-        '  not input.constraints["owner_me"]',
-        '  msg := sprintf("constraint failed: owner == me", [])',
-        "}",
-        "",
-      ].join("\n"),
+    expect(rego).toContain("package acme_files\n");
+    expect(rego).toMatch(/not input\.satisfied\["size_10_[0-9a-f]{8}"\]/);
+    expect(rego).toContain('msg := sprintf("quota \\"hard\\" at 100%%", [])');
+    expect(rego).toContain('not input.satisfied["item_2"]');
+    expect(rego).toMatch(/not input\.constraints\["owner_me_[0-9a-f]{8}"\]/);
+    expect(rego).toContain('msg := sprintf("constraint failed: owner == me", [])');
+  });
+
+  it("produces distinct collision-free identifiers for expressions that differ only by operators or suffix", () => {
+    const rego = transpileGapToRego(
+      JSON.stringify({
+        address: { domain: "acme.limits" },
+        pattern: {
+          invariants: [
+            { expr: "size < 10" },
+            { expr: "size > 10" },
+            { expr: "size == 10" },
+            { expr: `${"p".repeat(80)}_one` },
+            { expr: `${"p".repeat(80)}_two` },
+          ],
+        },
+      }),
     );
+    const idRe = new RegExp('input\\.satisfied\\["([^"]+)"\\]', "g");
+    const ids = Array.from(rego.matchAll(idRe), (m) => m[1]!);
+    expect(ids).toHaveLength(5);
+    expect(new Set(ids).size).toBe(5);
+    for (const id of ids) {
+      expect(id.length).toBeLessThanOrEqual(72);
+    }
   });
 
   it("prefixes numeric package names and falls back for an empty domain", () => {
@@ -223,7 +253,9 @@ describe("transpileGapToRego", () => {
 
   it("caps rule identifiers at 72 characters", () => {
     const rego = transpileGapToRego(`expr: ${"a".repeat(100)}`);
-    expect(rego).toContain(`input.satisfied["${"a".repeat(72)}"]`);
+    const match = rego.match(new RegExp('input\\.satisfied\\["([^"]+)"\\]'));
+    expect(match?.[1]?.length).toBe(72);
+    expect(match?.[1]).toMatch(/^a{63}_[0-9a-f]{8}$/);
   });
 
   it("refuses empty, unparseable and item-free documents", () => {

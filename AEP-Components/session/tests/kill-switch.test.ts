@@ -65,6 +65,18 @@ describe("KillSwitch.killAll", () => {
     expect(result.reports[0]?.sessionId).toBe(ids[1]);
   });
 
+  it("terminates paused sessions so they cannot be resumed after killAll", () => {
+    const { m, ids } = managerWith(2);
+    const paused = m.getSession(ids[0] ?? "");
+    paused?.pause();
+    expect(paused?.state).toBe("paused");
+    const result = new KillSwitch(m).killAll("emergency");
+    expect(result.sessionsTerminated).toBe(2);
+    expect(paused?.state).toBe("terminated");
+    expect(m.getActiveCount()).toBe(0);
+    expect(() => paused?.activate()).toThrow();
+  });
+
   it("rolls back each session only when asked", () => {
     const { m, ids } = managerWith(2);
     const rb = new RecordingRollback();

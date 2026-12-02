@@ -184,6 +184,7 @@ proptest! {
                 constraints: Vec::new(),
                 temporal_rules: Vec::new(),
                 system1_rules: Vec::new(),
+                consume_parents: false,
             },
         );
         let mut nodes_with = nodes_without.clone();

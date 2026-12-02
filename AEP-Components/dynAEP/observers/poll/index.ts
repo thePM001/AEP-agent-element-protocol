@@ -32,6 +32,7 @@
 // ```
 // =============================================================================
 
+import { createHash } from "node:crypto";
 import type { LatticeEvent, ObserverAdapter } from "../interface.js";
 import { observerLatticeFetch } from "../lib/outbound-fetch.js";
 
@@ -79,6 +80,13 @@ export interface PollObserverConfig {
 
   /** AbortSignal for external cancellation. */
   signal?: AbortSignal;
+
+  /**
+   * Maximum number of emitted change fingerprints retained to suppress duplicate
+   * re-emissions on flapping or replayed upstream responses (default: 0 = disabled,
+   * set > 0 to enable bounded deduplication).
+   */
+  maxSeenChangeDigests?: number;
 }
 
 // ── Defaults ───────────────────────────────────────────────────────────────
@@ -88,6 +96,7 @@ const DEFAULTS = {
   mode: "full" as PollMode,
   idKey: "id",
   actionPath: "poll:change",
+  maxSeenChangeDigests: 0,
 };
 
 // ── Adapter ────────────────────────────────────────────────────────────────
@@ -102,6 +111,7 @@ export class PollObserverAdapter implements ObserverAdapter {
   private previousSnapshot: unknown = null;
   private hasSnapshot = false;
   private started = false;
+  private seenChangeDigests = new Set<string>();
 
   constructor(config: PollObserverConfig) {
     const urlHost = (() => {
@@ -120,6 +130,7 @@ export class PollObserverAdapter implements ObserverAdapter {
       actionPath: config.actionPath ?? DEFAULTS.actionPath,
       source: config.source ?? `poll:${urlHost}`,
       name: config.name ?? `poll:${urlHost}`,
+      maxSeenChangeDigests: config.maxSeenChangeDigests ?? DEFAULTS.maxSeenChangeDigests,
       headers: config.headers,
       signal: config.signal,
     };
@@ -234,6 +245,22 @@ export class PollObserverAdapter implements ObserverAdapter {
 
   // ── Diff detection - full mode ───────────────────────────────────────────
 
+  private emitEvent(event: LatticeEvent, dedupeBody: unknown): void {
+    const cap = this.config.maxSeenChangeDigests;
+    if (cap > 0) {
+      const digest = createHash("sha256")
+        .update(`${event.action_path}|${JSON.stringify(dedupeBody)}`)
+        .digest("hex");
+      if (this.seenChangeDigests.has(digest)) return;
+      if (this.seenChangeDigests.size >= cap) {
+        const oldest = this.seenChangeDigests.values().next().value;
+        if (oldest !== undefined) this.seenChangeDigests.delete(oldest);
+      }
+      this.seenChangeDigests.add(digest);
+    }
+    this.eventCallback?.(event);
+  }
+
   /**
    * Full-diff mode: emit a single event if the current response differs
    * from the previous snapshot.
@@ -252,7 +279,7 @@ export class PollObserverAdapter implements ObserverAdapter {
       bridge_timestamp: Date.now(),
     };
 
-    this.eventCallback?.(event);
+    this.emitEvent(event, { previous: this.previousSnapshot, current });
   }
 
   // ── Diff detection - array mode ──────────────────────────────────────────
@@ -272,32 +299,38 @@ export class PollObserverAdapter implements ObserverAdapter {
     // Added elements
     for (const [id, element] of Object.entries(currMap)) {
       if (!Object.hasOwn(prevMap, id)) {
-        this.eventCallback?.({
-          source: this.config.source,
-          action_path: `${this.config.actionPath}:added`,
-          payload: {
-            element,
-            [idKey]: id,
-            polled_at: Date.now(),
+        this.emitEvent(
+          {
+            source: this.config.source,
+            action_path: `${this.config.actionPath}:added`,
+            payload: {
+              element,
+              [idKey]: id,
+              polled_at: Date.now(),
+            },
+            bridge_timestamp: Date.now(),
           },
-          bridge_timestamp: Date.now(),
-        });
+          { kind: "added", id, element },
+        );
       }
     }
 
     // Removed elements
     for (const [id, element] of Object.entries(prevMap)) {
       if (!Object.hasOwn(currMap, id)) {
-        this.eventCallback?.({
-          source: this.config.source,
-          action_path: `${this.config.actionPath}:removed`,
-          payload: {
-            element,
-            [idKey]: id,
-            polled_at: Date.now(),
+        this.emitEvent(
+          {
+            source: this.config.source,
+            action_path: `${this.config.actionPath}:removed`,
+            payload: {
+              element,
+              [idKey]: id,
+              polled_at: Date.now(),
+            },
+            bridge_timestamp: Date.now(),
           },
-          bridge_timestamp: Date.now(),
-        });
+          { kind: "removed", id, element },
+        );
       }
     }
 
@@ -306,17 +339,20 @@ export class PollObserverAdapter implements ObserverAdapter {
       if (!Object.hasOwn(currMap, id)) continue;
       const currElement = currMap[id];
       if (!this.deepEqual(prevElement, currElement)) {
-        this.eventCallback?.({
-          source: this.config.source,
-          action_path: `${this.config.actionPath}:modified`,
-          payload: {
-            previous: prevElement,
-            current: currElement,
-            [idKey]: id,
-            polled_at: Date.now(),
+        this.emitEvent(
+          {
+            source: this.config.source,
+            action_path: `${this.config.actionPath}:modified`,
+            payload: {
+              previous: prevElement,
+              current: currElement,
+              [idKey]: id,
+              polled_at: Date.now(),
+            },
+            bridge_timestamp: Date.now(),
           },
-          bridge_timestamp: Date.now(),
-        });
+          { kind: "modified", id, previous: prevElement, current: currElement },
+        );
       }
     }
   }

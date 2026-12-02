@@ -11,6 +11,10 @@ pub mod causal;
 pub mod clock;
 pub mod constraints;
 pub mod ede;
+pub mod forecast;
+pub mod governance;
+pub mod health;
+pub mod loader;
 pub mod memory_trajectory;
 pub mod mtl;
 pub mod perception;
@@ -21,9 +25,9 @@ pub mod workflow;
 
 pub use aep_kernel_types::{AdmitResult, AdmitWall};
 pub use causal::{
-    canonical_json, compute_event_id, sha256_hex, BufferedEvent, CausalDecision, CausalEventRecord,
-    CausalMetadata, CausalOrder, CausalOrderingEngine, ConflictResolutionMode, TargetWriteState,
-    VectorClock,
+    canonical_json, compute_event_id, sha256_hex, BufferDropPolicy, BufferedEvent, CausalDecision,
+    CausalEventRecord, CausalMetadata, CausalOrder, CausalOrderingEngine, ConflictResolutionMode,
+    TargetWriteState, VectorClock,
 };
 pub use clock::{
     BridgeClock, BridgeTimestamp, ClockAnomalyFlag, ClockConfidenceClass, ClockQualityTracker,
@@ -33,6 +37,14 @@ pub use constraints::{
     path_matches_glob, ForbiddenSequence, LatticeConstraint, RateLimitConfig,
     SlidingWindowRateLimiter,
 };
+pub use forecast::{ForecastAdvisory, ForecastConfig, LatticeAttractor, StreamingForecastStage};
+pub use governance::{
+    compute_ancestors, compute_lattice_digest, LatticeChangeAuditRecord, LatticeChangeDecision,
+    LatticeChangeGovernor, LatticeChangeProposal, LatticeMutation,
+};
+pub use health::{LatticeHealthFigures, LatticeHealthLedgerRecord, LatticeHealthTracker};
+pub(crate) use loader::{detect_cycle, validate_refs};
+pub use loader::{load_lattice_yaml, load_lattice_yaml_file, LatticeError};
 pub use memory_trajectory::{
     shape_of_lattice_event, stamp_from_dynaep, DynAepMemoryConfig, DynAepTrajectoryMemory,
     DYNAEP_TRAJECTORY_DOMAIN,
@@ -56,7 +68,7 @@ pub use system1::{
 pub use workflow::{TemporalDeadline, TemporalSchedule, TemporalSleepResume, TemporalTimeout};
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Event that enters the Action Lattice filter.
 /// Agent permission is `agent_permission`.
@@ -87,6 +99,10 @@ pub struct Snapshot {
     pub lattice_nodes: HashMap<String, LatticeNode>,
     #[serde(default)]
     pub satisfied_actions: BTreeSet<String>,
+    #[serde(default)]
+    pub satisfaction_counts: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub consume_parents_per_event: bool,
     #[serde(default)]
     pub session_id: String,
     #[serde(default)]
@@ -122,6 +138,8 @@ impl Default for Snapshot {
         Self {
             lattice_nodes: HashMap::new(),
             satisfied_actions: BTreeSet::new(),
+            satisfaction_counts: BTreeMap::new(),
+            consume_parents_per_event: false,
             session_id: String::new(),
             bridge_ts_ms: 0,
             max_drift_ms: 50,
@@ -191,20 +209,54 @@ pub fn record_satisfied(snap: &mut Snapshot, path: &str, agent_id: &str) {
     } else {
         agent_record_key(&snap.session_id, agent_id, path)
     };
-    snap.satisfied_actions.insert(key);
+    snap.satisfied_actions.insert(key.clone());
+    *snap.satisfaction_counts.entry(key).or_insert(0) += 1;
+}
+
+fn candidate_keys(snap: &Snapshot, path: &str, agent_id: &str) -> Vec<String> {
+    if is_system_path(snap, path) {
+        let mut keys = vec![system_record_key(&snap.session_id, path), path.to_string()];
+        keys.push(format!("agt|system|{path}"));
+        keys
+    } else {
+        let mut keys = vec![agent_record_key(&snap.session_id, agent_id, path)];
+        let agt = agent_partition_id(agent_id);
+        keys.push(format!("agt|{agt}|{path}"));
+        if !agent_id.is_empty() {
+            keys.push(format!("{agent_id}:{path}"));
+        }
+        keys
+    }
+}
+
+pub fn consume_parents(snap: &mut Snapshot, path: &str, agent_id: &str) {
+    let Some(node) = snap.lattice_nodes.get(path) else {
+        return;
+    };
+    if !node.consume_parents && !snap.consume_parents_per_event {
+        return;
+    }
+    let parents = node.parents.clone();
+    for p in parents {
+        for key in candidate_keys(snap, &p, agent_id) {
+            if snap.satisfied_actions.contains(&key) {
+                let prev = snap.satisfaction_counts.get(&key).copied().unwrap_or(1);
+                if prev <= 1 {
+                    snap.satisfaction_counts.remove(&key);
+                    snap.satisfied_actions.remove(&key);
+                } else {
+                    snap.satisfaction_counts.insert(key, prev - 1);
+                }
+                break;
+            }
+        }
+    }
 }
 
 pub fn parent_is_satisfied(snap: &Snapshot, parent: &str, agent_id: &str) -> bool {
-    if is_system_path(snap, parent) {
-        let k = system_record_key(&snap.session_id, parent);
-        if snap.satisfied_actions.contains(&k) {
-            return true;
-        }
-        snap.satisfied_actions.contains(parent)
-    } else {
-        let k = agent_record_key(&snap.session_id, agent_id, parent);
-        snap.satisfied_actions.contains(&k)
-    }
+    candidate_keys(snap, parent, agent_id)
+        .iter()
+        .any(|k| snap.satisfied_actions.contains(k))
 }
 
 pub fn action_is_satisfied(snap: &Snapshot, path: &str, agent_id: &str) -> bool {
@@ -229,6 +281,8 @@ pub struct LatticeNode {
     pub temporal_rules: Vec<TemporalRule>,
     #[serde(default, alias = "system1")]
     pub system1_rules: Vec<System1Rule>,
+    #[serde(default)]
+    pub consume_parents: bool,
 }
 
 /// Alias used by HVVCAS filter output.
@@ -304,9 +358,10 @@ pub fn plan_apply(result: &AdmitResult) -> ApplyPlan {
     }
 }
 
-/// Apply records satisfied parents only when Admit allows.
+/// Apply consumes parent tokens (if configured) and records satisfied actions only when Admit allows.
 pub fn apply_admit(snap: &mut Snapshot, event: &LatticeEvent, plan: &ApplyPlan) {
     if plan.ledger_allow {
+        consume_parents(snap, &event.action_path, &event.agent_id);
         record_satisfied(snap, &event.action_path, &event.agent_id);
     }
 }
@@ -354,14 +409,13 @@ fn wall_membership(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
 }
 
 fn wall_parents(event: &LatticeEvent, snap: &Snapshot) -> AdmitWall {
-    let Some(node) = snap.lattice_nodes.get(&event.action_path) else {
+    if !snap.lattice_nodes.contains_key(&event.action_path) {
         return wall("dag.parents", "dag", true, "membership wall covers miss");
-    };
-    let missing: Vec<&str> = node
-        .parents
-        .iter()
+    }
+    let ancestors = compute_ancestors(&snap.lattice_nodes, &event.action_path);
+    let missing: Vec<String> = ancestors
+        .into_iter()
         .filter(|p| !parent_is_satisfied(snap, p, &event.agent_id))
-        .map(|s| s.as_str())
         .collect();
     if missing.is_empty() {
         wall("dag.parents", "dag", true, "parents satisfied")
@@ -477,176 +531,6 @@ pub fn closed_reasons(result: &AdmitResult) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum LatticeError {
-    #[error("yaml: {0}")]
-    Yaml(String),
-    #[error("lattice cycle involving {0}")]
-    Cycle(String),
-    #[error("action {id} references unknown parent {parent}")]
-    UnknownParent { id: String, parent: String },
-    #[error("io: {0}")]
-    Io(String),
-}
-
-#[derive(Debug, Deserialize)]
-struct YamlLattice {
-    #[serde(default)]
-    actions: HashMap<String, YamlNode>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct YamlNode {
-    #[serde(default)]
-    category: String,
-    #[serde(default)]
-    parents: Vec<String>,
-    #[serde(default)]
-    children: Vec<String>,
-    #[serde(default)]
-    agent_permission: Vec<String>,
-    #[serde(default)]
-    constraints: Vec<LatticeConstraint>,
-    #[serde(default)]
-    temporal_rules: Vec<TemporalRule>,
-    #[serde(default, alias = "system1")]
-    system1_rules: Vec<System1Rule>,
-}
-
-fn mapping_colon(rest: &str) -> Option<usize> {
-    if let Some(i) = rest.find(": ") {
-        return Some(i);
-    }
-    if let Some(i) = rest.find(":\t") {
-        return Some(i);
-    }
-    if rest.ends_with(':') {
-        return Some(rest.len() - 1);
-    }
-    rest.find(':')
-}
-
-fn quote_colon_keys(raw: &str) -> String {
-    let mut out = String::new();
-    for line in raw.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') || trimmed.is_empty() {
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-        let indent = line.len() - line.trim_start().len();
-        let rest = line.trim_start();
-        if let Some(colon) = mapping_colon(rest) {
-            let key = rest[..colon].trim();
-            if key.contains(':') && !key.starts_with('"') && !key.starts_with('\'') {
-                let after = &rest[colon + 1..];
-                for _ in 0..indent {
-                    out.push(' ');
-                }
-                out.push('"');
-                out.push_str(key);
-                out.push('"');
-                out.push(':');
-                out.push_str(after);
-                out.push('\n');
-                continue;
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-/// Load Action Lattice YAML. Colon keys, unknown parent and cycle are Deny.
-pub fn load_lattice_yaml(text: &str) -> Result<HashMap<String, LatticeNode>, LatticeError> {
-    let quoted = quote_colon_keys(text);
-    let parsed: YamlLattice =
-        serde_yaml::from_str(&quoted).map_err(|e| LatticeError::Yaml(e.to_string()))?;
-    let mut nodes: HashMap<String, LatticeNode> = HashMap::new();
-    for (id, n) in parsed.actions {
-        nodes.insert(
-            id.clone(),
-            LatticeNode {
-                action_path: id,
-                parents: n.parents,
-                children: n.children,
-                agent_permission: n.agent_permission,
-                category: n.category,
-                constraints: n.constraints,
-                temporal_rules: n.temporal_rules,
-                system1_rules: n.system1_rules,
-            },
-        );
-    }
-    validate_refs(&nodes)?;
-    detect_cycle(&nodes)?;
-    Ok(nodes)
-}
-
-pub fn load_lattice_yaml_file(
-    path: &std::path::Path,
-) -> Result<HashMap<String, LatticeNode>, LatticeError> {
-    let raw = std::fs::read_to_string(path).map_err(|e| LatticeError::Io(e.to_string()))?;
-    load_lattice_yaml(&raw)
-}
-
-fn validate_refs(nodes: &HashMap<String, LatticeNode>) -> Result<(), LatticeError> {
-    for (id, node) in nodes {
-        for p in &node.parents {
-            if !nodes.contains_key(p) {
-                return Err(LatticeError::UnknownParent {
-                    id: id.clone(),
-                    parent: p.clone(),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-fn detect_cycle(nodes: &HashMap<String, LatticeNode>) -> Result<(), LatticeError> {
-    let mut children: HashMap<String, Vec<String>> = HashMap::new();
-    for (id, node) in nodes {
-        for p in &node.parents {
-            children.entry(p.clone()).or_default().push(id.clone());
-        }
-    }
-    let mut visited: HashSet<String> = HashSet::new();
-    let mut stack: HashSet<String> = HashSet::new();
-    fn dfs(
-        id: &str,
-        children: &HashMap<String, Vec<String>>,
-        visited: &mut HashSet<String>,
-        stack: &mut HashSet<String>,
-    ) -> Option<String> {
-        if stack.contains(id) {
-            return Some(id.to_string());
-        }
-        if visited.contains(id) {
-            return None;
-        }
-        visited.insert(id.to_string());
-        stack.insert(id.to_string());
-        if let Some(chs) = children.get(id) {
-            for c in chs {
-                if let Some(hit) = dfs(c, children, visited, stack) {
-                    return Some(hit);
-                }
-            }
-        }
-        stack.remove(id);
-        None
-    }
-    for id in nodes.keys() {
-        if let Some(hit) = dfs(id, &children, &mut visited, &mut stack) {
-            return Err(LatticeError::Cycle(hit));
-        }
-    }
-    Ok(())
-}
-
 pub fn snapshot_from_nodes(
     nodes: HashMap<String, LatticeNode>,
     satisfied: BTreeSet<String>,
@@ -671,12 +555,15 @@ pub struct EngineVerdict {
     pub governed_perception: Option<GovernedPerceptionEnvelope>,
     pub system1_audits: Vec<System1AuditRecord>,
     pub drained_event_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast_advisory: Option<ForecastAdvisory>,
 }
 
 /// Full stateful dynAEP 2.0 runtime engine uniting Action Lattice, BridgeClock/HLC/TIM,
 /// MTL windows, CausalOrderingEngine, Live UI & Multimodal Perception v2, System-1 walls,
-/// durable checkpointing and 3-phase crash recovery.
+/// governed lattice changes, advisory forecasting, lattice health and durable recovery.
 pub struct DynAepEngine {
+    pub node_id: String,
     pub snap: Snapshot,
     pub clock: BridgeClock,
     pub history: TemporalHistory,
@@ -686,25 +573,34 @@ pub struct DynAepEngine {
     pub rate_limiter: SlidingWindowRateLimiter,
     pub system1_cache: System1ReplayCache,
     pub recovery: BridgeRecoveryProtocol,
+    pub governor: LatticeChangeGovernor,
+    pub forecast: StreamingForecastStage,
+    pub health: LatticeHealthTracker,
     system1_evaluator: Option<Box<dyn System1Evaluator>>,
 }
 
 impl DynAepEngine {
     pub fn new(node_id: impl Into<String>, initial_ms: i64) -> Self {
         let nid = node_id.into();
+        let causal = CausalOrderingEngine::new(nid.clone());
+        let cap = causal.max_reorder_buffer_size;
         Self {
+            node_id: nid.clone(),
             snap: Snapshot {
                 bridge_ts_ms: initial_ms.max(1),
                 ..Default::default()
             },
-            clock: BridgeClock::new(nid.clone(), initial_ms),
+            clock: BridgeClock::new(nid, initial_ms),
             history: TemporalHistory::new(),
-            causal: CausalOrderingEngine::new(nid),
+            causal,
             cross_modality: CrossModalityTracker::default(),
             perception_profile: AdaptivePerceptionProfile::default(),
             rate_limiter: SlidingWindowRateLimiter::new(),
             system1_cache: System1ReplayCache::new(1024),
             recovery: BridgeRecoveryProtocol::default(),
+            governor: LatticeChangeGovernor::default(),
+            forecast: StreamingForecastStage::default(),
+            health: LatticeHealthTracker::new(cap),
             system1_evaluator: None,
         }
     }
@@ -724,6 +620,36 @@ impl DynAepEngine {
         self.system1_evaluator = Some(eval);
     }
 
+    /// Submit a sealed lattice change proposal through collect-all governance Admit.
+    pub fn propose_lattice_change(
+        &mut self,
+        proposal: &LatticeChangeProposal,
+        now_ms: i64,
+    ) -> LatticeChangeDecision {
+        self.governor
+            .propose(&mut self.snap.lattice_nodes, proposal, now_ms)
+    }
+
+    /// Snapshot current lattice health figures.
+    pub fn health_figures(&mut self, now_ms: i64) -> LatticeHealthFigures {
+        self.health.sync_buffer(
+            self.causal.reorder_buffer.len(),
+            self.causal.max_reorder_buffer_size,
+            self.causal.buffer_expirations,
+            self.causal.buffer_drops,
+            self.causal.buffer_spills,
+            now_ms,
+        );
+        self.health.snapshot()
+    }
+
+    /// Persist a sealed health record to the internal Evidence Ledger log.
+    pub fn flush_health_to_ledger(&mut self, now_ms: i64) -> LatticeHealthLedgerRecord {
+        let _ = self.health_figures(now_ms);
+        self.health
+            .flush_to_ledger(&self.node_id, &self.snap.session_id, now_ms)
+    }
+
     /// Process one event using `time_source` (live OS clock or deterministic `FixedTimeSource`).
     pub fn process(&mut self, event: &LatticeEvent, time_source: &dyn TimeSource) -> EngineVerdict {
         let agent_opt = if event.agent_ts_ms > 0 {
@@ -737,12 +663,22 @@ impl DynAepEngine {
         // Expire stale buffered causal events before evaluating.
         let _ = self.causal.expire_buffered(stamp.bridge_time_ms);
 
-        // If out-of-order causally future and buffer has room, enqueue without committing.
+        // If out-of-order causally future, enqueue according to drop_policy without committing.
         if let CausalDecision::BufferFuture { reason } = self.causal.evaluate(event, &stamp.hlc) {
             let buffered = self
                 .causal
                 .buffer_event(event.clone(), stamp.bridge_time_ms)
                 .is_ok();
+            self.health.sync_buffer(
+                self.causal.reorder_buffer.len(),
+                self.causal.max_reorder_buffer_size,
+                self.causal.buffer_expirations,
+                self.causal.buffer_drops,
+                self.causal.buffer_spills,
+                stamp.bridge_time_ms,
+            );
+            self.health
+                .record_outcome(false, buffered, stamp.bridge_time_ms, None, false);
             return EngineVerdict {
                 allow: false,
                 buffered,
@@ -752,6 +688,7 @@ impl DynAepEngine {
                 governed_perception: None,
                 system1_audits: Vec::new(),
                 drained_event_ids: Vec::new(),
+                forecast_advisory: None,
             };
         }
 
@@ -769,7 +706,28 @@ impl DynAepEngine {
             Some(&mut self.system1_cache),
         );
 
+        // Strictly advisory forecast stage: never mutates `res.allow`.
+        let forecast_advisory = if self.forecast.config.enabled {
+            Some(
+                self.forecast
+                    .observe(&event.action_path, stamp.bridge_time_ms, &event.payload),
+            )
+        } else {
+            None
+        };
+        let forecast_anomalous = forecast_advisory
+            .as_ref()
+            .map(|a| a.anomalous)
+            .unwrap_or(false);
+
         if !res.allow {
+            self.health.record_outcome(
+                false,
+                false,
+                stamp.bridge_time_ms,
+                None,
+                forecast_anomalous,
+            );
             let closed_walls = res
                 .closed
                 .iter()
@@ -784,6 +742,7 @@ impl DynAepEngine {
                 governed_perception: None,
                 system1_audits: s1_audits,
                 drained_event_ids: Vec::new(),
+                forecast_advisory,
             };
         }
 
@@ -824,8 +783,19 @@ impl DynAepEngine {
             stamp.hlc.clone(),
             stamp.bridge_time_ms,
         );
+        self.health.sync_buffer(
+            self.causal.reorder_buffer.len(),
+            self.causal.max_reorder_buffer_size,
+            self.causal.buffer_expirations,
+            self.causal.buffer_drops,
+            self.causal.buffer_spills,
+            stamp.bridge_time_ms,
+        );
+        self.health
+            .record_outcome(true, false, stamp.bridge_time_ms, None, forecast_anomalous);
 
-        // Drain any buffered future events that are now causally ready.
+        // Recover any spilled events if room opened up, then drain ready buffered events.
+        let _ = self.causal.recover_spilled();
         let mut drained_ids = Vec::new();
         let mut ready_batch = self.causal.take_ready_buffered(&stamp.hlc);
         while !ready_batch.is_empty() {
@@ -841,6 +811,7 @@ impl DynAepEngine {
             if !progressed {
                 break;
             }
+            let _ = self.causal.recover_spilled();
             ready_batch = self.causal.take_ready_buffered(&stamp.hlc);
         }
 
@@ -853,6 +824,7 @@ impl DynAepEngine {
             governed_perception,
             system1_audits: s1_audits,
             drained_event_ids: drained_ids,
+            forecast_advisory,
         }
     }
 
@@ -863,6 +835,7 @@ impl DynAepEngine {
             session_id: self.snap.session_id.clone(),
             saved_at_ms: now_ms,
             satisfied_actions: self.snap.satisfied_actions.clone(),
+            satisfaction_counts: self.snap.satisfaction_counts.clone(),
             temporal_history: self.history.clone(),
             causal: self.causal.clone(),
             chain_sha256: String::new(),
@@ -875,6 +848,7 @@ impl DynAepEngine {
         cp.verify()?;
         self.snap.session_id = cp.session_id.clone();
         self.snap.satisfied_actions = cp.satisfied_actions.clone();
+        self.snap.satisfaction_counts = cp.satisfaction_counts.clone();
         self.history = cp.temporal_history.clone();
         self.causal = cp.causal.clone();
         Ok(())
@@ -1015,6 +989,7 @@ mod tests {
                 constraints: Vec::new(),
                 temporal_rules: Vec::new(),
                 system1_rules: Vec::new(),
+                consume_parents: false,
             },
         )
     }

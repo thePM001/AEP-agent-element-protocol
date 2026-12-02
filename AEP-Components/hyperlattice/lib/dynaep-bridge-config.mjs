@@ -63,7 +63,35 @@ export function buildBridgeConfigFromDynaep(dynaepConfig, repoRoot) {
     },
     approval_policy: dynaepConfig.bridge?.approval_policy ?? {},
     conflict_resolution: dynaepConfig.bridge?.conflict_resolution ?? {
-      mode: "last_write_wins",
+      mode: dynaepConfig.causal_ordering?.conflict_resolution ?? "last_write_wins",
+    },
+    causal_ordering: {
+      enabled: dynaepConfig.causal_ordering?.enabled ?? true,
+      max_reorder_buffer_size: dynaepConfig.causal_ordering?.max_reorder_buffer_size ?? 64,
+      max_reorder_wait_ms: dynaepConfig.causal_ordering?.max_reorder_wait_ms ?? 200,
+      conflict_resolution:
+        dynaepConfig.causal_ordering?.conflict_resolution ??
+        dynaepConfig.bridge?.conflict_resolution?.mode ??
+        "last_write_wins",
+      drop_policy: dynaepConfig.causal_ordering?.drop_policy ?? "reject",
+      enable_vector_clocks: dynaepConfig.causal_ordering?.enable_vector_clocks ?? true,
+      persistence: dynaepConfig.causal_ordering?.persistence ?? {
+        enabled: false,
+        backend: "file",
+        path: join(repoRoot, ".dynaep-causal-state"),
+      },
+    },
+    forecast: {
+      enabled: dynaepConfig.forecast?.enabled ?? false,
+      context_window: dynaepConfig.forecast?.context_window ?? 64,
+      anomaly_threshold: dynaepConfig.forecast?.anomaly_threshold ?? 3.0,
+      anomaly_action: dynaepConfig.forecast?.anomaly_action ?? "warn",
+      max_tracked_elements: dynaepConfig.forecast?.max_tracked_elements ?? 500,
+    },
+    lattice_memory: dynaepConfig.lattice_memory ?? {
+      enabled: true,
+      max_attractors: 2000,
+      similarity_threshold: 0.95,
     },
     id_minting: dynaepConfig.bridge?.id_minting ?? {
       enabled: true,

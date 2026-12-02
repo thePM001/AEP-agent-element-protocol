@@ -223,6 +223,7 @@ export class GovernedModelGateway {
     let promptOptimised = false;
     let economicsPrecheck: EconomicsPrecheckResult | undefined;
     let economicsRecorded = false;
+    let paidProviderResponse: ModelResponse | null = null;
     let activeConfig: ModelConfig = this.config;
     const attemptedProviders: ModelProvider[] = [];
     let fallbackUsed = false;
@@ -522,6 +523,9 @@ export class GovernedModelGateway {
         throw err;
       }
 
+      // Track the paid response so any post-dispatch exception settles real spend instead of refunding.
+      paidProviderResponse = response;
+
       // Step 8: Enforce normalized policy forbidden patterns and scan output
       let scanFindings: string[] = [];
       const outputPolicy = this.evaluatePolicyForbidden(response.content);
@@ -636,6 +640,13 @@ export class GovernedModelGateway {
               ? this.adapter
               : this.registry.resolve(activeConfig);
 
+          const retryReservations: EconomicsPrecheckResult[] = [];
+          const releaseAllRetryReservations = () => {
+            while (retryReservations.length > 0) {
+              this.economics?.releaseAdditionalReservation(retryReservations.pop());
+            }
+          };
+
           for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             this.sessionGuard.assertActive();
             const correctionPrompt = this.recovery.buildCorrectionPrompt(currentViolation);
@@ -655,6 +666,7 @@ export class GovernedModelGateway {
                   recoveryRequest,
                   activeConfig,
                 );
+                retryReservations.push(retryReservation);
               } catch {
                 // Budget exhausted for recovery retry: stop retrying and soft-deny.
                 break;
@@ -669,12 +681,10 @@ export class GovernedModelGateway {
                 this.buildProviderCallOptions(activeConfig, this.externalSignal),
               );
             } catch {
-              this.economics?.releaseAdditionalReservation(retryReservation);
+              const popped = retryReservations.pop();
+              this.economics?.releaseAdditionalReservation(popped);
               break;
             }
-
-            // Release the temporary retry reservation because combined usage settles once below.
-            this.economics?.releaseAdditionalReservation(retryReservation);
 
             const combinedUsage: TokenUsage = {
               inputTokens: response.usage.inputTokens + recoveredResponse.usage.inputTokens,
@@ -688,6 +698,7 @@ export class GovernedModelGateway {
               usage: combinedUsage,
               latencyMs: combinedLatency,
             };
+            paidProviderResponse = response;
             previousOutput = recoveredResponse.content;
 
             const recPolicy = this.evaluatePolicyForbidden(recoveredResponse.content);
@@ -696,6 +707,7 @@ export class GovernedModelGateway {
               trustDelta -= recPolicy.hard.length * 50;
               const cost = this.computeCost(response, activeConfig);
               if (!economicsRecorded && this.economics) {
+                releaseAllRetryReservations();
                 this.economics.recordGovernedBlock(response, activeConfig, economicsPrecheck);
                 economicsRecorded = true;
               }
@@ -726,6 +738,7 @@ export class GovernedModelGateway {
                 trustDelta -= closingHard.length * 50;
                 const cost = this.computeCost(response, activeConfig);
                 if (!economicsRecorded && this.economics) {
+                  releaseAllRetryReservations();
                   this.economics.recordGovernedBlock(response, activeConfig, economicsPrecheck);
                   economicsRecorded = true;
                 }
@@ -773,6 +786,7 @@ export class GovernedModelGateway {
                   };
           }
 
+          releaseAllRetryReservations();
           if (!recoverySucceeded && trustDelta >= 0) {
             const penaltyCount = Math.max(1, softScannerFindings.length || outputPolicy.soft.length);
             trustDelta -= penaltyCount * 10;
@@ -882,7 +896,12 @@ export class GovernedModelGateway {
         latencyMs: response.latencyMs ?? Date.now() - start,
       };
     } catch (err) {
-      releaseEconomicsOnTransportError(err, activeConfig);
+      if (!economicsRecorded && this.economics && paidProviderResponse) {
+        this.economics.recordGovernedBlock(paidProviderResponse, activeConfig, economicsPrecheck);
+        economicsRecorded = true;
+      } else {
+        releaseEconomicsOnTransportError(err, activeConfig);
+      }
       throw err;
     }
   }
@@ -1335,7 +1354,7 @@ export class GovernedModelGateway {
               provider: activeConfig.provider,
               model: requestedModel,
               decision: "deny",
-              reason: "session_terminated_mid_stream",
+              reason: "hard_violation_mid_stream",
               streaming: true,
               latencyMs: Date.now() - start,
             });
@@ -1358,24 +1377,11 @@ export class GovernedModelGateway {
           }
 
           // Sliding holdback window: withhold trailing characters until cleared so split
-          // secret or PII prefixes never leak downstream before abort.
+          // secret or PII prefixes never leak downstream before abort. Final flush waits
+          // until closing output evaluation passes so refused content never reaches caller.
           if (this.holdbackChars > 0) {
             holdbackBuffer += chunk.content;
             if (chunk.done) {
-              const flush = holdbackBuffer;
-              holdbackBuffer = "";
-              releasedAccumulated += flush;
-              const streamCost = streamUsage
-                ? this.computeCostFromUsage(streamUsage, requestedModel, activeConfig)
-                : undefined;
-              yield {
-                content: flush,
-                done: true,
-                accumulated: releasedAccumulated,
-                index,
-                ...(streamUsage ? { usage: streamUsage } : {}),
-                ...(streamCost ? { cost: streamCost } : {}),
-              };
               break;
             }
             if (holdbackBuffer.length > this.holdbackChars) {
@@ -1391,6 +1397,11 @@ export class GovernedModelGateway {
               };
             }
           } else {
+            if (chunk.done && chunk.content.length > 0) {
+              // Defer non-empty final done chunk bytes until closing evaluation passes.
+              holdbackBuffer += chunk.content;
+              break;
+            }
             const streamCost =
               chunk.done && streamUsage
                 ? this.computeCostFromUsage(streamUsage, requestedModel, activeConfig)
@@ -1506,7 +1517,8 @@ export class GovernedModelGateway {
             decision: "deny",
             streaming: true,
             chunksProcessed: index,
-            contentLength: 0,
+            contentLength: accumulated.length,
+            accumulatedLength: accumulated.length,
             accumulated: "[REDACTED]",
             accumulatedSha256: sha,
             ...(streamUsage ? { usage: streamUsage } : {}),
@@ -1525,6 +1537,24 @@ export class GovernedModelGateway {
             streamCost,
           );
           return;
+        }
+
+        // Flush any buffered/held-back stream content now that closing output evaluation passed.
+        if (holdbackBuffer.length > 0 || this.holdbackChars > 0) {
+          const flush = holdbackBuffer;
+          holdbackBuffer = "";
+          releasedAccumulated += flush;
+          const streamCost = streamUsage
+            ? this.computeCostFromUsage(streamUsage, requestedModel, activeConfig)
+            : undefined;
+          yield {
+            content: flush,
+            done: true,
+            accumulated: this.holdbackChars > 0 ? releasedAccumulated : accumulated,
+            index,
+            ...(streamUsage ? { usage: streamUsage } : {}),
+            ...(streamCost ? { cost: streamCost } : {}),
+          };
         }
       }
 

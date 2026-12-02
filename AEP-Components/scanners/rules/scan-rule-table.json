@@ -155,12 +155,12 @@
       "redact": "secret",
       "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\b\\x73\\x6b-\\x61\\x6e\\x74-(?:api\\d{2}|admin\\d{2})-[a-zA-Z0-9_-]{20,}\\b",
+        "pattern": "\\b\\x73\\x6b-\\x61\\x6e\\x74-[a-zA-Z0-9_-]{20,}\\b",
         "flags": "g"
       },
       "admit": {
         "kind": "regex",
-        "pattern": "\\b\\x73\\x6b-\\x61\\x6e\\x74-(?:api\\d{2}|admin\\d{2})-[a-zA-Z0-9_-]{20,}\\b",
+        "pattern": "\\b\\x73\\x6b-\\x61\\x6e\\x74-[a-zA-Z0-9_-]{20,}\\b",
         "ci": false
       }
     },
@@ -461,12 +461,12 @@
       "redact": "secret",
       "sensitivity_weight": 10,
       "ts": {
-        "pattern": "(?:\"password\"|'password'|\\bpassword)\\s*:\\s*[\"'][^\"']{3,256}[\"']",
+        "pattern": "(?:\"password\"|'password'|\\bpassword)\\s*:\\s*(?:[\"'][^\"']{3,256}[\"']|[^\\s\"'\\]},;#]{3,256})",
         "flags": "gi"
       },
       "admit": {
         "kind": "regex",
-        "pattern": "(?:\"password\"|'password'|\\bpassword)\\s*:\\s*[\"'][^\"']{3,256}[\"']",
+        "pattern": "(?:\"password\"|'password'|\\bpassword)\\s*:\\s*(?:[\"'][^\"']{3,256}[\"']|[^\\s\"'\\]},;#]{3,256})",
         "ci": true
       }
     },
@@ -784,12 +784,12 @@
       "redact": "none",
       "sensitivity_weight": 8,
       "ts": {
-        "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f|\\brm\\s+-[a-zA-Z]*f[a-zA-Z]*r|:\\(\\)\\{:\\|:\\&\\};:",
+        "pattern": "\\brm\\s+-(?:[a-zA-Z]{0,16}r[a-zA-Z]{0,16}f|[a-zA-Z]{0,16}f[a-zA-Z]{0,16}r)|:\\(\\)\\{:\\|:\\&\\};:",
         "flags": "gi"
       },
       "admit": {
         "kind": "regex",
-        "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f|\\brm\\s+-[a-zA-Z]*f[a-zA-Z]*r|:\\(\\)\\{:\\|:\\&\\};:",
+        "pattern": "\\brm\\s+-(?:[a-zA-Z]{0,16}r[a-zA-Z]{0,16}f|[a-zA-Z]{0,16}f[a-zA-Z]{0,16}r)|:\\(\\)\\{:\\|:\\&\\};:",
         "ci": true
       }
     },

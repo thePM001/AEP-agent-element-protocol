@@ -66,6 +66,8 @@ export interface LatticeConstraint {
   type: ConstraintType;
   field?: string;
   condition?: string;
+  min?: number;
+  max?: number;
   description?: string;
 }
 
@@ -77,6 +79,8 @@ export interface LatticeNode {
   children: string[];
   constraints: LatticeConstraint[];
   agent_permission: string[];
+  /** When true, each admitted execution consumes one token of each direct parent. */
+  consume_parents?: boolean;
 }
 
 export interface LatticeConfig {
@@ -185,6 +189,10 @@ export class HookRegistry {
 export class ActionLattice {
   private nodes: Map<string, LatticeNode> = new Map();
   private forwardEdges: Map<string, Set<string>> = new Map();
+  private ancestorClosure: Map<string, string[]> = new Map();
+  private aepVersion = "1.2";
+  private dynaepVersion = "1.0";
+  private latticeRevision = 1;
 
   constructor(config?: LatticeConfig) {
     if (config) {
@@ -192,13 +200,26 @@ export class ActionLattice {
     }
   }
 
-  /** Load from parsed YAML config. Performs cycle detection. */
+  /** Load from parsed YAML config. Performs cycle detection and precomputes ancestor closure. */
   load(config: LatticeConfig): void {
     this.nodes.clear();
     this.forwardEdges.clear();
+    this.ancestorClosure.clear();
+    this.aepVersion = config.aep_version ?? "1.2";
+    this.dynaepVersion = config.dynaep_version ?? "1.0";
+    this.latticeRevision = config.lattice_revision ?? 1;
 
     for (const [id, data] of Object.entries(config.actions)) {
-      const node: LatticeNode = { id, ...data };
+      const node: LatticeNode = {
+        id,
+        label: data.label,
+        category: data.category,
+        parents: [...(data.parents ?? [])],
+        children: [...(data.children ?? [])],
+        constraints: [...(data.constraints ?? [])],
+        agent_permission: [...(data.agent_permission ?? [])],
+        ...(data.consume_parents !== undefined ? { consume_parents: data.consume_parents } : {}),
+      };
       this.nodes.set(id, node);
 
       // Build forward edges (parent -> child)
@@ -212,6 +233,43 @@ export class ActionLattice {
 
     // Validate references + detect cycles
     this.validate();
+
+    // Precompute strict transitive ancestor closure (lower set minus self) for every node.
+    for (const id of this.nodes.keys()) {
+      const ancestors = this.lowerSet(id).filter((a) => a !== id).sort();
+      this.ancestorClosure.set(id, ancestors);
+    }
+  }
+
+  /** Snapshot the current lattice back to a plain LatticeConfig. */
+  toConfig(): LatticeConfig {
+    const actions: Record<string, Omit<LatticeNode, "id">> = {};
+    for (const id of Array.from(this.nodes.keys()).sort()) {
+      const node = this.nodes.get(id)!;
+      const entry: Omit<LatticeNode, "id"> = {
+        label: node.label,
+        category: node.category,
+        parents: [...node.parents],
+        children: [...node.children],
+        constraints: node.constraints.map((c) => ({ ...c })),
+        agent_permission: [...node.agent_permission],
+      };
+      if (node.consume_parents !== undefined) {
+        entry.consume_parents = node.consume_parents;
+      }
+      actions[id] = entry;
+    }
+    return {
+      aep_version: this.aepVersion,
+      dynaep_version: this.dynaepVersion,
+      lattice_revision: this.latticeRevision,
+      actions,
+    };
+  }
+
+  /** Strict transitive ancestors (all predecessors in the DAG excluding self). */
+  ancestorsOf(path: string): string[] {
+    return [...(this.ancestorClosure.get(path) ?? [])];
   }
 
   /** Load from YAML file path */
@@ -356,40 +414,55 @@ export class ActionLattice {
     return Array.from(visited);
   }
 
+  /** Canonical key folding check for one ancestor/parent action path. */
+  isActionSatisfied(
+    actionPath: string,
+    satisfiedActions: Set<string>,
+    agentId?: string,
+    sessionId?: string,
+  ): boolean {
+    const pnode = this.nodes.get(actionPath);
+    const systemish =
+      pnode?.category === "system_event" ||
+      pnode?.category === "external_event" ||
+      actionPath.startsWith("system:") ||
+      actionPath.startsWith("system_");
+    if (systemish) {
+      if (satisfiedActions.has(actionPath)) return true;
+      if (sessionId && satisfiedActions.has(`ses|${sessionId}|${actionPath}`)) return true;
+      if (satisfiedActions.has(`agt|system|${actionPath}`)) return true;
+      return false;
+    }
+    const who = agentId && agentId.length > 0 ? agentId : "unbound";
+    const candidates = [
+      ...(sessionId ? [`ses|${sessionId}|agt|${who}|${actionPath}`] : []),
+      `agt|${who}|${actionPath}`,
+      ...(agentId ? [`${agentId}:${actionPath}`] : []),
+    ];
+    return candidates.some((key) => satisfiedActions.has(key));
+  }
+
   /**
    * Check if the partial order is satisfied for a given action.
-   * All parents of the action must have been satisfied.
-   * If perAgentSatisfied is provided, uses per-agent tracking; otherwise uses global.
+   * Verifies the full strict transitive ancestor closure (lower set minus self),
+   * never trusting a parent whose own ancestor never ran.
    */
   partialOrderSatisfied(
     actionPath: string,
     satisfiedActions: Set<string>,
     agentId?: string,
+    sessionId?: string,
   ): { satisfied: boolean; missing: string[] } {
     const node = this.nodes.get(actionPath);
     if (!node) {
       return { satisfied: false, missing: [actionPath] };
     }
 
+    const requiredAncestors = this.ancestorClosure.get(actionPath) ?? node.parents;
     const missing: string[] = [];
-    for (const parent of node.parents) {
-      const pnode = this.nodes.get(parent);
-      const systemish =
-        pnode?.category === "system_event" ||
-        pnode?.category === "external_event" ||
-        parent.startsWith("system:") ||
-        parent.startsWith("system_");
-      if (systemish) {
-        if (!satisfiedActions.has(parent)) {
-          missing.push(parent);
-        }
-        continue;
-      }
-      const who = agentId && agentId.length > 0 ? agentId : "unbound";
-      const key = `agt|${who}|${parent}`;
-      const legacy = agentId ? `${agentId}:${parent}` : "";
-      if (!satisfiedActions.has(key) && !(legacy && satisfiedActions.has(legacy))) {
-        missing.push(parent);
+    for (const ancestor of requiredAncestors) {
+      if (!this.isActionSatisfied(ancestor, satisfiedActions, agentId, sessionId)) {
+        missing.push(ancestor);
       }
     }
 
@@ -462,7 +535,7 @@ export class ActionLattice {
               constraint.field,
               value,
               constraint.condition,
-              payload,
+              constraint,
             );
             if (result.passed) {
               passed.push(constraint.field);
@@ -542,7 +615,7 @@ export class ActionLattice {
     field: string,
     value: unknown,
     condition: string,
-    payload: Record<string, unknown> = {},
+    constraint?: LatticeConstraint,
   ): { passed: boolean; reason: string } {
     if (value === undefined) {
       return { passed: false, reason: `Field '${field}' is undefined` };
@@ -604,28 +677,14 @@ export class ActionLattice {
       if (isNaN(v)) {
         return { passed: false, reason: `Field '${field}' is not numeric` };
       }
-      const range =
-        payload.range && typeof payload.range === "object" && !Array.isArray(payload.range)
-          ? (payload.range as Record<string, unknown>)
-          : null;
-      const minRaw =
-        payload.min ??
-        payload[`${field}_min`] ??
-        range?.min;
-      const maxRaw =
-        payload.max ??
-        payload[`${field}_max`] ??
-        range?.max;
-      if (minRaw === undefined || maxRaw === undefined) {
+      // Bounds must come strictly from the constraint definition, never from untrusted event payloads.
+      const min = constraint?.min;
+      const max = constraint?.max;
+      if (min === undefined || max === undefined || !Number.isFinite(min) || !Number.isFinite(max)) {
         return {
           passed: false,
-          reason: `within_range requires min/max (or range.min/range.max) in payload for field '${field}'`,
+          reason: `within_range requires numeric min and max on the constraint definition for field '${field}'`,
         };
-      }
-      const min = typeof minRaw === "number" ? minRaw : parseFloat(String(minRaw));
-      const max = typeof maxRaw === "number" ? maxRaw : parseFloat(String(maxRaw));
-      if (isNaN(min) || isNaN(max)) {
-        return { passed: false, reason: `within_range bounds for '${field}' are not numeric` };
       }
       if (min > max) {
         return { passed: false, reason: `within_range invalid bounds: min (${min}) > max (${max})` };
@@ -637,7 +696,7 @@ export class ActionLattice {
       };
     }
     if (condition.startsWith("between ")) {
-      const match = condition.match(/between\s+([\d.]+)\s+and\s+([\d.]+)/);
+      const match = condition.match(/between\s+(-?[\d.]+)\s+and\s+(-?[\d.]+)/);
       const minText = match?.[1];
       const maxText = match?.[2];
       if (minText !== undefined && maxText !== undefined) {
@@ -721,15 +780,26 @@ export class LatticeFilter {
   private lattice: ActionLattice;
   private interests: Map<string, AgentInterest> = new Map();
   private interestTimestamps: Map<string, number[]> = new Map();
-  /** Global satisfied set for system-level ordering. Per-agent tracking uses agentId:actionPath keys as well. */
+  /** Satisfied set across system and per-agent/session keys. */
   private satisfiedActions: Set<string> = new Set();
+  /** Per-key satisfaction token counts for consumable parent edges. */
+  private satisfactionCounts: Map<string, number> = new Map();
   private hookRegistry: HookRegistry;
   private hookName: string | null;
+  private sessionId: string;
+  private consumeParentsPerEvent: boolean;
 
-  constructor(lattice: ActionLattice, hookRegistry?: HookRegistry, hookName?: string) {
+  constructor(
+    lattice: ActionLattice,
+    hookRegistry?: HookRegistry,
+    hookName?: string,
+    opts?: { sessionId?: string; consumeParentsPerEvent?: boolean },
+  ) {
     this.lattice = lattice;
     this.hookRegistry = hookRegistry || new HookRegistry();
     this.hookName = hookName || null;
+    this.sessionId = opts?.sessionId ?? "";
+    this.consumeParentsPerEvent = opts?.consumeParentsPerEvent ?? false;
   }
 
   /** Register an agent's interest in lattice paths */
@@ -742,12 +812,8 @@ export class LatticeFilter {
     this.interests.delete(agentId);
   }
 
-  /**
-   * Mark an action as satisfied.
-   * MEDIUM: default per-agent only (prevents cross-agent partial-order unlock).
-   * Global satisfaction only for system_* roots or explicit agentId="global".
-   */
-  markSatisfied(actionPath: string, agentId?: string): void {
+  /** Canonical key for storing satisfaction of an action path. */
+  private canonicalKey(actionPath: string, agentId?: string, sessionId?: string): string {
     const path = String(actionPath ?? "");
     const node = this.lattice.get(path);
     const systemish =
@@ -756,12 +822,81 @@ export class LatticeFilter {
       path.startsWith("system:") ||
       path.startsWith("system_") ||
       agentId === "system";
+    const sid = sessionId ?? this.sessionId;
     if (systemish) {
-      this.satisfiedActions.add(path);
-      return;
+      return path;
     }
     const who = agentId && agentId.length > 0 ? agentId : "unbound";
-    this.satisfiedActions.add(`agt|${who}|${path}`);
+    return sid ? `ses|${sid}|agt|${who}|${path}` : `agt|${who}|${path}`;
+  }
+
+  /**
+   * Mark an action as satisfied and increment its satisfaction token count.
+   */
+  markSatisfied(actionPath: string, agentId?: string, sessionId?: string): void {
+    const key = this.canonicalKey(actionPath, agentId, sessionId);
+    this.satisfiedActions.add(key);
+    this.satisfactionCounts.set(key, (this.satisfactionCounts.get(key) ?? 0) + 1);
+  }
+
+  /**
+   * Consume one token from each direct parent when the child node uses per-event
+   * consumption (`node.consume_parents === true` or filter `consumeParentsPerEvent`).
+   */
+  consumeParents(actionPath: string, agentId?: string, sessionId?: string): void {
+    const node = this.lattice.get(actionPath);
+    if (!node) return;
+    if (!node.consume_parents && !this.consumeParentsPerEvent) return;
+    const sid = sessionId ?? this.sessionId;
+    const who = agentId && agentId.length > 0 ? agentId : "unbound";
+    for (const parent of node.parents) {
+      const pnode = this.lattice.get(parent);
+      const systemish =
+        pnode?.category === "system_event" ||
+        pnode?.category === "external_event" ||
+        parent.startsWith("system:") ||
+        parent.startsWith("system_");
+      const candidates = systemish
+        ? [parent, ...(sid ? [`ses|${sid}|${parent}`] : []), `agt|system|${parent}`]
+        : [
+            ...(sid ? [`ses|${sid}|agt|${who}|${parent}`] : []),
+            `agt|${who}|${parent}`,
+            ...(agentId ? [`${agentId}:${parent}`] : []),
+          ];
+      for (const key of candidates) {
+        if (this.satisfiedActions.has(key)) {
+          const prev = this.satisfactionCounts.get(key) ?? 1;
+          const next = prev - 1;
+          if (next <= 0) {
+            this.satisfactionCounts.delete(key);
+            this.satisfiedActions.delete(key);
+          } else {
+            this.satisfactionCounts.set(key, next);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  /** Export durable satisfied state for checkpoint persistence. */
+  exportSatisfiedState(): { satisfied: string[]; counts: Record<string, number> } {
+    const counts: Record<string, number> = {};
+    for (const key of Array.from(this.satisfiedActions).sort()) {
+      counts[key] = this.satisfactionCounts.get(key) ?? 1;
+    }
+    return { satisfied: Array.from(this.satisfiedActions).sort(), counts };
+  }
+
+  /** Restore durable satisfied state from a verified checkpoint. */
+  restoreSatisfiedState(satisfied: string[], counts?: Record<string, number>): void {
+    this.satisfiedActions.clear();
+    this.satisfactionCounts.clear();
+    for (const key of satisfied) {
+      this.satisfiedActions.add(key);
+      const c = counts && typeof counts[key] === "number" && counts[key] > 0 ? counts[key] : 1;
+      this.satisfactionCounts.set(key, c);
+    }
   }
 
   /** Linear-time segment glob matcher (no dynamic RegExp; ReDoS-proof). */
@@ -874,6 +1009,7 @@ export class LatticeFilter {
       event.action_path,
       this.satisfiedActions,
       event.agent_id,
+      this.sessionId,
     );
     walls.push({
       id: "dag.parents",
@@ -962,6 +1098,7 @@ export class LatticeFilter {
       event.action_path,
       this.satisfiedActions,
       event.agent_id,
+      this.sessionId,
     );
     result.partial_order_satisfied = orderCheck.satisfied;
     result.missing_parents = orderCheck.missing;
@@ -1039,8 +1176,9 @@ export class LatticeFilter {
     // 7. Compute next actions (children of this node)
     result.next_actions = node.children;
 
-    // 8. Mark as satisfied (auto) - deferred when custom hooks still pending
+    // 8. Consume parent tokens (if configured) and mark as satisfied (auto) - deferred when custom hooks still pending
     if (autoMarkSatisfied && !(deferCustomHooks && hasCustomConstraints)) {
+      this.consumeParents(event.action_path, event.agent_id);
       this.markSatisfied(event.action_path, event.agent_id);
     }
 
@@ -1123,6 +1261,7 @@ export class LatticeFilter {
     }
 
     if (result.passed && autoMarkSatisfied) {
+      this.consumeParents(event.action_path, event.agent_id);
       this.markSatisfied(event.action_path, event.agent_id);
     }
 

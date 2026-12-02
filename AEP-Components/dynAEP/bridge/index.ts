@@ -24,7 +24,33 @@ import {
   type ClockConfidenceClass,
   type TimeSource,
 } from "./clock.js";
-import { CausalOrderingEngine, type CausalEventRecord, type CausalMetadata } from "./causal.js";
+import {
+  CausalOrderingEngine,
+  sha256Hex,
+  type BufferDropPolicy,
+  type CausalEventRecord,
+  type CausalMetadata,
+  type ConflictResolutionMode,
+} from "./causal.js";
+import { FileCausalStore, type CausalStoreConfig, type DurableSpilledEvent } from "./causal-store.js";
+import {
+  LatticeChangeGovernor,
+  type EvidenceLedgerSink,
+  type LatticeChangeDecision,
+  type LatticeChangeProposal,
+  type LatticeGovernanceConfig,
+} from "./governance.js";
+import {
+  StreamingForecastStage,
+  type ForecastAdvisory,
+  type ForecastConfig,
+  type LatticeAttractor,
+} from "./forecast.js";
+import {
+  LatticeHealthTracker,
+  type LatticeHealthFigures,
+  type LatticeHealthLedgerEntry,
+} from "./health.js";
 import {
   clampSoftPerception,
   createPerceptionProfile,
@@ -41,7 +67,6 @@ import {
   type System1Evaluator,
   type System1Rule,
 } from "./system1/index.js";
-import { sha256Hex } from "./causal.js";
 
 export interface DynAEPBridgeConfig {
   nodeId?: string;
@@ -50,6 +75,7 @@ export interface DynAEPBridgeConfig {
   latticeRegistryPath?: string;
   governance?: LatticeGovernanceMode;
   hookName?: string;
+  consumeParentsPerEvent?: boolean;
   maxDriftMs?: number;
   maxFutureMs?: number;
   maxStalenessMs?: number;
@@ -57,6 +83,16 @@ export interface DynAEPBridgeConfig {
   perceptionPreset?: PerceptionProfilePreset;
   system1Evaluator?: System1Evaluator;
   timeSource?: TimeSource;
+  causal?: {
+    maxReorderBufferSize?: number;
+    maxReorderWaitMs?: number;
+    conflictMode?: ConflictResolutionMode;
+    dropPolicy?: BufferDropPolicy;
+  };
+  persistence?: CausalStoreConfig;
+  latticeGovernance?: LatticeGovernanceConfig;
+  forecast?: ForecastConfig;
+  evidenceLedger?: EvidenceLedgerSink;
 }
 
 export interface BridgeEvent extends LatticeEvent {
@@ -81,20 +117,28 @@ export interface BridgeWall {
 export interface BridgeAdmitOutcome {
   allow: boolean;
   buffered: boolean;
+  spilled?: boolean;
   bridge_timestamp: BridgeTimestamp;
   walls: BridgeWall[];
   closed: BridgeWall[];
   matched_interests: AgentInterest[];
   event_record?: CausalEventRecord;
   governed_perception?: PerceptionPayload;
+  forecast_advisory?: ForecastAdvisory;
+  drained_outcomes?: BridgeAdmitOutcome[];
 }
 
 export class DynAEPBridge {
+  readonly nodeId: string;
   readonly lattice: ActionLattice;
   readonly hookRegistry: HookRegistry;
   readonly filter: LatticeFilter;
   readonly clock: BridgeClock;
   readonly causal: CausalOrderingEngine;
+  readonly causalStore: FileCausalStore | null;
+  readonly governor: LatticeChangeGovernor;
+  readonly forecast: StreamingForecastStage;
+  readonly health: LatticeHealthTracker;
   readonly timeSource: TimeSource;
   readonly sessionId: string;
   readonly governance: LatticeGovernanceMode;
@@ -106,10 +150,11 @@ export class DynAEPBridge {
   private system1Evaluator: System1Evaluator | undefined;
   private readonly system1Cache = new System1ReplayCache();
   private readonly system1RulesByPath = new Map<string, System1Rule[]>();
+  private readonly parentSatisfiedAtMs = new Map<string, number>();
 
   constructor(cfg: DynAEPBridgeConfig = {}) {
     this.timeSource = cfg.timeSource ?? new SystemTimeSource();
-    const nodeId = cfg.nodeId ?? "dynaep-ts-bridge";
+    this.nodeId = cfg.nodeId ?? "dynaep-ts-bridge";
     this.sessionId = cfg.sessionId ?? "";
     this.governance = cfg.governance ?? "filter_all";
     this.maxDriftMs = cfg.maxDriftMs ?? 50;
@@ -117,7 +162,7 @@ export class DynAEPBridge {
     this.maxStalenessMs = cfg.maxStalenessMs ?? 5000;
     this.minClockClass = cfg.minClockClass;
     this.system1Evaluator = cfg.system1Evaluator;
-    this.perceptionProfile = createPerceptionProfile(nodeId, cfg.perceptionPreset ?? "default");
+    this.perceptionProfile = createPerceptionProfile(this.nodeId, cfg.perceptionPreset ?? "default");
 
     this.lattice = new ActionLattice();
     if (cfg.latticeConfig) {
@@ -127,9 +172,149 @@ export class DynAEPBridge {
     }
     this.hookRegistry = new HookRegistry();
     registerBuiltinHooks(this.hookRegistry);
-    this.filter = new LatticeFilter(this.lattice, this.hookRegistry, cfg.hookName);
-    this.clock = new BridgeClock(nodeId, this.timeSource.nowMs());
-    this.causal = new CausalOrderingEngine(nodeId);
+    this.filter = new LatticeFilter(this.lattice, this.hookRegistry, cfg.hookName, {
+      sessionId: this.sessionId,
+      ...(cfg.consumeParentsPerEvent !== undefined
+        ? { consumeParentsPerEvent: cfg.consumeParentsPerEvent }
+        : {}),
+    });
+    this.clock = new BridgeClock(this.nodeId, this.timeSource.nowMs());
+    this.causal = new CausalOrderingEngine(this.nodeId, cfg.causal);
+    this.governor = new LatticeChangeGovernor({
+      ...cfg.latticeGovernance,
+      ...(cfg.latticeGovernance?.ledgerSink
+        ? {}
+        : cfg.evidenceLedger
+          ? { ledgerSink: cfg.evidenceLedger }
+          : {}),
+    });
+    this.forecast = new StreamingForecastStage(cfg.forecast);
+    this.health = new LatticeHealthTracker({
+      bufferCapacity: this.causal.maxReorderBufferSize,
+      ...(cfg.evidenceLedger ? { ledgerSink: cfg.evidenceLedger } : {}),
+    });
+
+    if (cfg.persistence && cfg.persistence.enabled !== false) {
+      this.causalStore = new FileCausalStore(cfg.persistence.path, {
+        ...(cfg.persistence.compactEveryWrites !== undefined
+          ? { compactEveryWrites: cfg.persistence.compactEveryWrites }
+          : {}),
+      });
+      this.recoverDurableState();
+    } else {
+      this.causalStore = null;
+    }
+  }
+
+  private recoverDurableState(): void {
+    if (!this.causalStore) return;
+    const latest = this.causalStore.loadLatestStrict();
+    if (!latest) return;
+    this.filter.restoreSatisfiedState(latest.state.satisfied, latest.state.satisfaction_counts);
+    this.causal.restoreFromCheckpoint(latest.state.local_vector_clock, latest.state.committed_events);
+    this.causal.spilledEvents = latest.state.spilled_events.map((s) => ({
+      event: {
+        source: s.source,
+        action_path: s.action_path,
+        payload: s.payload,
+        bridge_timestamp: s.bridge_timestamp,
+        ...(s.agent_id !== undefined ? { agent_id: s.agent_id } : {}),
+        ...(s.causal !== undefined ? { causal: s.causal as CausalMetadata } : {}),
+      },
+      enqueuedAtMs: s.enqueued_at_ms,
+      priority: s.priority,
+    }));
+  }
+
+  private persistDurableState(nowMs: number): void {
+    if (!this.causalStore) return;
+    const exported = this.filter.exportSatisfiedState();
+    const spilled: DurableSpilledEvent[] = this.causal.spilledEvents.map((e) => ({
+      action_path: e.event.action_path,
+      source: e.event.source,
+      ...(e.event.agent_id !== undefined ? { agent_id: e.event.agent_id } : {}),
+      payload: e.event.payload,
+      bridge_timestamp: e.event.bridge_timestamp,
+      enqueued_at_ms: e.enqueuedAtMs,
+      priority: e.priority,
+      ...(e.event.causal !== undefined
+        ? { causal: e.event.causal as unknown as Record<string, unknown> }
+        : {}),
+    }));
+    this.causalStore.appendCheckpoint(
+      {
+        satisfied: exported.satisfied,
+        satisfaction_counts: exported.counts,
+        local_vector_clock: { ...this.causal.localClock.entries },
+        committed_events: Array.from(this.causal.committedEvents.values()),
+        spilled_events: spilled,
+      },
+      nowMs,
+    );
+  }
+
+  /** Compact the durable causal checkpoint log down to one verified snapshot. */
+  compactStore(): void {
+    this.causalStore?.compact();
+  }
+
+  /** Submit a sealed lattice change proposal through collect-all governance Admit. */
+  proposeLatticeChange(proposal: LatticeChangeProposal): LatticeChangeDecision {
+    return this.governor.propose(this.lattice, proposal, this.timeSource.nowMs());
+  }
+
+  /** Query learned advisory forecast attractor for an action path. */
+  queryForecast(actionPath: string): LatticeAttractor | null {
+    return this.forecast.queryForecast(actionPath);
+  }
+
+  /** Snapshot current lattice health figures. */
+  getHealthFigures(): LatticeHealthFigures {
+    this.health.syncBufferStats(
+      {
+        depth: this.causal.reorderBuffer.length,
+        capacity: this.causal.maxReorderBufferSize,
+        expirations: this.causal.bufferExpirations,
+        drops: this.causal.bufferDrops,
+        spills: this.causal.bufferSpills,
+      },
+      this.timeSource.nowMs(),
+    );
+    return this.health.snapshot();
+  }
+
+  /** Persist lattice health figures to the Evidence Ledger sink. */
+  flushHealthToLedger(overrideSink?: EvidenceLedgerSink): LatticeHealthLedgerEntry {
+    this.getHealthFigures();
+    return this.health.flushToLedger(this.nodeId, this.sessionId, this.timeSource.nowMs(), overrideSink);
+  }
+
+  /** Expire stale buffered events and drain any now-ready buffered or spilled events. */
+  async drainReadyBuffered(): Promise<BridgeAdmitOutcome[]> {
+    const nowMs = this.timeSource.nowMs();
+    this.causal.expireBuffered(nowMs);
+    this.causal.recoverSpilledEvents();
+    const stamp = this.clock.stamp(this.timeSource, null);
+    const drained: BridgeAdmitOutcome[] = [];
+    while (true) {
+      const ready = this.causal.takeReadyBuffered(stamp.hlc);
+      if (ready.length === 0) break;
+      for (const entry of ready) {
+        const res = await this.evaluateCollectAll(entry.event as BridgeEvent, stamp, false);
+        drained.push(res);
+      }
+    }
+    this.health.syncBufferStats(
+      {
+        depth: this.causal.reorderBuffer.length,
+        capacity: this.causal.maxReorderBufferSize,
+        expirations: this.causal.bufferExpirations,
+        drops: this.causal.bufferDrops,
+        spills: this.causal.bufferSpills,
+      },
+      nowMs,
+    );
+    return drained;
   }
 
   attachSystem1Rules(actionPath: string, rules: System1Rule[]): void {
@@ -195,28 +380,52 @@ export class DynAEPBridge {
     return this.evaluateCollectAll(event, stamp);
   }
 
-  private async evaluateCollectAll(event: BridgeEvent, stamp: BridgeTimestamp): Promise<BridgeAdmitOutcome> {
+  private async evaluateCollectAll(
+    event: BridgeEvent,
+    stamp: BridgeTimestamp,
+    drainAfterCommit = true,
+  ): Promise<BridgeAdmitOutcome> {
     const walls: BridgeWall[] = [];
+    this.causal.expireBuffered(stamp.bridge_time_ms);
 
-    // 1. Causal readiness check (buffer future before committing).
+    // 1. Causal readiness check (buffer future according to dropPolicy before committing).
     const causalDecision = this.causal.evaluate(event, stamp.hlc);
     if (causalDecision.kind === "buffer_future") {
-      this.causal.reorderBuffer.push({ event, enqueuedAtMs: stamp.bridge_time_ms });
+      const enq = this.causal.enqueueBuffered(event, stamp.bridge_time_ms);
+      if (enq.action === "spilled_durable") {
+        this.persistDurableState(stamp.bridge_time_ms);
+      }
+      this.health.syncBufferStats(
+        {
+          depth: this.causal.reorderBuffer.length,
+          capacity: this.causal.maxReorderBufferSize,
+          expirations: this.causal.bufferExpirations,
+          drops: this.causal.bufferDrops,
+          spills: this.causal.bufferSpills,
+        },
+        stamp.bridge_time_ms,
+      );
       const w: BridgeWall = {
-        id: "causal.vector_clock",
+        id: enq.accepted ? "causal.vector_clock" : "causal.buffer_capacity",
         family: "causal",
         closed: true,
-        reason: causalDecision.reason,
+        reason: enq.accepted ? enq.reason : enq.reason,
       };
+      this.health.recordEvent(enq.accepted ? "buffered" : "denied", stamp.bridge_time_ms, {
+        bufferDepth: this.causal.reorderBuffer.length,
+        bufferCapacity: this.causal.maxReorderBufferSize,
+      });
       return {
         allow: false,
-        buffered: true,
+        buffered: enq.accepted,
+        ...(enq.action === "spilled_durable" ? { spilled: true } : {}),
         bridge_timestamp: stamp,
         walls: [w],
         closed: [w],
         matched_interests: [],
       };
     }
+    let mergedPayload: Record<string, unknown> | undefined;
     if (causalDecision.kind === "reject") {
       walls.push({
         id: causalDecision.wall_id,
@@ -225,11 +434,14 @@ export class DynAEPBridge {
         reason: causalDecision.reason,
       });
     } else {
+      mergedPayload = causalDecision.mergedPayload;
       walls.push({ id: "causal.vector_clock", family: "causal", closed: false, reason: "causal ready" });
     }
 
     // 2. Action Lattice collect-all walls (membership, permission, parents, constraints).
+    const latticeStartNs = process.hrtime.bigint();
     const latticeRes = this.filter.admitCollectAll(event);
+    const latticeLatencyMs = Number(process.hrtime.bigint() - latticeStartNs) / 1_000_000;
     walls.push(...latticeRes.walls);
 
     // 3. Temporal authority walls (authority/drift, future, stale, TIM quality).
@@ -325,7 +537,19 @@ export class DynAEPBridge {
     walls.sort((a, b) => a.id.localeCompare(b.id));
     const closed = walls.filter((w) => w.closed);
     const allow = closed.length === 0;
+
+    // Advisory forecast observation (strictly non-blocking; never mutates `allow`).
+    const forecastAdvisory = this.forecast.enabled
+      ? this.forecast.observe(event.action_path, stamp.bridge_time_ms, event.payload ?? {})
+      : undefined;
+
     if (!allow) {
+      this.health.recordEvent("denied", stamp.bridge_time_ms, {
+        bufferDepth: this.causal.reorderBuffer.length,
+        bufferCapacity: this.causal.maxReorderBufferSize,
+        hookLatencyMs: latticeLatencyMs,
+        ...(forecastAdvisory?.anomalous ? { forecastAnomalous: true } : {}),
+      });
       return {
         allow: false,
         buffered: false,
@@ -333,16 +557,54 @@ export class DynAEPBridge {
         walls,
         closed,
         matched_interests: [],
+        ...(forecastAdvisory ? { forecast_advisory: forecastAdvisory } : {}),
       };
     }
 
+    // Measure parent wait latency if this node has parents recorded earlier.
+    const node = this.lattice.get(event.action_path);
+    let parentWaitMs: number | undefined;
+    if (node && node.parents.length > 0) {
+      let latestParentTs = 0;
+      for (const p of node.parents) {
+        const ts = this.parentSatisfiedAtMs.get(p);
+        if (ts !== undefined && ts > latestParentTs) latestParentTs = ts;
+      }
+      if (latestParentTs > 0 && stamp.bridge_time_ms >= latestParentTs) {
+        parentWaitMs = stamp.bridge_time_ms - latestParentTs;
+      }
+    }
+
     // Apply atomically only on allow.
+    this.filter.consumeParents(event.action_path, event.agent_id);
     this.filter.markSatisfied(event.action_path, event.agent_id);
-    const record = this.causal.commit(this.sessionId, event, stamp.hlc, stamp.bridge_time_ms);
+    this.parentSatisfiedAtMs.set(event.action_path, stamp.bridge_time_ms);
+    const record = this.causal.commit(
+      this.sessionId,
+      event,
+      stamp.hlc,
+      stamp.bridge_time_ms,
+      mergedPayload,
+    );
+    this.persistDurableState(stamp.bridge_time_ms);
+
     const matchedInterests = this.filter.matchInterests(event, stamp.bridge_time_ms);
     const governedPerception = event.perception
       ? clampSoftPerception(event.perception, this.perceptionProfile).governed
       : undefined;
+
+    this.health.recordEvent("admitted", stamp.bridge_time_ms, {
+      ...(parentWaitMs !== undefined ? { parentWaitMs } : {}),
+      bufferDepth: this.causal.reorderBuffer.length,
+      bufferCapacity: this.causal.maxReorderBufferSize,
+      hookLatencyMs: latticeLatencyMs,
+      ...(forecastAdvisory?.anomalous ? { forecastAnomalous: true } : {}),
+    });
+
+    const drainedOutcomes =
+      drainAfterCommit && (this.causal.reorderBuffer.length > 0 || this.causal.spilledEvents.length > 0)
+        ? await this.drainReadyBuffered()
+        : undefined;
 
     const result: BridgeAdmitOutcome = {
       allow: true,
@@ -352,6 +614,8 @@ export class DynAEPBridge {
       closed: [],
       matched_interests: matchedInterests,
       event_record: record,
+      ...(forecastAdvisory ? { forecast_advisory: forecastAdvisory } : {}),
+      ...(drainedOutcomes && drainedOutcomes.length > 0 ? { drained_outcomes: drainedOutcomes } : {}),
     };
     if (governedPerception !== undefined) {
       result.governed_perception = governedPerception;
@@ -363,6 +627,10 @@ export class DynAEPBridge {
 export * from "./lattice/index.js";
 export * from "./clock.js";
 export * from "./causal.js";
+export * from "./causal-store.js";
+export * from "./governance.js";
+export * from "./forecast.js";
+export * from "./health.js";
 export * from "./perception.js";
 export * from "./system1/index.js";
 export * from "./hook-loader.js";

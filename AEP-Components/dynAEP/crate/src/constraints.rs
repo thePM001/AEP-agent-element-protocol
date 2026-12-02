@@ -351,21 +351,13 @@ fn eval_threshold(
             violations.push(format!("field '{field}' is not finite numeric"));
             return;
         };
-        let range_obj = payload.get("range").and_then(|r| r.as_object());
-        let min_raw = payload
-            .get("min")
-            .or_else(|| payload.get(format!("{field}_min")))
-            .or_else(|| range_obj.and_then(|m| m.get("min")));
-        let max_raw = payload
-            .get("max")
-            .or_else(|| payload.get(format!("{field}_max")))
-            .or_else(|| range_obj.and_then(|m| m.get("max")));
+        // Bounds must come strictly from the constraint definition, never from event payloads.
         let (Some(min_v), Some(max_v)) = (
-            min_raw.and_then(parse_f64_value).filter(|x| x.is_finite()),
-            max_raw.and_then(parse_f64_value).filter(|x| x.is_finite()),
+            c.min.filter(|x| x.is_finite()),
+            c.max.filter(|x| x.is_finite()),
         ) else {
             violations.push(format!(
-                "within_range requires numeric min/max bounds for '{field}'"
+                "within_range requires numeric min and max on the constraint definition for '{field}'"
             ));
             return;
         };

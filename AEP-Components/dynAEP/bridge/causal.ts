@@ -10,7 +10,13 @@ import type { HlcTimestamp } from "./clock.js";
 import type { LatticeEvent } from "./lattice/index.js";
 
 export type CausalOrder = "equal" | "before" | "after" | "concurrent";
-export type ConflictResolutionMode = "last_write_wins" | "optimistic_lock" | "deny_concurrent";
+export type ConflictResolutionMode =
+  | "last_write_wins"
+  | "optimistic_lock"
+  | "deny_concurrent"
+  | "merge"
+  | "error";
+export type BufferDropPolicy = "reject" | "oldest_first" | "lowest_priority" | "spill_durable";
 
 export class VectorClock {
   readonly entries: Record<string, number>;
@@ -101,7 +107,21 @@ export interface CausalMetadata {
   parent_event_ids?: string[];
   target_id?: string;
   expected_parent_event_id?: string;
+  priority?: number;
   hlc?: HlcTimestamp;
+}
+
+export interface BufferedCausalEvent {
+  event: LatticeEvent & { causal?: CausalMetadata };
+  enqueuedAtMs: number;
+  priority: number;
+}
+
+export interface BufferEnqueueResult {
+  accepted: boolean;
+  action: "buffered" | "dropped_oldest" | "dropped_lowest_priority" | "spilled_durable" | "rejected";
+  reason: string;
+  evicted?: BufferedCausalEvent;
 }
 
 export interface CausalEventRecord {
@@ -116,10 +136,11 @@ export interface CausalEventRecord {
   parent_event_ids: string[];
   payload_sha256: string;
   bridge_ts_ms: number;
+  merged_payload?: Record<string, unknown>;
 }
 
 export type CausalDecision =
-  | { kind: "ready" }
+  | { kind: "ready"; mergedPayload?: Record<string, unknown> }
   | { kind: "buffer_future"; reason: string }
   | { kind: "reject"; wall_id: string; reason: string };
 
@@ -129,19 +150,157 @@ export class CausalOrderingEngine {
   maxReorderBufferSize: number;
   maxReorderWaitMs: number;
   conflictMode: ConflictResolutionMode;
-  reorderBuffer: Array<{ event: LatticeEvent; enqueuedAtMs: number }> = [];
+  dropPolicy: BufferDropPolicy;
+  reorderBuffer: BufferedCausalEvent[] = [];
+  spilledEvents: BufferedCausalEvent[] = [];
+  bufferDrops = 0;
+  bufferSpills = 0;
+  bufferExpirations = 0;
   committedEvents: Map<string, CausalEventRecord> = new Map();
-  targetStates: Map<string, { lastEventId: string; vectorClock: VectorClock; hlc: HlcTimestamp; agentId: string }> =
-    new Map();
+  targetStates: Map<
+    string,
+    {
+      lastEventId: string;
+      vectorClock: VectorClock;
+      hlc: HlcTimestamp;
+      agentId: string;
+      lastPayload: Record<string, unknown>;
+    }
+  > = new Map();
 
   constructor(
     nodeId = "dynaep-bridge",
-    opts: { maxReorderBufferSize?: number; maxReorderWaitMs?: number; conflictMode?: ConflictResolutionMode } = {},
+    opts: {
+      maxReorderBufferSize?: number;
+      maxReorderWaitMs?: number;
+      conflictMode?: ConflictResolutionMode;
+      dropPolicy?: BufferDropPolicy;
+    } = {},
   ) {
     this.nodeId = nodeId;
     this.maxReorderBufferSize = opts.maxReorderBufferSize ?? 64;
     this.maxReorderWaitMs = opts.maxReorderWaitMs ?? 200;
     this.conflictMode = opts.conflictMode ?? "last_write_wins";
+    this.dropPolicy = opts.dropPolicy ?? "reject";
+  }
+
+  /** Enqueue an out-of-order event obeying the configured BufferDropPolicy. */
+  enqueueBuffered(
+    event: LatticeEvent & { causal?: CausalMetadata },
+    enqueuedAtMs: number,
+  ): BufferEnqueueResult {
+    const priority =
+      typeof event.causal?.priority === "number" && Number.isFinite(event.causal.priority)
+        ? event.causal.priority
+        : 0;
+    const item: BufferedCausalEvent = { event, enqueuedAtMs, priority };
+
+    if (this.reorderBuffer.length < this.maxReorderBufferSize) {
+      this.reorderBuffer.push(item);
+      return { accepted: true, action: "buffered", reason: "buffered out-of-order causal event" };
+    }
+
+    switch (this.dropPolicy) {
+      case "reject":
+        return {
+          accepted: false,
+          action: "rejected",
+          reason: `reorder buffer full (${this.reorderBuffer.length}/${this.maxReorderBufferSize})`,
+        };
+      case "oldest_first": {
+        const evicted = this.reorderBuffer.shift();
+        this.bufferDrops += 1;
+        this.reorderBuffer.push(item);
+        return {
+          accepted: true,
+          action: "dropped_oldest",
+          reason: "evicted oldest buffered event to admit incoming event",
+          ...(evicted ? { evicted } : {}),
+        };
+      }
+      case "lowest_priority": {
+        let lowestIdx = 0;
+        for (let i = 1; i < this.reorderBuffer.length; i++) {
+          if (this.reorderBuffer[i]!.priority < this.reorderBuffer[lowestIdx]!.priority) {
+            lowestIdx = i;
+          }
+        }
+        const lowest = this.reorderBuffer[lowestIdx]!;
+        if (priority >= lowest.priority) {
+          this.reorderBuffer.splice(lowestIdx, 1);
+          this.bufferDrops += 1;
+          this.reorderBuffer.push(item);
+          return {
+            accepted: true,
+            action: "dropped_lowest_priority",
+            reason: `evicted lower-priority buffered event (priority ${lowest.priority} <= ${priority})`,
+            evicted: lowest,
+          };
+        }
+        this.bufferDrops += 1;
+        return {
+          accepted: false,
+          action: "dropped_lowest_priority",
+          reason: `dropped incoming event (priority ${priority} < buffer minimum ${lowest.priority})`,
+        };
+      }
+      case "spill_durable": {
+        this.spilledEvents.push(item);
+        this.bufferSpills += 1;
+        return {
+          accepted: true,
+          action: "spilled_durable",
+          reason: `spilled out-of-order event to durable spill queue (spilled=${this.spilledEvents.length})`,
+        };
+      }
+    }
+  }
+
+  /** Expire buffered events that exceeded maxReorderWaitMs. */
+  expireBuffered(nowMs: number): BufferedCausalEvent[] {
+    const expired: BufferedCausalEvent[] = [];
+    const retained: BufferedCausalEvent[] = [];
+    for (const entry of this.reorderBuffer) {
+      if (nowMs - entry.enqueuedAtMs > this.maxReorderWaitMs) {
+        expired.push(entry);
+        this.bufferExpirations += 1;
+      } else {
+        retained.push(entry);
+      }
+    }
+    this.reorderBuffer = retained;
+    return expired;
+  }
+
+  /** Move spilled events back into the reorder buffer up to capacity and return recovered items. */
+  recoverSpilledEvents(): BufferedCausalEvent[] {
+    const recovered: BufferedCausalEvent[] = [];
+    while (this.spilledEvents.length > 0 && this.reorderBuffer.length < this.maxReorderBufferSize) {
+      const next = this.spilledEvents.shift()!;
+      this.reorderBuffer.push(next);
+      recovered.push(next);
+    }
+    return recovered;
+  }
+
+  /** Drain all causally ready events from the reorder buffer in deterministic order. */
+  takeReadyBuffered(hlc: HlcTimestamp): BufferedCausalEvent[] {
+    const ready: BufferedCausalEvent[] = [];
+    const remaining: BufferedCausalEvent[] = [];
+    // Sort deterministically by (enqueuedAtMs, action_path)
+    const sorted = [...this.reorderBuffer].sort(
+      (a, b) => a.enqueuedAtMs - b.enqueuedAtMs || a.event.action_path.localeCompare(b.event.action_path),
+    );
+    for (const entry of sorted) {
+      const dec = this.evaluate(entry.event, hlc);
+      if (dec.kind === "ready") {
+        ready.push(entry);
+      } else {
+        remaining.push(entry);
+      }
+    }
+    this.reorderBuffer = remaining;
+    return ready;
   }
 
   evaluate(event: LatticeEvent & { causal?: CausalMetadata }, hlc: HlcTimestamp): CausalDecision {
@@ -162,7 +321,7 @@ export class CausalOrderingEngine {
         };
       }
       if (!this.localClock.isCausallyReady(evVc, source)) {
-        if (this.reorderBuffer.length >= this.maxReorderBufferSize) {
+        if (this.reorderBuffer.length >= this.maxReorderBufferSize && this.dropPolicy === "reject") {
           return {
             kind: "reject",
             wall_id: "causal.buffer_capacity",
@@ -194,11 +353,11 @@ export class CausalOrderingEngine {
             };
           }
         } else if (!evVc.isEmpty() && !prev.vectorClock.isEmpty() && prev.vectorClock.compare(evVc) === "concurrent") {
-          if (this.conflictMode === "deny_concurrent") {
+          if (this.conflictMode === "deny_concurrent" || this.conflictMode === "error") {
             return {
               kind: "reject",
               wall_id: "causal.conflict",
-              reason: `concurrent write conflict on '${meta.target_id}' denied`,
+              reason: `concurrent write conflict on '${meta.target_id}' denied (${this.conflictMode})`,
             };
           }
           const incomingWins =
@@ -207,6 +366,22 @@ export class CausalOrderingEngine {
             (hlc.physical_ms === prev.hlc.physical_ms &&
               hlc.logical === prev.hlc.logical &&
               (event.agent_id ?? "") > prev.agentId);
+          if (this.conflictMode === "merge") {
+            const mergedPayload: Record<string, unknown> = { ...prev.lastPayload };
+            const conflictKeys: string[] = [];
+            for (const [k, v] of Object.entries(event.payload ?? {})) {
+              if (!Object.hasOwn(prev.lastPayload, k)) {
+                mergedPayload[k] = v;
+              } else if (canonicalJson(prev.lastPayload[k]) !== canonicalJson(v)) {
+                conflictKeys.push(k);
+                if (incomingWins) mergedPayload[k] = v;
+              }
+            }
+            if (conflictKeys.length > 0) {
+              mergedPayload._merged_conflict_keys = conflictKeys.sort();
+            }
+            return { kind: "ready", mergedPayload };
+          }
           if (!incomingWins) {
             return {
               kind: "reject",
@@ -226,6 +401,7 @@ export class CausalOrderingEngine {
     event: LatticeEvent & { causal?: CausalMetadata },
     hlc: HlcTimestamp,
     bridgeTsMs: number,
+    mergedPayload?: Record<string, unknown>,
   ): CausalEventRecord {
     const meta = event.causal;
     const sourceNode = meta?.source_node || event.agent_id || this.nodeId;
@@ -239,8 +415,9 @@ export class CausalOrderingEngine {
       : this.localClock.merge(evVc);
     this.localClock = merged;
 
+    const effectivePayload = mergedPayload ?? event.payload ?? {};
     const parentIds = [...(meta?.parent_event_ids ?? [])].sort();
-    const payloadSha = sha256Hex(canonicalJson(event.payload ?? {}));
+    const payloadSha = sha256Hex(canonicalJson(effectivePayload));
     const eventId = sha256Hex(
       canonicalJson({
         session_id: sessionId,
@@ -266,6 +443,7 @@ export class CausalOrderingEngine {
       parent_event_ids: parentIds,
       payload_sha256: payloadSha,
       bridge_ts_ms: bridgeTsMs,
+      ...(mergedPayload ? { merged_payload: mergedPayload } : {}),
     };
     this.committedEvents.set(eventId, rec);
     if (rec.target_id) {
@@ -274,8 +452,31 @@ export class CausalOrderingEngine {
         vectorClock: merged,
         hlc,
         agentId: rec.agent_id,
+        lastPayload: { ...effectivePayload },
       });
     }
     return rec;
+  }
+
+  /** Restore vector clock and committed records from durable startup checkpoint. */
+  restoreFromCheckpoint(
+    vectorClockEntries: Record<string, number>,
+    committed: CausalEventRecord[],
+  ): void {
+    this.localClock = new VectorClock(vectorClockEntries);
+    this.committedEvents.clear();
+    this.targetStates.clear();
+    for (const rec of committed) {
+      this.committedEvents.set(rec.event_id, rec);
+      if (rec.target_id) {
+        this.targetStates.set(rec.target_id, {
+          lastEventId: rec.event_id,
+          vectorClock: new VectorClock(rec.vector_clock),
+          hlc: rec.hlc,
+          agentId: rec.agent_id,
+          lastPayload: rec.merged_payload ? { ...rec.merged_payload } : {},
+        });
+      }
+    }
   }
 }

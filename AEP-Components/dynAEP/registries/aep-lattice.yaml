@@ -78,6 +78,8 @@ actions:
       - type: threshold
         field: value
         condition: "within_range"
+        min: -1000
+        max: 1000
         description: "Reading must be within sensor calibrated range"
     agent_permission: ["unbound", "system"]
 
@@ -260,6 +262,7 @@ actions:
     category: agent_action
     parents: [agent:email:review]
     children: []
+    consume_parents: true
     constraints:
       - type: required_field
         field: operator_confirm
@@ -370,6 +373,7 @@ actions:
     category: agent_action
     parents: [market:trade:validate]
     children: [output:notify]
+    consume_parents: true
     constraints:
       - type: required_field
         field: risk_approved
@@ -604,7 +608,7 @@ actions:
     parents: []
     children: []
     constraints: []
-    agent_permission: ["*"]
+    agent_permission: ["unbound", "system"]
 
 # ---------------------------------------------------------------------------
 # Agent Interest Registration (default)

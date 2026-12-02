@@ -138,6 +138,19 @@ pub enum ConflictResolutionMode {
     LastWriteWins,
     OptimisticLock,
     DenyConcurrent,
+    Merge,
+    Error,
+}
+
+/// Strategy when an out-of-order causal event arrives while the reorder buffer is full.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BufferDropPolicy {
+    #[default]
+    Reject,
+    OldestFirst,
+    LowestPriority,
+    SpillDurable,
 }
 
 /// Metadata carried on an event for causal ordering and conflict control.
@@ -153,6 +166,8 @@ pub struct CausalMetadata {
     pub target_id: String,
     #[serde(default)]
     pub expected_parent_event_id: Option<String>,
+    #[serde(default)]
+    pub priority: i32,
     #[serde(default)]
     pub hlc: Option<HlcTimestamp>,
 }
@@ -174,12 +189,14 @@ pub struct CausalEventRecord {
 }
 
 /// Last committed write state for a `target_id` (UI element or shared resource).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TargetWriteState {
     pub last_event_id: String,
     pub vector_clock: VectorClock,
     pub hlc: HlcTimestamp,
     pub agent_id: String,
+    #[serde(default)]
+    pub last_payload: serde_json::Value,
 }
 
 /// Buffered future event waiting for missing causal predecessors.
@@ -187,6 +204,8 @@ pub struct TargetWriteState {
 pub struct BufferedEvent {
     pub event: LatticeEvent,
     pub enqueued_at_ms: i64,
+    #[serde(default)]
+    pub priority: i32,
 }
 
 /// Verdict of causal ordering inspection.
@@ -286,7 +305,17 @@ pub struct CausalOrderingEngine {
     pub max_reorder_buffer_size: usize,
     pub max_reorder_wait_ms: i64,
     pub conflict_mode: ConflictResolutionMode,
+    #[serde(default)]
+    pub drop_policy: BufferDropPolicy,
     pub reorder_buffer: Vec<BufferedEvent>,
+    #[serde(default)]
+    pub spilled_events: Vec<BufferedEvent>,
+    #[serde(default)]
+    pub buffer_drops: u64,
+    #[serde(default)]
+    pub buffer_spills: u64,
+    #[serde(default)]
+    pub buffer_expirations: u64,
     pub committed_events: BTreeMap<String, CausalEventRecord>,
     pub target_states: BTreeMap<String, TargetWriteState>,
     /// Tracks `"{source_node}|{seq}" -> event_id` to detect same-source equivocation.
@@ -307,7 +336,12 @@ impl CausalOrderingEngine {
             max_reorder_buffer_size: 64,
             max_reorder_wait_ms: 200,
             conflict_mode: ConflictResolutionMode::LastWriteWins,
+            drop_policy: BufferDropPolicy::Reject,
             reorder_buffer: Vec::new(),
+            spilled_events: Vec::new(),
+            buffer_drops: 0,
+            buffer_spills: 0,
+            buffer_expirations: 0,
             committed_events: BTreeMap::new(),
             target_states: BTreeMap::new(),
             source_seq_index: BTreeMap::new(),
@@ -352,7 +386,9 @@ impl CausalOrderingEngine {
                 .local_clock
                 .is_causally_ready(&meta.vector_clock, source)
             {
-                if self.reorder_buffer.len() >= self.max_reorder_buffer_size {
+                if self.reorder_buffer.len() >= self.max_reorder_buffer_size
+                    && self.drop_policy == BufferDropPolicy::Reject
+                {
                     return CausalDecision::Reject {
                         wall_id: "causal.buffer_capacity",
                         reason: format!(
@@ -415,7 +451,7 @@ impl CausalOrderingEngine {
                     && prev.vector_clock.compare(&meta.vector_clock) == CausalOrder::Concurrent
                 {
                     match self.conflict_mode {
-                        ConflictResolutionMode::DenyConcurrent => {
+                        ConflictResolutionMode::DenyConcurrent | ConflictResolutionMode::Error => {
                             return CausalDecision::Reject {
                                 wall_id: "causal.conflict",
                                 reason: format!(
@@ -423,6 +459,9 @@ impl CausalOrderingEngine {
                                     meta.target_id
                                 ),
                             };
+                        }
+                        ConflictResolutionMode::Merge => {
+                            // Merge mode deterministically merges concurrent payloads on commit.
                         }
                         ConflictResolutionMode::LastWriteWins => {
                             let incoming_key =
@@ -490,19 +529,69 @@ impl CausalOrderingEngine {
         vec![replay, vc, parents, conflict, cap]
     }
 
-    /// Enqueue a causally future event into the bounded reorder buffer.
+    /// Enqueue a causally future event into the bounded reorder buffer according to `drop_policy`.
     pub fn buffer_event(&mut self, event: LatticeEvent, now_ms: i64) -> Result<(), String> {
-        if self.reorder_buffer.len() >= self.max_reorder_buffer_size {
-            return Err(format!(
-                "reorder buffer capacity {} exceeded",
-                self.max_reorder_buffer_size
-            ));
-        }
-        self.reorder_buffer.push(BufferedEvent {
+        let priority = event.causal.as_ref().map(|c| c.priority).unwrap_or(0);
+        let item = BufferedEvent {
             event,
             enqueued_at_ms: now_ms,
-        });
-        Ok(())
+            priority,
+        };
+        if self.reorder_buffer.len() < self.max_reorder_buffer_size {
+            self.reorder_buffer.push(item);
+            return Ok(());
+        }
+        match self.drop_policy {
+            BufferDropPolicy::Reject => Err(format!(
+                "reorder buffer capacity {} exceeded",
+                self.max_reorder_buffer_size
+            )),
+            BufferDropPolicy::OldestFirst => {
+                if !self.reorder_buffer.is_empty() {
+                    self.reorder_buffer.remove(0);
+                    self.buffer_drops = self.buffer_drops.saturating_add(1);
+                }
+                self.reorder_buffer.push(item);
+                Ok(())
+            }
+            BufferDropPolicy::LowestPriority => {
+                if let Some((idx, _)) = self
+                    .reorder_buffer
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, b)| b.priority)
+                {
+                    if priority >= self.reorder_buffer[idx].priority {
+                        self.reorder_buffer.remove(idx);
+                        self.buffer_drops = self.buffer_drops.saturating_add(1);
+                        self.reorder_buffer.push(item);
+                        return Ok(());
+                    }
+                }
+                self.buffer_drops = self.buffer_drops.saturating_add(1);
+                Err(format!(
+                    "dropped lower-priority event (priority {priority})"
+                ))
+            }
+            BufferDropPolicy::SpillDurable => {
+                self.spilled_events.push(item);
+                self.buffer_spills = self.buffer_spills.saturating_add(1);
+                Ok(())
+            }
+        }
+    }
+
+    /// Recover spilled events back into the reorder buffer up to capacity.
+    pub fn recover_spilled(&mut self) -> usize {
+        let mut moved = 0usize;
+        while !self.spilled_events.is_empty()
+            && self.reorder_buffer.len() < self.max_reorder_buffer_size
+        {
+            let ev = self.spilled_events.remove(0);
+            self.reorder_buffer.push(ev);
+            moved = moved.saturating_add(1);
+        }
+        moved
     }
 
     /// Evict buffered events whose wait time exceeded `max_reorder_wait_ms`.
@@ -512,6 +601,7 @@ impl CausalOrderingEngine {
         let mut keep = Vec::new();
         for item in self.reorder_buffer.drain(..) {
             if now_ms.saturating_sub(item.enqueued_at_ms) > max_wait {
+                self.buffer_expirations = self.buffer_expirations.saturating_add(1);
                 expired.push(item);
             } else {
                 keep.push(item);
@@ -567,6 +657,38 @@ impl CausalOrderingEngine {
         let src_seq = merged_vc.get(&source_node);
         self.local_clock = merged_vc.clone();
 
+        let effective_payload =
+            if self.conflict_mode == ConflictResolutionMode::Merge && !target_id.is_empty() {
+                if let Some(prev) = self.target_states.get(&target_id) {
+                    if !event_vc.is_empty()
+                        && !prev.vector_clock.is_empty()
+                        && prev.vector_clock.compare(&event_vc) == CausalOrder::Concurrent
+                    {
+                        let incoming_wins = (hlc.physical_ms, hlc.logical, event.agent_id.as_str())
+                            > (
+                                prev.hlc.physical_ms,
+                                prev.hlc.logical,
+                                prev.agent_id.as_str(),
+                            );
+                        let mut merged = prev.last_payload.as_object().cloned().unwrap_or_default();
+                        if let Some(inc) = event.payload.as_object() {
+                            for (k, v) in inc {
+                                if !merged.contains_key(k) || incoming_wins {
+                                    merged.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                        serde_json::Value::Object(merged)
+                    } else {
+                        event.payload.clone()
+                    }
+                } else {
+                    event.payload.clone()
+                }
+            } else {
+                event.payload.clone()
+            };
+
         let (event_id, payload_sha256) = compute_event_id(
             session_id,
             &event.agent_id,
@@ -575,7 +697,7 @@ impl CausalOrderingEngine {
             &hlc,
             &merged_vc,
             &parent_event_ids,
-            &event.payload,
+            &effective_payload,
         );
 
         let record = CausalEventRecord {
@@ -602,6 +724,7 @@ impl CausalOrderingEngine {
                     vector_clock: merged_vc,
                     hlc,
                     agent_id: event.agent_id.clone(),
+                    last_payload: effective_payload,
                 },
             );
         }
