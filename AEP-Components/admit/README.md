@@ -8,7 +8,7 @@ The Admit Gate is the judgement of AEP. A wall is one named check with an open o
 
 ## Place among the 20
 
-The One Validation Envelope (03) hands over its 15 walls. GAP (06) adds the walls compiled from the written policy, the Scanners (12) add their result and the Base Node Pulse (10) supplies the frozen time. The verdict returns to the AEP Base Node (01), which applies an allowed action. UCB (02) and the CAWs (11) rely on the same verdict.
+The Unified Validation Envelope (03) hands over its 15 walls. GAP (06) adds the walls compiled from the written policy, the Scanners (12) add their result and the Base Node Pulse (10) supplies the frozen time. The verdict returns to the AEP Base Node (01), which applies an allowed action. UCB (02) and the CAWs (11) rely on the same verdict.
 
 ## What ships in 2.9
 

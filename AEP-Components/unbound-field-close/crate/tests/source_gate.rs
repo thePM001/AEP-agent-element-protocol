@@ -130,6 +130,57 @@ fn the_wall_functions_close_unbound_fields() -> Result<(), String> {
     scan_temporal_unbound(&temporal)?;
     scan_live_entry_empty_lattice(&live)?;
     scan_empty_lattice_walls(&envelope)?;
+    scan_serde_and_seq_hardening(&envelope, &seq)?;
+    scan_js_admit_mirror()?;
+    Ok(())
+}
+
+fn scan_serde_and_seq_hardening(envelope: &RustSource, seq: &RustSource) -> Result<(), String> {
+    let env_prod = envelope.production();
+    if !env_prod.contains("default = \"default_true\"") {
+        return Err(String::from(
+            "Snapshot.gap_scan_payload lost serde default_true guard",
+        ));
+    }
+    let forecast = seq.function("wall_forecast")?;
+    if !forecast.contains("is_finite()") {
+        return Err(String::from(
+            "wall_forecast lost non-finite DENY-on-miss guard",
+        ));
+    }
+    let causal = seq.function("wall_causal")?;
+    if !causal.contains("<= last") {
+        return Err(String::from(
+            "wall_causal lost exact-replay (<= last) guard",
+        ));
+    }
+    Ok(())
+}
+
+fn scan_js_admit_mirror() -> Result<(), String> {
+    let js_path = workspace_path(&["AEP-Components", "envelope", "lib", "admit.mjs"])?;
+    let src = std::fs::read_to_string(&js_path).map_err(|e| e.to_string())?;
+    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    for forbidden in [
+        "\"scene.membership\",\"scene\",true,\"noscenebound\"",
+        "\"time.authority\",\"time\",true,\"notimestamps\"",
+        "\"channel.dock\",\"channel\",true,\"nodockbound\"",
+        "node:child_process",
+        "execFileSync",
+    ] {
+        if compact.contains(forbidden) {
+            return Err(format!(
+                "envelope/lib/admit.mjs contains prohibited pattern: {forbidden}"
+            ));
+        }
+    }
+    for required in ["causal.sequence", "forecast.anomaly", "compileWritingWalls"] {
+        if !src.contains(required) {
+            return Err(format!(
+                "envelope/lib/admit.mjs missing required symbol: {required}"
+            ));
+        }
+    }
     Ok(())
 }
 

@@ -32,6 +32,30 @@ pub const STEP_NAMES: [&str; CHAIN_STEP_COUNT] = [
     "content_scanners",
 ];
 
+/// Primary Unified Validation Envelope core wall IDs projected onto each step (0..14).
+pub const STEP_PRIMARY_WALLS: [&[&str]; CHAIN_STEP_COUNT] = [
+    &["dag.membership", "dag.parents"],
+    &[
+        "scene.membership",
+        "channel.dock",
+        "time.authority",
+        "causal.sequence",
+    ],
+    &["gap.agent_permission"],
+    &["rego.output_ceiling"],
+    &["rate.session"],
+    &["forecast.anomaly"],
+    &["ledger.unavailable"],
+    &["covenant.tools"],
+    &["rego.restricted", "rego.forbidden_seq"],
+    &["capability.trust"],
+    &["budget.window"],
+    &["gate.check"],
+    &["verification.counterparty"],
+    &["gap.writing"],
+    &["scanner.bundle"],
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wall {
     pub step: usize,
@@ -77,6 +101,139 @@ pub fn closed_set_key(closed: &[Wall]) -> String {
     let mut names: Vec<String> = closed.iter().map(|w| w.name.clone()).collect();
     names.sort();
     names.join("|")
+}
+
+/// Map any Unified Validation Envelope core wall or extra dock wall ID onto its canonical
+/// 15-row evaluation-chain step index (0..14). Unrecognized extra walls map to step 11
+/// (`gate_check`) so no closed wall is ever dropped from the derived ledger.
+pub fn step_for_wall_id(wall_id: &str) -> usize {
+    match wall_id {
+        "dag.membership" | "dag.parents" | "action.path" | "payload.json" => 0,
+        "scene.membership" | "channel.dock" | "time.authority" | "causal.sequence" => 1,
+        "gap.agent_permission" | "gap:agent_permission" | "hub.agent_permission" => 2,
+        "rego.output_ceiling" => 3,
+        "rate.session" => 4,
+        "forecast.anomaly" => 5,
+        "covenant.tools" => 7,
+        "rego.restricted" | "rego.forbidden_seq" => 8,
+        "gap.writing" => 13,
+        "scanner.bundle" => 14,
+        other if other.starts_with("dag.") || other.starts_with("task.") => 0,
+        other
+            if other.starts_with("scene.")
+                || other.starts_with("channel.")
+                || other.starts_with("time.")
+                || other.starts_with("temporal:")
+                || other.starts_with("temporal.")
+                || other.starts_with("causal.")
+                || other.starts_with("dock.")
+                || other.starts_with("frame.") =>
+        {
+            1
+        }
+        other if other.starts_with("hub.") || other.starts_with("gap:agent") => 2,
+        other if other.starts_with("gateway.") => 3,
+        other if other.starts_with("rate.") => 4,
+        other if other.starts_with("forecast.") || other.starts_with("intent.") => 5,
+        other if other.starts_with("escalation.") || other.starts_with("ledger.") => 6,
+        other if other.starts_with("covenant.") => 7,
+        other
+            if other.starts_with("rego.")
+                || other.starts_with("lattice:")
+                || other.starts_with("policy.") =>
+        {
+            8
+        }
+        other
+            if other.starts_with("capability.")
+                || other.starts_with("identity.")
+                || other.starts_with("agentmesh.") =>
+        {
+            9
+        }
+        other if other.starts_with("budget.") || other.starts_with("budget:") => 10,
+        other if other.starts_with("verification.") || other.starts_with("counterparty.") => 12,
+        other
+            if other.starts_with("writing:")
+                || other.starts_with("ucm.")
+                || other.starts_with("knowledge.") =>
+        {
+            13
+        }
+        other if other.starts_with("scanner.") || other.starts_with("scanner:") => 14,
+        _ => 11,
+    }
+}
+
+/// Project a real `AdmitResult` from `aep_envelope::admit_with_extra` onto the derived
+/// 15-row `MeetResult` ledger. Never recomputes `allow`; reads `result.allow` directly and
+/// preserves every closed wall ID and reason across the 15 named rows.
+pub fn project_from_admit(result: &AdmitResult) -> MeetResult {
+    let mut step_closed_reasons: [Vec<String>; CHAIN_STEP_COUNT] =
+        std::array::from_fn(|_| Vec::new());
+    let mut step_open_ids: [Vec<String>; CHAIN_STEP_COUNT] = std::array::from_fn(|_| Vec::new());
+
+    for w in &result.closed {
+        let idx = step_for_wall_id(&w.id);
+        let detail = if w.reason.is_empty() {
+            w.id.clone()
+        } else {
+            format!("{}: {}", w.id, w.reason)
+        };
+        step_closed_reasons[idx].push(detail);
+    }
+    for w in &result.open {
+        let idx = step_for_wall_id(&w.id);
+        step_open_ids[idx].push(w.id.clone());
+    }
+
+    let mut ledger = Vec::with_capacity(CHAIN_STEP_COUNT);
+    let mut closed = Vec::new();
+    let mut open_walls = Vec::new();
+
+    for step in 0..CHAIN_STEP_COUNT {
+        let row = if !step_closed_reasons[step].is_empty() {
+            step_closed_reasons[step].sort();
+            step_closed_reasons[step].dedup();
+            Wall {
+                step,
+                name: String::from(STEP_NAMES[step]),
+                open: false,
+                reason: step_closed_reasons[step].join("; "),
+            }
+        } else {
+            let reason = if step_open_ids[step].is_empty() {
+                String::from("ok")
+            } else {
+                step_open_ids[step].sort();
+                step_open_ids[step].dedup();
+                format!("open ({})", step_open_ids[step].join(", "))
+            };
+            Wall {
+                step,
+                name: String::from(STEP_NAMES[step]),
+                open: true,
+                reason,
+            }
+        };
+        if row.open {
+            open_walls.push(row.clone());
+        } else {
+            closed.push(row.clone());
+        }
+        ledger.push(row);
+    }
+    closed.sort_by(|a, b| a.name.cmp(&b.name));
+    open_walls.sort_by(|a, b| a.name.cmp(&b.name));
+
+    MeetResult {
+        allow: result.allow,
+        closed,
+        open_walls,
+        ledger,
+        admit: result.clone(),
+        derived: true,
+    }
 }
 
 /// Project the fifteen chain rows onto the one admit result shape, so the allow
@@ -246,8 +403,13 @@ mod tests {
         }
         let mut b = a.clone();
         b.reverse();
-        let ra = meet(a).expect("a");
-        let rb = meet(b).expect("b");
+        let ra_res = meet(a);
+        assert!(ra_res.is_ok());
+        let rb_res = meet(b);
+        assert!(rb_res.is_ok());
+        let (Ok(ra), Ok(rb)) = (ra_res, rb_res) else {
+            return;
+        };
         assert_eq!(ra.allow, rb.allow);
         assert_eq!(closed_set_key(&ra.closed), closed_set_key(&rb.closed));
         assert_eq!(ra.ledger.len(), CHAIN_STEP_COUNT);
@@ -256,8 +418,11 @@ mod tests {
 
     #[test]
     fn wrong_len_is_error() {
-        let err = meet(vec![]).expect_err("len");
-        assert!(err.to_string().contains("exactly 15"));
+        let res = meet(vec![]);
+        assert!(res.is_err());
+        if let Err(err) = res {
+            assert!(err.to_string().contains("exactly 15"));
+        }
     }
 
     #[test]
@@ -265,11 +430,9 @@ mod tests {
         let r = run_meet_ledger(&STEP_NAMES, &[0]);
         assert!(!r.allow);
         assert_eq!(r.ledger.len(), 15);
-        let mut i = 0usize;
-        while i < r.ledger.len() {
-            assert_ne!(r.ledger[i].reason.as_str(), "skip");
-            assert_ne!(r.ledger[i].reason.as_str(), "prior reject");
-            i += 1;
+        for row in &r.ledger {
+            assert_ne!(row.reason.as_str(), "skip");
+            assert_ne!(row.reason.as_str(), "prior reject");
         }
     }
 
@@ -277,29 +440,17 @@ mod tests {
     fn derived_ledger_keeps_all_rows() {
         let names = ["a"; 15];
         let r = run_meet_ledger(&names, &[3, 8]);
-        if r.allow {
-            std::process::abort();
-        }
-        if r.ledger.len() != 15 {
-            std::process::abort();
-        }
+        assert!(!r.allow);
+        assert_eq!(r.ledger.len(), 15);
         let mut closed = 0usize;
-        let mut i = 0usize;
-        while i < r.ledger.len() {
-            if !r.ledger[i].open {
+        for row in &r.ledger {
+            if !row.open {
                 closed += 1;
             }
-            if r.ledger[i].reason.as_str() == "skip" {
-                std::process::abort();
-            }
-            if r.ledger[i].reason.as_str() == "prior reject" {
-                std::process::abort();
-            }
-            i += 1;
+            assert_ne!(row.reason.as_str(), "skip");
+            assert_ne!(row.reason.as_str(), "prior reject");
         }
-        if closed != 2 {
-            std::process::abort();
-        }
+        assert_eq!(closed, 2);
     }
 
     #[test]
@@ -313,6 +464,29 @@ mod tests {
         assert_eq!(r.allow, r.admit.allow);
         assert_eq!(r.closed.len(), 1);
         assert_eq!(r.admit.closed.len(), 1);
+    }
+
+    #[test]
+    fn project_from_admit_preserves_allow_and_every_closed_wall() {
+        let walls = vec![
+            AdmitWall::verdict("dag.membership", "dag", true, "node exists"),
+            AdmitWall::verdict("rate.session", "rate", false, "session rate exceeded"),
+            AdmitWall::verdict("scanner.bundle", "scanner", false, "needle secret"),
+            AdmitWall::verdict("custom.extra_wall", "dock", false, "extra denied"),
+        ];
+        let admit_res = AdmitResult::from_walls(&walls);
+        let projected = project_from_admit(&admit_res);
+        assert!(projected.derived);
+        assert_eq!(projected.allow, admit_res.allow);
+        assert!(!projected.allow);
+        assert_eq!(projected.ledger.len(), CHAIN_STEP_COUNT);
+        assert_eq!(projected.admit, admit_res);
+        assert!(!projected.ledger[4].open);
+        assert!(projected.ledger[4].reason.contains("rate.session"));
+        assert!(!projected.ledger[14].open);
+        assert!(projected.ledger[14].reason.contains("scanner.bundle"));
+        assert!(!projected.ledger[11].open);
+        assert!(projected.ledger[11].reason.contains("custom.extra_wall"));
     }
 
     #[test]

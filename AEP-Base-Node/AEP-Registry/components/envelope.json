@@ -1,0 +1,44 @@
+{
+  "manifest_version": "1",
+  "id": "envelope",
+  "version": "2.9.0",
+  "kind": "library",
+  "path": "AEP-Components/envelope/",
+  "description": "Unified Validation Envelope: 15-wall collect-all evaluator in Rust (aep-envelope) with 15-wall JavaScript parity mirror (lib/admit.mjs).",
+  "requires": [
+    "admit"
+  ],
+  "capabilities": [
+    "eval:envelope",
+    "eval:walls",
+    "eval:rate-session",
+    "eval:output-ceiling",
+    "eval:apply"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 32,
+    "min_disk_mb": 10,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Unified Validation Envelope collecting 15 core walls plus extra dock walls in one order-independent pass.",
+    "use_when": [
+      "live action_path validation",
+      "multi-wall collect-all admit"
+    ],
+    "avoid_when": [],
+    "pairs_with": [
+      "admit",
+      "evaluation-chain",
+      "scanners"
+    ]
+  },
+  "implementation": {
+    "crate": "AEP-Components/envelope/crate",
+    "module": "AEP-Components/envelope/lib/admit.mjs"
+  },
+  "role": "kernel"
+}

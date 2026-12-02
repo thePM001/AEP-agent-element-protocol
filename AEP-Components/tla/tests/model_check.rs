@@ -5,7 +5,7 @@
 use aep_tla_verify::tlc::{self, Outcome};
 use std::path::{Path, PathBuf};
 
-const MODELS: [(&str, &str); 10] = [
+const MODELS: [(&str, &str); 11] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
@@ -15,6 +15,10 @@ const MODELS: [(&str, &str); 10] = [
     ("LastApplied", "LastApplied.tla"),
     ("PulseQueueBounds", "specs/PulseQueueBounds.tla.md"),
     ("TemporalBounds", "TemporalBounds.tla"),
+    (
+        "UnifiedValidationEnvelope",
+        "specs/UnifiedValidationEnvelope.tla.md",
+    ),
     ("WrapComplete", "WrapComplete.tla"),
 ];
 
@@ -270,8 +274,23 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
+        // 19-20: UnifiedValidationEnvelope
+        (
+            "UnifiedValidationEnvelope",
+            "specs/UnifiedValidationEnvelope.tla.md",
+            "EnvelopeAllowsNonFiniteForecast",
+            vec![("  /\\ reqForecastFinite\n", "")],
+            "tlc-safety",
+        ),
+        (
+            "UnifiedValidationEnvelope",
+            "specs/UnifiedValidationEnvelope.tla.md",
+            "EnvelopeAllowsOverOutputCeiling",
+            vec![("(~reqIsOutput \\/ outputsUsed < MaxOutputs)", "TRUE")],
+            "tlc-safety",
+        ),
     ];
-    assert_eq!(cases.len(), 18);
+    assert_eq!(cases.len(), 20);
     for (base_name, base_rel, mutant_name, edits, reason) in cases {
         assert_eq!(
             mutant(base_name, base_rel, mutant_name, &edits),

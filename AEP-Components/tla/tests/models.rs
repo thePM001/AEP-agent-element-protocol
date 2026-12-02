@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 /// Every shipped TLA+ model relative to `AEP-Components/tla`.
-const MODEL_REGISTRY: [(&str, &str); 10] = [
+const MODEL_REGISTRY: [(&str, &str); 11] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
@@ -14,6 +14,10 @@ const MODEL_REGISTRY: [(&str, &str); 10] = [
     ("LastApplied", "LastApplied.tla"),
     ("PulseQueueBounds", "specs/PulseQueueBounds.tla.md"),
     ("TemporalBounds", "TemporalBounds.tla"),
+    (
+        "UnifiedValidationEnvelope",
+        "specs/UnifiedValidationEnvelope.tla.md",
+    ),
     ("WrapComplete", "WrapComplete.tla"),
 ];
 

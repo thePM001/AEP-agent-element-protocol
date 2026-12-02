@@ -8,7 +8,7 @@ The scanners read the content of a proposal or of a model answer and report find
 
 ## Place among the 20
 
-The Model Gateway (17) and the streaming checks call the pipeline on input and output. The result reaches the One Validation Envelope (03) as the wall `scanner.bundle` and the Admit Gate (04) judges it. The same rule table compiles into walls of the Admit Gate through the policy loader. UCB (02) uses its own perimeter profile for external content.
+The Model Gateway (17) and the streaming checks call the pipeline on input and output. The result reaches the Unified Validation Envelope (03) as the wall `scanner.bundle` and the Admit Gate (04) judges it. The same rule table compiles into walls of the Admit Gate through the policy loader. UCB (02) uses its own perimeter profile for external content.
 
 ## What ships in 2.9
 

@@ -72,6 +72,8 @@ pub fn attach_live_walls_in_view(
         .unwrap_or("");
     live.bind_opened_frame(scene, &dock.docking_port);
     live.opened_agent_id = dock.agent_id.clone();
+    // Live dock writing walls inspect UCM receipts through ucm_claims::text_view.
+    live.snapshot.trusted_ucm_receipts = true;
     compiled.pure
 }
 

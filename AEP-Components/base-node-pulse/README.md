@@ -8,7 +8,7 @@ The Base Node Pulse is the fixed validation interval of the kernel. When a capsu
 
 ## Place among the 20
 
-The AEP Base Node (01) hands each verified capsule from the Lattice Channels (08) to the pulse queue. After the wait the content enters the One Validation Envelope (03) and the Admit Gate (04) judges it. The time walls of Admit measure against the frozen time. dynAEP (07) does not own this wait.
+The AEP Base Node (01) hands each verified capsule from the Lattice Channels (08) to the pulse queue. After the wait the content enters the Unified Validation Envelope (03) and the Admit Gate (04) judges it. The time walls of Admit measure against the frozen time. dynAEP (07) does not own this wait.
 
 ## What ships in 2.9
 

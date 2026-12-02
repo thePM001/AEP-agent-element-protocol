@@ -10,7 +10,7 @@ The home folder of a component contains its README with ten parts: title, status
 |----|-----------|-------------|---------------------------|
 | 01 | AEP Base Node | `AEP-Base-Node` | `kernel-types`, `live-entry`, `one-live-evaluation`, `wall-set-backpressure`, `AEP-Base-Node/AEP-Crate`, `AEP-Base-Node/AEP-Registry`, `AEP-Base-Node/AEP-Agent-Control-Hub`, `AEP-Base-Node/AEP-Potomitan`, `AEP-Base-Node/AEP-Multi-Base-Node` |
 | 02 | UCB | `AEP-Base-Node/AEP-Docks/ucb` | `dock-line-reader`, `dock-post-beat-collect`, `dock-request-poison`, `egress-address`, `AEP-Base-Node/AEP-Docks`, `AEP-Base-Node/AEP-Docks/universal-connect` |
-| 03 | One Validation Envelope | `AEP-Components/envelope` | `envelope-walls`, `evaluation-chain`, `unbound-field-close` |
+| 03 | Unified Validation Envelope | `AEP-Components/envelope` | `envelope-walls`, `evaluation-chain`, `unbound-field-close` |
 | 04 | Admit Gate | `AEP-Components/admit` | `admit-budget-window`, `admit-channel-order-walls`, `admit-live-dock`, `admit-temporal-bounds`, `admit-writing-walls`, `policy-system-admit`, `covenant`, `permissions` |
 | 05 | Graph Engine | `AEP-Components/graph-engine` | `decomposition`, `session`, `recovery` |
 | 06 | GAP | `AEP-Components/gap` | `gap-schema-profile-v13`, `policy-engine`, `policy-leftover-skins`, `AEP-Policy-System` |

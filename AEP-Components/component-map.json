@@ -48,20 +48,20 @@
     },
     {
       "number": "03",
-      "name": "One Validation Envelope",
+      "name": "Unified Validation Envelope",
       "home": "AEP-Components/envelope",
       "readme": "AEP-Components/envelope/README.md",
-      "summary": "The one container in which every validation target of an action is checked in a single pass.",
+      "summary": "The single container in which every validation target of an action is checked in a single pass.",
       "folders": [
         "AEP-Components/envelope-walls",
         "AEP-Components/evaluation-chain",
         "AEP-Components/unbound-field-close"
       ],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 70,
-      "readiness_note": "Rust 15-wall envelope is live; rate.session and output ceiling enforcement, negative sequence handling, JS-to-Rust parity and evaluation-chain runtime wiring remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 92,
+      "readiness_note": "Rust aep-envelope and zero-subprocess JS lib/admit.mjs enforce all 15 walls with shared golden conformance vectors, sliding-window rate.session, live Base Node rego.output_ceiling and pulse beat resets, serde-true gap.writing, strict monotonic causal.sequence replay rejection, non-finite forecast.anomaly closure, live Base Node aep-evaluation-chain 15-row projection, expanded CLI, JS-aware unbound-field-close source gates, TLC-verified UnifiedValidationEnvelope.tla.md and an end-to-end-run refuse-then-pass stage.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "01.12.2026"
     },
     {
       "number": "04",

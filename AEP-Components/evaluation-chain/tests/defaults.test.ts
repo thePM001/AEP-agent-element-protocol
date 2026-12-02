@@ -1,7 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_STEP_ACTIVATION_PROFILE, ALWAYS_MODE_STEPS, ACTIVE_MODE_STEPS } from "../lib/defaults.js";
+import {
+  DEFAULT_STEP_ACTIVATION_PROFILE,
+  ALWAYS_MODE_STEPS,
+  ACTIVE_MODE_STEPS,
+  STEP_PRIMARY_WALLS,
+  stepForWallId,
+} from "../lib/defaults.js";
+import { CORE_WALL_IDS } from "../../envelope/lib/admit.mjs";
 import { StepActivationMode } from "../lib/types.js";
 
 // Step names as declared in the Rust crate (STEP_NAMES), read as text.
@@ -54,5 +61,16 @@ describe("DEFAULT_STEP_ACTIVATION_PROFILE", () => {
   it("uses the wire strings always and active for modes", () => {
     expect(StepActivationMode.ALWAYS).toBe("always");
     expect(StepActivationMode.ACTIVE).toBe("active");
+  });
+
+  it("maps every Unified Validation Envelope core wall ID to a valid step 0..14", () => {
+    expect(STEP_PRIMARY_WALLS.length).toBe(15);
+    for (const wallId of CORE_WALL_IDS) {
+      const step = stepForWallId(wallId);
+      expect(step).toBeGreaterThanOrEqual(0);
+      expect(step).toBeLessThan(15);
+      expect(STEP_PRIMARY_WALLS[step]).toContain(wallId);
+    }
+    expect(stepForWallId("custom.extra_wall")).toBe(11);
   });
 });

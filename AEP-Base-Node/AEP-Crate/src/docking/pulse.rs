@@ -537,8 +537,9 @@ pub(crate) fn pulse_enqueue(
 /// The per-request beat does not call this, so a burst inside one second still
 /// reaches the wall.
 pub fn pulse_decay_rate(runtime: &DockingRuntime) {
+    let now_ms = pulse_now_ms(runtime).unwrap_or(0);
     if let Ok(mut live) = lock_or_deny(&runtime.admit.live_entry, "live_entry") {
-        live.snapshot.event_rate = 0;
+        aep_envelope::pulse_beat_reset(&mut live.snapshot, now_ms);
     }
 }
 

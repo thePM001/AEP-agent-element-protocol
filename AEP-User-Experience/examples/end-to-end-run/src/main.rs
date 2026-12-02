@@ -727,6 +727,11 @@ fn run_main() -> Result<(), String> {
     // AgentMesh stage: local CA rotation, SPIFFE SAN mismatch, CRL revocation and signed did:aep.
     let (mesh_refuse, mesh_pass, mesh_ok) = agentmesh_stage(&ctx)?;
 
+    // Unified Validation Envelope stage proving sliding-window rate.session, live
+    // rego.output_ceiling, exact causal.sequence replay rejection, NaN forecast refusal,
+    // collect-all writing key+value closure and 15-row aep-evaluation-chain projection.
+    let (env_refuse, env_pass, env_ok) = unified_validation_envelope_stage();
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -857,7 +862,8 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(graph_refuse);
     refuse_steps.push(mg_refuse);
     refuse_steps.push(mesh_refuse);
-    ok &= caw_ok && graph_ok && mg_ok && mesh_ok;
+    refuse_steps.push(env_refuse);
+    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -999,6 +1005,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(graph_pass);
     pass_steps.push(mg_pass);
     pass_steps.push(mesh_pass);
+    pass_steps.push(env_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -1611,6 +1618,154 @@ fn agentmesh_stage(ctx: &Ctx) -> Result<(Step, Step, bool), String> {
     Ok((refuse_step, pass_step, refuse_ok && pass_ok))
 }
 
+/// Layer 12: Unified Validation Envelope (Component 03) live refuse-then-pass proof.
+fn unified_validation_envelope_stage() -> (Step, Step, bool) {
+    let mut snap = Snapshot {
+        session_id: String::from("sess-uve"),
+        bridge_ts_ms: 10_000,
+        session_rate_window_ms: 60_000,
+        session_rate_max: 3,
+        max_simultaneous_outputs: 3,
+        ..Default::default()
+    };
+    snap.proven_scene_ids.insert(String::from("scene-uve"));
+    snap.allowed_docks.insert(String::from("inference_engine"));
+    snap.lattice_nodes.insert(
+        String::from("root:ping"),
+        aep_envelope::LatticeNode {
+            action_path: String::from("root:ping"),
+            parents: Vec::new(),
+            agent_permission: vec![String::from("*")],
+            category: String::from("system_event"),
+            wrap: String::new(),
+        },
+    );
+    snap.lattice_nodes.insert(
+        String::from("output:notify"),
+        aep_envelope::LatticeNode {
+            action_path: String::from("output:notify"),
+            parents: vec![String::from("root:ping")],
+            agent_permission: vec![String::from("agent-uve")],
+            category: String::from("agent_action"),
+            wrap: String::new(),
+        },
+    );
+    aep_envelope::record_satisfied(&mut snap, "root:ping", "agent-uve");
+
+    for seq in 1..=3 {
+        let act = EnvelopeAction {
+            action_path: String::from("output:notify"),
+            agent_id: String::from("agent-uve"),
+            payload: serde_json::json!({ "msg": "ok" }),
+            tool: String::new(),
+            dest_dock: String::from("inference_engine"),
+            scene_id: String::from("scene-uve"),
+            agent_ts_ms: 10_000,
+            sequence_number: seq,
+            anomaly_score: 0.1,
+        };
+        let r = admit(&act, &snap);
+        if !r.allow {
+            return (
+                Step::fail(
+                    "12 unified validation envelope",
+                    format!("warmup output {seq} unexpectedly refused"),
+                ),
+                Step::fail(
+                    "12 unified validation envelope",
+                    String::from("pass path skipped after warmup failure"),
+                ),
+                false,
+            );
+        }
+        let plan = plan_apply(&r, &snap);
+        aep_envelope::apply_admit(&mut snap, &act, &plan);
+    }
+
+    let hostile = EnvelopeAction {
+        action_path: String::from("output:notify"),
+        agent_id: String::from("agent-uve"),
+        payload: serde_json::json!({ "bad\u{2014}key": "alpha, and beta" }),
+        tool: String::new(),
+        dest_dock: String::from("inference_engine"),
+        scene_id: String::from("scene-uve"),
+        agent_ts_ms: 10_000,
+        sequence_number: 3,
+        anomaly_score: f64::NAN,
+    };
+    let refuse_res = admit(&hostile, &snap);
+    let refuse_names = aep_envelope::closed_names(&refuse_res);
+    let refuse_chain = aep_evaluation_chain::project_from_admit(&refuse_res);
+    let refuse_ok = !refuse_res.allow
+        && !refuse_chain.allow
+        && refuse_chain.ledger.len() == aep_evaluation_chain::CHAIN_STEP_COUNT
+        && refuse_names.contains("rate.session")
+        && refuse_names.contains("rego.output_ceiling")
+        && refuse_names.contains("causal.sequence")
+        && refuse_names.contains("forecast.anomaly")
+        && refuse_names.contains("gap.writing");
+
+    let refuse_step = if refuse_ok {
+        Step::refuse(
+            "12 unified validation envelope",
+            format!(
+                "refused {} walls in one pass (rate.session, rego.output_ceiling, causal.sequence, forecast.anomaly, gap.writing) and projected {}-row evaluation-chain ledger",
+                refuse_res.closed.len(),
+                refuse_chain.ledger.len()
+            ),
+        )
+    } else {
+        Step::fail(
+            "12 unified validation envelope",
+            format!("expected 5 closed walls, got {:?}", refuse_names),
+        )
+    };
+
+    snap.bridge_ts_ms = 70_001;
+    let now = snap.bridge_ts_ms;
+    aep_envelope::pulse_beat_reset(&mut snap, now);
+    let clean = EnvelopeAction {
+        action_path: String::from("output:notify"),
+        agent_id: String::from("agent-uve"),
+        payload: serde_json::json!({ "msg": "post-reset clean output" }),
+        tool: String::new(),
+        dest_dock: String::from("inference_engine"),
+        scene_id: String::from("scene-uve"),
+        agent_ts_ms: now,
+        sequence_number: 4,
+        anomaly_score: 0.2,
+    };
+    let pass_res = admit(&clean, &snap);
+    let pass_chain = aep_evaluation_chain::project_from_admit(&pass_res);
+    let pass_plan = plan_apply(&pass_res, &snap);
+    aep_envelope::apply_admit(&mut snap, &clean, &pass_plan);
+    let pass_ok = pass_res.allow
+        && pass_chain.allow
+        && pass_chain.closed.is_empty()
+        && pass_chain.ledger.len() == aep_evaluation_chain::CHAIN_STEP_COUNT
+        && snap.simultaneous_outputs == 1;
+
+    let pass_step = if pass_ok {
+        Step::pass(
+            "12 unified validation envelope",
+            format!(
+                "pulse_beat_reset reopened rate.session and rego.output_ceiling; seq=4 passed all {} core walls with 15-row evaluation-chain projection",
+                pass_res.open.len()
+            ),
+        )
+    } else {
+        Step::fail(
+            "12 unified validation envelope",
+            format!(
+                "pass path failed: closed={:?}",
+                aep_envelope::closed_names(&pass_res)
+            ),
+        )
+    };
+
+    (refuse_step, pass_step, refuse_ok && pass_ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1820,5 +1975,23 @@ mod tests {
             "refuse={:?} pass={:?}",
             refuse_step.lines, pass_step.lines
         );
+    }
+
+    #[test]
+    fn unified_validation_envelope_stage_refuses_multi_wall_and_passes_after_pulse_reset() {
+        let (refuse_step, pass_step, ok) = unified_validation_envelope_stage();
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(refuse_step
+            .lines
+            .iter()
+            .any(|l| l.contains("15-row evaluation-chain ledger")));
+        assert!(pass_step
+            .lines
+            .iter()
+            .any(|l| l.contains("passed all 15 core walls")));
     }
 }

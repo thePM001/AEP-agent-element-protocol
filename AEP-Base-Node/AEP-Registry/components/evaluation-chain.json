@@ -4,13 +4,15 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/evaluation-chain/",
-  "description": "Rust meet of 15 walls. Live admit is collect-all AND. TypeScript runner is removed.",
+  "description": "Derived 15-row evaluation-chain ledger projected from Unified Validation Envelope AdmitResult. Live admit is collect-all AND.",
   "requires": [
+    "envelope",
     "policy-engine"
   ],
   "capabilities": [
     "eval:chain",
     "eval:meet",
+    "eval:project-from-admit",
     "eval:step-activation"
   ],
   "actions": [],

@@ -358,6 +358,7 @@ fn later_frames_keep_the_agentmesh_identity_of_the_agent() {
     );
     assert!(resp1.ok, "{:?}", resp1.error);
 
+    let second_payload = admit_ok_payload_seq(2);
     let (_frame2, second) = build_test_frame(
         &rt,
         "ch-keep",
@@ -365,7 +366,7 @@ fn later_frames_keep_the_agentmesh_identity_of_the_agent() {
         "sess-1",
         DockingPort::ValidationEngine,
         "dynaep-action-lattice",
-        admit_ok_payload(),
+        &second_payload,
         2,
     );
     let resp2 = through_pulse_presented(

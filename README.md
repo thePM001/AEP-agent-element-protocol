@@ -36,7 +36,7 @@ flowchart LR
   U --> C
   C --> D[Dock of the Base Node 01]
   D --> T[Base Node Pulse 10 freezes and waits 1000 ms]
-  T --> E[One Validation Envelope 03]
+  T --> E[Unified Validation Envelope 03]
   E --> A[Admit Gate 04 with Scanners 12 and GAP policy 06]
   A --> R[Ledger row then the allowed action]
 ```
@@ -46,7 +46,7 @@ flowchart LR
 3. A component of this tree sends the capsule straight to a dock, a socket of the Base Node (01). An external system hands its work to UCB (02), which checks the task contract and seals the capsule for it.
 4. The dock verifies the seal, the age of the capsule and that the same bytes were not sent before. A plain message without a seal is refused and logged.
 5. The Base Node Pulse (10) freezes the clock when the capsule arrives and keeps the capsule for 1000 ms.
-6. The proposal enters the One Validation Envelope (03), which collects 15 walls. A wall is one named check with an open or closed result.
+6. The proposal enters the Unified Validation Envelope (03), which collects 15 walls. A wall is one named check with an open or closed result.
 7. The Admit Gate (04) judges every wall in one pass, together with the result of the Scanners (12) and the written GAP policy (06). The order of the walls does not change the answer and a missing answer counts as deny.
 8. A deny lists every closed wall with its reason. A retry must seal a new capsule.
 9. On allow the Base Node first writes a row to its runtime ledger, the SQLite lattice log. It then applies the action. The CAW (11) runs each host command of an agent inside its own gVisor sandbox, see section 11.
@@ -68,7 +68,7 @@ flowchart TB
   subgraph KERNEL[Kernel]
     C01[01 AEP Base Node]
     C10[10 Base Node Pulse]
-    C03[03 One Validation Envelope]
+    C03[03 Unified Validation Envelope]
     C04[04 Admit Gate]
   end
   subgraph POLICY[Policy and content]
@@ -113,7 +113,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 |----|-----------|-----------|---------|------------|-------------|--------|
 | 01 | AEP Base Node | Active - Hardening | 80 % | The local governance kernel that opens every sealed capsule, judges it and applies only the allowed action | `AEP-Base-Node/` | [README](AEP-Base-Node/README.md) |
 | 02 | UCB | Active - Partial | 65 % | The Universal Connect Bridge, the airlock through which the work of an external system reaches the Base Node as a sealed capsule | `AEP-Base-Node/AEP-Docks/ucb/` | [README](AEP-Base-Node/AEP-Docks/ucb/README.md) |
-| 03 | One Validation Envelope | Active - Partial | 70 % | The one container in which every validation target of an action is checked in a single pass | `AEP-Components/envelope/` | [README](AEP-Components/envelope/README.md) |
+| 03 | Unified Validation Envelope | Active - Hardening | 92 % | The single container in which every validation target of an action is checked in a single pass | `AEP-Components/envelope/` | [README](AEP-Components/envelope/README.md) |
 | 04 | Admit Gate | Active - Partial | 70 % | The pass in which every wall of an action is collected and judged together, with deny as the default | `AEP-Components/admit/` | [README](AEP-Components/admit/README.md) |
 | 05 | Graph Engine | Active - Hardening | 86 % | The workflow runner behind every run, with parallel joins and hash-chained checkpoints after each node | `AEP-Components/graph-engine/` | [README](AEP-Components/graph-engine/README.md) |
 | 06 | GAP | Active - Partial | 65 % | Governed Agentic Programming, the instruction language of every policy and agent profile | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
@@ -228,7 +228,7 @@ flowchart LR
 
 **Run and test:** `cargo build --release -p aep-ucb` and `cargo test -p aep-ucb`. The component README has the detail: [`AEP-Base-Node/AEP-Docks/ucb/README.md`](AEP-Base-Node/AEP-Docks/ucb/README.md).
 
-## 03 / One Validation Envelope
+## 03 / Unified Validation Envelope
 
 **What it is:** The envelope is the one container for everything the kernel checks about an action. All checks see the same frozen snapshot and run in a single pass, so no rule can depend on the order of another rule.
 
@@ -241,7 +241,7 @@ flowchart LR
 
 **What ships in 2.9:** The crate `aep-envelope` evaluates 15 walls for each action: membership and parents in the action lattice, agent permission, writing, scene, time, channel dock, session rate, the scanner result, three policy walls, covenant tools, causal sequence and the anomaly forecast. A missing scene, timestamp or sequence number closes a wall. The crate `aep-evaluation-chain` derives a record of 15 named rows from the same evaluation for a later reader.
 
-**Readiness vs plan:** Active - Partial (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rust 15-wall envelope is live; rate.session and output ceiling enforcement, negative sequence handling, JS-to-Rust parity and evaluation-chain runtime wiring remain open.
+**Readiness vs plan:** Active - Hardening (92 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust `aep-envelope` and zero-subprocess JavaScript `lib/admit.mjs` enforce all 15 walls with shared golden conformance vectors, sliding-window `rate.session`, live `rego.output_ceiling` with Base Node pulse resets, serde-true `gap.writing`, strict monotonic `causal.sequence`, non-finite `forecast.anomaly` closure, live `aep-evaluation-chain` 15-row projection, expanded CLI, JS-aware source gates, TLC-verified `UnifiedValidationEnvelope.tla.md` and an `end-to-end-run` stage.
 
 **Where it lives:** [`AEP-Components/envelope/`](AEP-Components/envelope/), plus `AEP-Components/envelope-walls/`, `AEP-Components/evaluation-chain/` and `AEP-Components/unbound-field-close/`.
 
@@ -638,7 +638,7 @@ Manifest: `AEP-Components/conformance/tests/manifest.json`. Every listed check r
 |-----|-------|
 | [`AEP-Base-Node/README.md`](AEP-Base-Node/README.md) | 01 AEP Base Node: kernel, docks, outbound request and operator guide |
 | [`AEP-Base-Node/AEP-Docks/ucb/README.md`](AEP-Base-Node/AEP-Docks/ucb/README.md) | 02 UCB: foreign attach, task manifest and HTTP interface |
-| [`AEP-Components/envelope/README.md`](AEP-Components/envelope/README.md) | 03 One Validation Envelope: the 15 walls and the derived record |
+| [`AEP-Components/envelope/README.md`](AEP-Components/envelope/README.md) | 03 Unified Validation Envelope: the 15 walls and the derived record |
 | [`AEP-Components/admit/README.md`](AEP-Components/admit/README.md) | 04 Admit Gate: collect-all judgement and wall families |
 | [`AEP-Components/graph-engine/README.md`](AEP-Components/graph-engine/README.md) | 05 Graph Engine: workflow runner and checkpoints |
 | [`AEP-Components/gap/README.md`](AEP-Components/gap/README.md) | 06 GAP: language, compile pipeline and CAW profile authoring |

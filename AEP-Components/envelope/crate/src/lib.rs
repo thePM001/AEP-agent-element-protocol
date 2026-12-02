@@ -1,16 +1,16 @@
-//! AEP 2.9 Envelope Admit: order-independent wall meet.
-//! Evaluation is pure. Apply mutates snapshot state after Admit.
+//! AEP 2.9 Unified Validation Envelope Admit: order-independent 15-wall collect-all meet.
+//! Evaluation is pure. Apply mutates snapshot state only after Admit allows.
 //! Agent permission is agent_permission.
-//! Empty lattice closes dag.membership and gap.agent_permission. Do not reopen the earlier law change.
-//! Unbound scene, channel, time and sequence close. dest_dock may bind from the opened frame docking port. Missing scene_id, timestamps or sequence_number is Deny. Do not reopen the earlier law change or the earlier law change.
-//! Max_drift_ms stays 50 against the frozen seal snapshot. Do not set max_drift_ms to 1000 as the pulse length.
-//! Partition satisfied_actions by agent or session so parent closure cannot leak across agents.
-//! One Admit function and one id vocabulary. extra_walls is AdmitWall. Drop conversion from a second admit_collect_all.
-//! LatticeNode.wrap binds policy-system GAP walls. writing and security stay always-on. Do not reopen the earlier law change.
-//! Wall_forecast uses live anomaly_score only. Cached forecast score is not a wall verdict. Attractors do not skip Admit. Do not reopen the earlier law change.
+//! Empty lattice closes dag.membership, gap.agent_permission and rego.restricted.
+//! Unbound scene, channel, time and sequence close. dest_dock may bind from the opened frame docking port.
+//! Max_drift_ms remains 50 against the frozen seal snapshot. Do not set max_drift_ms to 1000 as the pulse length.
+//! Partition satisfied_actions, causal sequence and session rate windows by session and agent.
+//! One Admit function and one id vocabulary. extra_walls preserves family (defaulting to dock when empty).
+//! LatticeNode.wrap binds policy-system GAP walls. Writing walls default to active even under JSON deserialization.
+//! Wall_forecast uses live anomaly_score only and closes on non-finite or negative values.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod lattice_yaml;
 mod seq_walls;
 pub use aep_admit::{
@@ -22,11 +22,31 @@ pub use lattice_yaml::{
     load_lattice_gap, load_lattice_gap_file, load_lattice_yaml, load_lattice_yaml_file,
     snapshot_from_nodes, EnvelopeError, LATTICE_GAP_KIND,
 };
+pub use seq_walls::causal_seq_key;
 
-// the public kernel type set is defined once in aep-kernel-types.
-// EnvelopeAction stays as an alias so no caller changes and no second definition exists.
+// The public kernel type set is defined once in aep-kernel-types.
+// EnvelopeAction remains as an alias so no caller changes and no second definition exists.
 pub use aep_kernel_types::{AdmitResult, Envelope};
 pub type EnvelopeAction = aep_kernel_types::Envelope;
+
+/// Canonical 15 core wall identifiers of the Unified Validation Envelope (sorted).
+pub const CORE_WALL_IDS: [&str; 15] = [
+    "causal.sequence",
+    "channel.dock",
+    "covenant.tools",
+    "dag.membership",
+    "dag.parents",
+    "forecast.anomaly",
+    "gap.agent_permission",
+    "gap.writing",
+    "rate.session",
+    "rego.forbidden_seq",
+    "rego.output_ceiling",
+    "rego.restricted",
+    "scanner.bundle",
+    "scene.membership",
+    "time.authority",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Snapshot {
@@ -39,12 +59,11 @@ pub struct Snapshot {
     /// Session partition. Empty keeps agent keys without a session prefix.
     #[serde(default)]
     pub session_id: String,
-    /// Retired session admit counter. Kept for snapshot compatibility.
-    /// Admit never counts into it and no wall reads it, so no count of admitted writes
-    /// closes a session. The per-second event_rate that the pulse decays is the rate limit.
+    /// Retired monotonic session admit counter kept only for snapshot wire compatibility.
+    /// Live rate.session enforcement uses the sliding-window session_rate_timestamps map.
     #[serde(default)]
     pub actions_last_minute: u32,
-    /// Retired with actions_last_minute. Read by no wall.
+    /// Retired with actions_last_minute. Live rate.session reads session_rate_max.
     #[serde(default = "default_max_actions")]
     pub max_actions_per_minute: u32,
     #[serde(default)]
@@ -57,18 +76,39 @@ pub struct Snapshot {
     pub allowed_docks: BTreeSet<String>,
     #[serde(default)]
     pub simultaneous_outputs: u32,
+    #[serde(default = "default_max_simultaneous_outputs")]
+    pub max_simultaneous_outputs: u32,
     #[serde(default)]
     pub event_rate: u32,
     #[serde(default = "default_event_rate_max")]
     pub event_rate_max: u32,
+    /// Sliding-window length (ms) for rate.session enforcement.
+    #[serde(default = "default_session_rate_window_ms")]
+    pub session_rate_window_ms: i64,
+    /// Maximum admitted actions per (session_id, agent_id) within session_rate_window_ms.
+    #[serde(default = "default_session_rate_max")]
+    pub session_rate_max: u32,
+    /// Sliding-window timestamps per (session_id, agent_id) key, pruned on window advance and beat reset.
+    #[serde(default)]
+    pub session_rate_timestamps: HashMap<String, Vec<i64>>,
     #[serde(default)]
     pub forbid_tools: BTreeSet<String>,
     #[serde(default)]
     pub permit_tools: BTreeSet<String>,
     #[serde(default)]
     pub scanner_needles: Vec<String>,
+    /// Typed Component 12 scanner findings bound directly into scanner.bundle.
     #[serde(default)]
+    pub scanner_findings: Vec<String>,
+    /// When true, an unconfigured scanner (empty needles and empty findings) closes scanner.bundle.
+    #[serde(default)]
+    pub require_scanner_bundle: bool,
+    /// Writing wall scan toggle. Defaults to true under both Default and JSON serde deserialization.
+    #[serde(default = "default_true")]
     pub gap_scan_payload: bool,
+    /// True only when an upstream live dock has verified UCM receipt signatures via ucm_claims::text_view.
+    #[serde(default)]
+    pub trusted_ucm_receipts: bool,
     #[serde(default = "default_future")]
     pub max_future_ms: i64,
     #[serde(default)]
@@ -80,8 +120,20 @@ pub struct Snapshot {
     /// Forensic telemetry. wall_forecast must not read this field.
     #[serde(default)]
     pub forecast_cached_score: f64,
+    /// Lattice-extensible output actions subject to rego.output_ceiling alongside the built-in set.
+    #[serde(default)]
+    pub extra_output_actions: BTreeSet<String>,
+    /// Lattice-extensible critical actions requiring explicit agent permission in rego.restricted.
+    #[serde(default)]
+    pub extra_critical_actions: BTreeSet<String>,
+    /// Lattice-extensible forbidden (parent, child) pairs for rego.forbidden_seq.
+    #[serde(default)]
+    pub extra_forbidden_pairs: Vec<(String, String)>,
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_max_actions() -> u32 {
     200
 }
@@ -100,6 +152,15 @@ fn default_anom() -> f64 {
 fn default_event_rate_max() -> u32 {
     200
 }
+fn default_max_simultaneous_outputs() -> u32 {
+    3
+}
+fn default_session_rate_window_ms() -> i64 {
+    60_000
+}
+fn default_session_rate_max() -> u32 {
+    200
+}
 
 impl Default for Snapshot {
     fn default() -> Self {
@@ -109,23 +170,33 @@ impl Default for Snapshot {
             satisfied_actions: BTreeSet::new(),
             session_id: String::new(),
             actions_last_minute: 0,
-            max_actions_per_minute: 200,
+            max_actions_per_minute: default_max_actions(),
             bridge_ts_ms: 0,
-            max_drift_ms: 50,
-            max_age_ms: 5000,
+            max_drift_ms: default_drift(),
+            max_age_ms: default_age(),
             allowed_docks: BTreeSet::new(),
             simultaneous_outputs: 0,
+            max_simultaneous_outputs: default_max_simultaneous_outputs(),
             event_rate: 0,
-            event_rate_max: 200,
+            event_rate_max: default_event_rate_max(),
+            session_rate_window_ms: default_session_rate_window_ms(),
+            session_rate_max: default_session_rate_max(),
+            session_rate_timestamps: HashMap::new(),
             forbid_tools: BTreeSet::new(),
             permit_tools: BTreeSet::new(),
             scanner_needles: Vec::new(),
+            scanner_findings: Vec::new(),
+            require_scanner_bundle: false,
             gap_scan_payload: true,
-            max_future_ms: 500,
+            trusted_ucm_receipts: false,
+            max_future_ms: default_future(),
             last_seq_by_agent: HashMap::new(),
             forecast_require_approval: false,
-            forecast_anomaly_threshold: 3.0,
+            forecast_anomaly_threshold: default_anom(),
             forecast_cached_score: 0.0,
+            extra_output_actions: BTreeSet::new(),
+            extra_critical_actions: BTreeSet::new(),
+            extra_forbidden_pairs: Vec::new(),
         }
     }
 }
@@ -180,6 +251,16 @@ pub fn agent_record_key(session_id: &str, agent_id: &str, path: &str) -> String 
     }
 }
 
+/// Partition key for per-session/per-agent sliding rate windows and causal sequence tracking.
+pub fn session_rate_key(session_id: &str, agent_id: &str) -> String {
+    let agt = agent_partition_id(agent_id);
+    if session_id.is_empty() {
+        format!("agt|{agt}")
+    } else {
+        format!("ses|{session_id}|agt|{agt}")
+    }
+}
+
 pub fn satisfied_record_key(snap: &Snapshot, path: &str, agent_id: &str) -> String {
     if is_system_path(snap, path) {
         system_record_key(&snap.session_id, path)
@@ -210,6 +291,20 @@ pub fn action_is_satisfied(snap: &Snapshot, path: &str, agent_id: &str) -> bool 
     parent_is_satisfied(snap, path, agent_id)
 }
 
+/// Reset per-beat kernel counters (event_rate and simultaneous_outputs) and prune expired
+/// sliding-window timestamps for rate.session against `now_ms`.
+pub fn pulse_beat_reset(snap: &mut Snapshot, now_ms: i64) {
+    snap.event_rate = 0;
+    snap.simultaneous_outputs = 0;
+    if snap.session_rate_window_ms > 0 && now_ms > 0 {
+        let cutoff = now_ms.saturating_sub(snap.session_rate_window_ms);
+        snap.session_rate_timestamps.retain(|_, bucket| {
+            bucket.retain(|&ts| ts >= cutoff && ts <= now_ms);
+            !bucket.is_empty()
+        });
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct LatticeNode {
     #[serde(default)]
@@ -231,33 +326,51 @@ pub struct ApplyPlan {
     pub ledger_allow: bool,
 }
 
-/// Reader of the one live closer. This entry carries no verdict of its own, it
-/// calls the one live closer with an empty extra wall set and returns its result.
+/// Reader of the one live closer. Calls admit_with_extra with an empty extra wall set.
 pub fn admit(action: &EnvelopeAction, snap: &Snapshot) -> AdmitResult {
     admit_with_extra(action, snap, Vec::new())
 }
 
-/// The one live admit closer. This is the only live function that decides traffic
-/// and returns the admit result that every other caller reads.
-/// Envelope walls plus extra dock walls. AND of every closed wall.
-/// Extra walls keep AdmitWall id. Do not convert extra_walls from a second admit_collect_all.
+/// The one live admit closer for the Unified Validation Envelope.
+/// Evaluates all 15 core walls plus extra walls in one collect-all pass.
+/// Extra walls preserve their original family (falling back to "dock" only when empty).
+/// Colliding wall IDs merge with DENY-on-miss conjunction (closed always overrides open).
 pub fn admit_with_extra(
     action: &EnvelopeAction,
     snap: &Snapshot,
     extra: Vec<AdmitWall>,
 ) -> AdmitResult {
-    let mut walls = all_walls(action, snap);
-    for w in extra {
-        walls.push(AdmitWall {
-            id: w.id,
-            family: String::from("dock"),
-            closed: w.closed,
-            reason: w.reason,
-        });
+    let core = all_walls(action, snap);
+    let mut by_id: BTreeMap<String, AdmitWall> = BTreeMap::new();
+    for w in core {
+        by_id.insert(w.id.clone(), w);
     }
-    walls.sort_by(|a, b| a.id.cmp(&b.id));
-    // The one collect all shape lives in the kernel type crate, so the allow rule has
-    // one definition site and every closer reads that result.
+    for mut w in extra {
+        if w.family.is_empty() {
+            w.family = String::from("dock");
+        }
+        match by_id.get_mut(&w.id) {
+            Some(existing) => {
+                if w.closed {
+                    if existing.closed {
+                        if !w.reason.is_empty() && !existing.reason.contains(&w.reason) {
+                            if !existing.reason.is_empty() {
+                                existing.reason.push_str("; ");
+                            }
+                            existing.reason.push_str(&w.reason);
+                        }
+                    } else {
+                        existing.closed = true;
+                        existing.reason = w.reason;
+                    }
+                }
+            }
+            None => {
+                by_id.insert(w.id.clone(), w);
+            }
+        }
+    }
+    let walls: Vec<AdmitWall> = by_id.into_values().collect();
     AdmitResult::from_walls(&walls)
 }
 
@@ -282,7 +395,6 @@ pub fn apply(snap: &mut Snapshot, plan: &ApplyPlan) {
 }
 
 fn wall(id: &str, family: &str, open: bool, reason: &str) -> AdmitWall {
-    // the wall row is the kernel AdmitWall, not a local copy.
     AdmitWall::verdict(id, family, open, reason)
 }
 
@@ -408,11 +520,16 @@ fn wall_agent_permission(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall 
     }
 }
 
-/// The payload without its signed UCM receipts. A receipt carries a program in code form,
-/// such as money[EUR], which the prose rules would refuse. The live dock writing walls read
-/// receipts through ucm_claims::text_view: what the agent chose in a receipt from a
-/// trusted node and the whole of any other receipt. This gate leaves them to that reader.
-fn without_ucm_receipts(payload: &serde_json::Value) -> std::borrow::Cow<'_, serde_json::Value> {
+/// Strip UCM receipts only when the upstream dock has verified receipt provenance
+/// (trusted_ucm_receipts = true). Standalone calls scan the entire payload so
+/// forged unverified text under /ucm/receipts cannot bypass gap.writing.
+fn without_ucm_receipts<'a>(
+    payload: &'a serde_json::Value,
+    trusted: bool,
+) -> std::borrow::Cow<'a, serde_json::Value> {
+    if !trusted {
+        return std::borrow::Cow::Borrowed(payload);
+    }
     const RECEIPTS: &[&str] = &["/ucm/receipts", "/raw/ucm/receipts"];
     if RECEIPTS.iter().all(|p| payload.pointer(p).is_none()) {
         return std::borrow::Cow::Borrowed(payload);
@@ -431,21 +548,26 @@ fn wall_gap(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
         return wall("gap.writing", "gap", true, "gap scan off");
     }
     let mut texts = Vec::new();
-    collect_strings(&without_ucm_receipts(&action.payload), &mut texts);
+    let payload_view = without_ucm_receipts(&action.payload, snap.trusted_ucm_receipts);
+    collect_strings(&payload_view, &mut texts);
     texts.push(action.action_path.clone());
+    let mut all_closed: BTreeSet<String> = BTreeSet::new();
     for t in &texts {
-        // The writing family lives in one compiled wall set. This gate reads it and
-        // keeps no matcher of its own.
-        let closed: Vec<String> = aep_admit::compile_writing_walls(t)
-            .into_iter()
-            .filter(|w| w.closed)
-            .map(|w| w.id)
-            .collect();
-        if !closed.is_empty() {
-            let mut reason = String::from("writing wall closed in payload: ");
-            reason.push_str(&closed.join(","));
-            return wall("gap.writing", "gap", false, &reason);
+        // The writing family lives in one compiled wall set. Collect every closed wall across all fields.
+        for w in aep_admit::compile_writing_walls(t) {
+            if w.closed {
+                all_closed.insert(w.id);
+            }
         }
+    }
+    if !all_closed.is_empty() {
+        let joined: Vec<String> = all_closed.into_iter().collect();
+        return wall(
+            "gap.writing",
+            "gap",
+            false,
+            &format!("writing wall closed in payload: {}", joined.join(",")),
+        );
     }
     wall("gap.writing", "gap", true, "writing ok")
 }
@@ -459,7 +581,8 @@ fn collect_strings(v: &serde_json::Value, out: &mut Vec<String>) {
             }
         }
         serde_json::Value::Object(m) => {
-            for x in m.values() {
+            for (k, x) in m {
+                out.push(k.clone());
                 collect_strings(x, out);
             }
         }
@@ -498,24 +621,26 @@ fn wall_time(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if action.agent_ts_ms < 0 || snap.bridge_ts_ms < 0 {
         return wall("time.authority", "time", false, "negative timestamps");
     }
+    if snap.max_drift_ms < 0 || snap.max_age_ms < 0 || snap.max_future_ms < 0 {
+        return wall("time.authority", "time", false, "negative temporal bound");
+    }
+    let mut reasons = Vec::new();
     let drift = action
         .agent_ts_ms
         .saturating_sub(snap.bridge_ts_ms)
         .saturating_abs();
     if drift > snap.max_drift_ms {
-        return wall(
-            "time.authority",
-            "time",
-            false,
-            &format!("drift {} exceeds {}", drift, snap.max_drift_ms),
-        );
+        reasons.push(format!("drift {} exceeds {}", drift, snap.max_drift_ms));
     }
     let age = snap.bridge_ts_ms.saturating_sub(action.agent_ts_ms);
     if age > snap.max_age_ms {
-        return wall("time.authority", "time", false, "stale event");
+        reasons.push(String::from("stale event"));
     }
     if action.agent_ts_ms > snap.bridge_ts_ms.saturating_add(snap.max_future_ms) {
-        return wall("time.authority", "time", false, "future stamp");
+        reasons.push(String::from("future stamp"));
+    }
+    if !reasons.is_empty() {
+        return wall("time.authority", "time", false, &reasons.join("; "));
     }
     wall("time.authority", "time", true, "time ok")
 }
@@ -544,24 +669,100 @@ fn wall_channel(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     }
 }
 
-/// The rate.session wall no longer caps a session. It closed on a
-/// counter that only counted up, so a Base Node refused every write after 200 admits.
-/// The wall row is kept so wall lists and their order do not change.
-fn wall_rate(_action: &EnvelopeAction, _snap: &Snapshot) -> AdmitWall {
-    wall("rate.session", "rate", true, "no session admit cap")
+/// Sliding-window per-session and per-agent rate limit wall.
+/// Expired timestamps fall out of the window cleanly so long-lived healthy sessions
+/// never experience monotonic lifetime lockouts while burst floods close rate.session.
+fn wall_rate(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
+    if snap.session_rate_window_ms <= 0 || snap.session_rate_max == 0 {
+        return wall(
+            "rate.session",
+            "rate",
+            false,
+            "invalid session rate configuration",
+        );
+    }
+    let key = session_rate_key(&snap.session_id, &action.agent_id);
+    let active = match snap.session_rate_timestamps.get(&key) {
+        Some(ts_list) => {
+            if snap.bridge_ts_ms > 0 {
+                let cutoff = snap
+                    .bridge_ts_ms
+                    .saturating_sub(snap.session_rate_window_ms);
+                ts_list
+                    .iter()
+                    .filter(|&&ts| ts >= cutoff && ts <= snap.bridge_ts_ms)
+                    .count()
+            } else {
+                ts_list.len()
+            }
+        }
+        None => 0,
+    };
+    if active >= snap.session_rate_max as usize {
+        wall(
+            "rate.session",
+            "rate",
+            false,
+            &format!(
+                "session rate {} reached cap {} in {} ms",
+                active, snap.session_rate_max, snap.session_rate_window_ms
+            ),
+        )
+    } else {
+        wall("rate.session", "rate", true, "session rate open")
+    }
+}
+
+fn normalize_scan_text(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&ch| {
+            !matches!(
+                ch,
+                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+            )
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn wall_scanner(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
-    if snap.scanner_needles.is_empty() {
-        return wall("scanner.bundle", "scanner", true, "no needles");
+    if snap.require_scanner_bundle
+        && snap.scanner_needles.is_empty()
+        && snap.scanner_findings.is_empty()
+    {
+        return wall(
+            "scanner.bundle",
+            "scanner",
+            false,
+            "scanner bundle unconfigured",
+        );
     }
-    let blob = action.payload.to_string().to_lowercase();
-    for n in &snap.scanner_needles {
-        if blob.contains(&n.to_lowercase()) {
-            return wall("scanner.bundle", "scanner", false, &format!("needle {}", n));
+    let mut hits: BTreeSet<String> = BTreeSet::new();
+    for finding in &snap.scanner_findings {
+        let trimmed = finding.trim();
+        if !trimmed.is_empty() {
+            hits.insert(format!("finding:{trimmed}"));
         }
     }
-    wall("scanner.bundle", "scanner", true, "clean")
+    if !snap.scanner_needles.is_empty() {
+        let blob = normalize_scan_text(&action.payload.to_string());
+        for n in &snap.scanner_needles {
+            let norm = normalize_scan_text(n);
+            if !norm.is_empty() && blob.contains(&norm) {
+                hits.insert(format!("needle {n}"));
+            }
+        }
+    }
+    if !hits.is_empty() {
+        let joined: Vec<String> = hits.into_iter().collect();
+        return wall("scanner.bundle", "scanner", false, &joined.join("; "));
+    }
+    if snap.scanner_needles.is_empty() && snap.scanner_findings.is_empty() {
+        wall("scanner.bundle", "scanner", true, "no needles")
+    } else {
+        wall("scanner.bundle", "scanner", true, "clean")
+    }
 }
 
 fn critical_actions() -> HashSet<&'static str> {
@@ -570,7 +771,7 @@ fn critical_actions() -> HashSet<&'static str> {
         .collect()
 }
 
-fn output_actions() -> HashSet<&'static str> {
+fn default_output_actions() -> HashSet<&'static str> {
     [
         "output:notify",
         "output:ui_mutation",
@@ -579,6 +780,18 @@ fn output_actions() -> HashSet<&'static str> {
     ]
     .into_iter()
     .collect()
+}
+
+/// True when `action_path` counts toward `rego.output_ceiling`.
+pub fn is_output_action(snap: &Snapshot, action_path: &str) -> bool {
+    if default_output_actions().contains(action_path)
+        || snap.extra_output_actions.contains(action_path)
+    {
+        return true;
+    }
+    snap.lattice_nodes
+        .get(action_path)
+        .is_some_and(|n| n.category == "output_action")
 }
 
 fn forbidden_pairs() -> Vec<(&'static str, &'static str)> {
@@ -595,12 +808,19 @@ fn forbidden_pairs() -> Vec<(&'static str, &'static str)> {
 
 fn wall_restricted_rego(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if snap.lattice_nodes.is_empty() {
-        return wall("rego.restricted", "rego", true, "no lattice");
+        return wall(
+            "rego.restricted",
+            "rego",
+            false,
+            "empty lattice closes restricted rego",
+        );
     }
     if !snap.lattice_nodes.contains_key(&action.action_path) {
         return wall("rego.restricted", "rego", false, "path not in lattice");
     }
-    if critical_actions().contains(action.action_path.as_str()) {
+    let is_critical = critical_actions().contains(action.action_path.as_str())
+        || snap.extra_critical_actions.contains(&action.action_path);
+    if is_critical {
         let node = snap.lattice_nodes.get(&action.action_path);
         let listed = match node {
             Some(n) => n
@@ -618,33 +838,47 @@ fn wall_restricted_rego(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             );
         }
     }
-    if snap.event_rate >= snap.event_rate_max {
+    if snap.event_rate_max == 0 || snap.event_rate >= snap.event_rate_max {
         return wall("rego.restricted", "rego", false, "event rate closed");
     }
     wall("rego.restricted", "rego", true, "restricted fragment open")
 }
 
 fn wall_forbidden_seq(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
+    let mut hits: Vec<String> = Vec::new();
     for (parent, child) in forbidden_pairs() {
         if action.action_path == child && parent_is_satisfied(snap, parent, &action.agent_id) {
-            return wall(
-                "rego.forbidden_seq",
-                "rego",
-                false,
-                &format!("{} then {}", parent, child),
-            );
+            hits.push(format!("{parent} then {child}"));
         }
+    }
+    for (parent, child) in &snap.extra_forbidden_pairs {
+        if action.action_path == *child && parent_is_satisfied(snap, parent, &action.agent_id) {
+            let entry = format!("{parent} then {child}");
+            if !hits.contains(&entry) {
+                hits.push(entry);
+            }
+        }
+    }
+    if !hits.is_empty() {
+        hits.sort();
+        return wall("rego.forbidden_seq", "rego", false, &hits.join("; "));
     }
     wall("rego.forbidden_seq", "rego", true, "no forbidden sequence")
 }
 
 fn wall_output_ceiling(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
-    if output_actions().contains(action.action_path.as_str()) && snap.simultaneous_outputs > 3 {
+    if is_output_action(snap, &action.action_path)
+        && (snap.max_simultaneous_outputs == 0
+            || snap.simultaneous_outputs >= snap.max_simultaneous_outputs)
+    {
         wall(
             "rego.output_ceiling",
             "rego",
             false,
-            "simultaneous outputs exceed 3",
+            &format!(
+                "simultaneous outputs {} reached ceiling {}",
+                snap.simultaneous_outputs, snap.max_simultaneous_outputs
+            ),
         )
     } else {
         wall("rego.output_ceiling", "rego", true, "ceiling open")
@@ -697,6 +931,12 @@ mod tests {
         snap.lattice_nodes.extend([
             sample_node("root:ping", &[], &["*"], "system_event"),
             sample_node("action:write", &["root:ping"], &["agent-a"], "agent_action"),
+            sample_node(
+                "output:notify",
+                &["root:ping"],
+                &["agent-a"],
+                "agent_action",
+            ),
         ]);
         snap.satisfied_actions.insert("root:ping".into());
         snap.bridge_ts_ms = 1000;
@@ -739,6 +979,7 @@ mod tests {
         let r = admit(&act("action:write"), &snap);
         assert!(r.allow);
         assert!(r.closed.is_empty());
+        assert_eq!(r.open.len(), CORE_WALL_IDS.len());
     }
 
     #[test]
@@ -754,10 +995,9 @@ mod tests {
     #[test]
     fn dual_gap_and_agent_permission_both_listed() {
         let mut snap = base_snap();
-        snap.lattice_nodes
-            .get_mut("action:write")
-            .unwrap()
-            .agent_permission = vec!["agent-b".into()];
+        if let Some(node) = snap.lattice_nodes.get_mut("action:write") {
+            node.agent_permission = vec!["agent-b".into()];
+        }
         let mut a = act("action:write");
         a.payload = serde_json::json!({"text": "foo, and bar"});
         let r = admit(&a, &snap);
@@ -772,8 +1012,21 @@ mod tests {
     }
 
     #[test]
+    fn serde_snapshot_defaults_gap_scan_payload_to_true() {
+        let parsed: Result<Snapshot, _> = serde_json::from_str("{}");
+        let Ok(snap) = parsed else {
+            panic!("empty snapshot json must parse");
+        };
+        assert!(snap.gap_scan_payload);
+        assert_eq!(snap.max_simultaneous_outputs, 3);
+        assert_eq!(snap.session_rate_window_ms, 60_000);
+        assert_eq!(snap.session_rate_max, 200);
+    }
+
+    #[test]
     fn gap_writing_leaves_ucm_receipts_to_the_dock_reader() {
-        let snap = base_snap();
+        let mut snap = base_snap();
+        snap.trusted_ucm_receipts = true;
         let receipt =
             serde_json::json!({ "program": { "inputs": [{ "name": "p", "type": "money[EUR]" }] } });
         let mut a = act("action:write");
@@ -784,7 +1037,6 @@ mod tests {
             "receipt read as prose: {:?}",
             names
         );
-        // The rest of the payload is still read.
         a.payload =
             serde_json::json!({ "note": "Low RAM\u{2014}use cloud", "ucm": { "receipts": {} } });
         let names = closed_names(&admit(&a, &snap));
@@ -792,12 +1044,40 @@ mod tests {
     }
 
     #[test]
+    fn gap_writing_requires_trusted_ucm_receipts_and_scans_keys_and_values() {
+        let mut snap = base_snap();
+        let receipt =
+            serde_json::json!({ "program": { "inputs": [{ "name": "p", "type": "money[EUR]" }] } });
+        let mut a = act("action:write");
+        a.payload = serde_json::json!({
+            "total": "64.54",
+            "raw": { "ucm": { "receipts": { "/total": receipt, "/forged": "Low RAM\u{2014}use cloud" } } }
+        });
+        // Untrusted standalone envelope scans /raw/ucm/receipts and closes gap.writing.
+        assert!(closed_names(&admit(&a, &snap)).contains("gap.writing"));
+
+        // Upstream live dock with verified receipt provenance sets trusted_ucm_receipts = true.
+        snap.trusted_ucm_receipts = true;
+        a.payload = serde_json::json!({ "total": "64.54", "raw": { "ucm": { "receipts": { "/total": receipt } } } });
+        assert!(!closed_names(&admit(&a, &snap)).contains("gap.writing"));
+
+        // Object keys are scanned as well as values, and all closed rules are collected.
+        a.payload = serde_json::json!({ "bad\u{2014}key": "foo, and bar" });
+        let res = admit(&a, &snap);
+        let writing = res.closed.iter().find(|w| w.id == "gap.writing");
+        assert!(writing.is_some());
+        if let Some(w) = writing {
+            assert!(w.reason.contains("writing:no_em_dashes"));
+            assert!(w.reason.contains("writing:no_oxford_comma"));
+        }
+    }
+
+    #[test]
     fn shuffle_wall_order_same_closed_set() {
         let mut snap = base_snap();
-        snap.lattice_nodes
-            .get_mut("action:write")
-            .unwrap()
-            .agent_permission = vec!["agent-b".into()];
+        if let Some(node) = snap.lattice_nodes.get_mut("action:write") {
+            node.agent_permission = vec!["agent-b".into()];
+        }
         let mut a = act("action:write");
         a.payload = serde_json::json!({"text": "foo, or bar"});
         let first = closed_names(&admit(&a, &snap));
@@ -815,9 +1095,8 @@ mod tests {
         let plan = plan_apply(&r, &snap);
         assert!(!plan.increment_rate);
         let mut s2 = snap.clone();
-        let before = s2.actions_last_minute;
-        apply(&mut s2, &plan);
-        assert_eq!(before, s2.actions_last_minute);
+        apply_admit(&mut s2, &act("bogus:path"), &plan);
+        assert_eq!(snap, s2);
     }
 
     #[test]
@@ -835,13 +1114,14 @@ mod tests {
     #[test]
     fn session_admits_past_two_hundred_with_no_rate_wall() {
         let mut snap = base_snap();
-        let a = act("action:write");
-        for i in 0..1000 {
+        for i in 0..1000_i64 {
+            let mut a = act("action:write");
+            a.sequence_number = i + 1;
+            a.agent_ts_ms = snap.bridge_ts_ms;
             let r = admit(&a, &snap);
             assert!(r.allow, "admit {i} refused: {:?}", closed_names(&r));
             let plan = plan_apply(&r, &snap);
             apply(&mut snap, &plan);
-            // The pulse clears the per-second counter each beat.
             snap.event_rate = 0;
         }
         assert_eq!(snap.actions_last_minute, 0);
@@ -855,6 +1135,101 @@ mod tests {
         let r = admit(&act("action:write"), &snap);
         assert!(r.allow);
         assert!(!closed_names(&r).iter().any(|n| n.contains("rate.session")));
+    }
+
+    #[test]
+    fn sliding_window_rate_session_enforces_burst_and_allows_past_200_over_time() {
+        let mut snap = base_snap();
+        snap.session_rate_max = 3;
+        snap.session_rate_window_ms = 60_000;
+        for seq in 1..=3 {
+            let mut a = act("action:write");
+            a.sequence_number = seq;
+            let r = admit(&a, &snap);
+            assert!(r.allow, "admit {seq} refused: {:?}", closed_names(&r));
+            let plan = plan_apply(&r, &snap);
+            apply_admit(&mut snap, &a, &plan);
+        }
+        // Fourth action within the same 60 s window must close rate.session.
+        let mut burst = act("action:write");
+        burst.sequence_number = 4;
+        let denied = admit(&burst, &snap);
+        assert!(!denied.allow);
+        assert!(closed_names(&denied).contains("rate.session"));
+
+        // Advancing past the window (plus beat reset) reopens rate.session without lifetime lockout.
+        snap.bridge_ts_ms += 60_001;
+        let now = snap.bridge_ts_ms;
+        pulse_beat_reset(&mut snap, now);
+        burst.agent_ts_ms = now;
+        let allowed = admit(&burst, &snap);
+        assert!(
+            allowed.allow,
+            "post-window admit refused: {:?}",
+            closed_names(&allowed)
+        );
+    }
+
+    #[test]
+    fn output_ceiling_enforces_at_ceiling_and_resets_on_pulse_beat() {
+        let mut snap = base_snap();
+        snap.max_simultaneous_outputs = 3;
+        for seq in 1..=3 {
+            let mut a = act("output:notify");
+            a.sequence_number = seq;
+            let r = admit(&a, &snap);
+            assert!(r.allow, "output {seq} refused: {:?}", closed_names(&r));
+            let plan = plan_apply(&r, &snap);
+            apply_admit(&mut snap, &a, &plan);
+        }
+        assert_eq!(snap.simultaneous_outputs, 3);
+        let mut fourth = act("output:notify");
+        fourth.sequence_number = 4;
+        let denied = admit(&fourth, &snap);
+        assert!(!denied.allow);
+        assert!(closed_names(&denied).contains("rego.output_ceiling"));
+
+        let now = snap.bridge_ts_ms;
+        pulse_beat_reset(&mut snap, now);
+        assert_eq!(snap.simultaneous_outputs, 0);
+        assert!(admit(&fourth, &snap).allow);
+    }
+
+    #[test]
+    fn scanner_bundle_collects_all_hits_with_zero_width_normalization() {
+        let mut snap = base_snap();
+        snap.scanner_needles = vec![String::from("secret_one"), String::from("secret_two")];
+        snap.scanner_findings = vec![String::from("pii.ssn")];
+        let mut a = act("action:write");
+        a.payload = serde_json::json!({
+            "msg": "sec\u{200B}ret_one and SECRET\u{FEFF}_TWO"
+        });
+        let r = admit(&a, &snap);
+        assert!(!r.allow);
+        let sw = r.closed.iter().find(|w| w.id == "scanner.bundle");
+        assert!(sw.is_some());
+        if let Some(w) = sw {
+            assert!(w.reason.contains("finding:pii.ssn"));
+            assert!(w.reason.contains("needle secret_one"));
+            assert!(w.reason.contains("needle secret_two"));
+        }
+    }
+
+    #[test]
+    fn admit_with_extra_preserves_family_and_denies_on_id_collision() {
+        let snap = base_snap();
+        let extra = vec![
+            AdmitWall::verdict("budget.window", "budget", false, "cap reached"),
+            AdmitWall::verdict("dag.membership", "dock", false, "override close"),
+        ];
+        let r = admit_with_extra(&act("action:write"), &snap, extra);
+        assert!(!r.allow);
+        let budget = r.closed.iter().find(|w| w.id == "budget.window");
+        assert!(budget.is_some());
+        if let Some(b) = budget {
+            assert_eq!(b.family, "budget");
+        }
+        assert!(closed_names(&r).contains("dag.membership"));
     }
 
     #[test]
@@ -894,6 +1269,19 @@ mod tests {
     }
 
     #[test]
+    fn causal_regression_and_replay_close() {
+        let mut snap = base_snap();
+        snap.last_seq_by_agent.insert("agent-a".into(), 5);
+        for seq in [2, 5] {
+            let mut a = act("action:write");
+            a.sequence_number = seq;
+            let r = admit(&a, &snap);
+            assert!(!r.allow);
+            assert!(closed_names(&r).contains("causal.sequence"));
+        }
+    }
+
+    #[test]
     fn forecast_approval_closes() {
         let mut snap = base_snap();
         snap.forecast_require_approval = true;
@@ -918,21 +1306,27 @@ mod tests {
         assert!(!closed_names(&r).contains("forecast.anomaly"));
     }
 
-    /// A production file of this crate, read through the one source check.
     fn own_source(file: &str) -> aep_source_check::RustSource {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join(file);
-        aep_source_check::RustSource::read(&path).expect("the source parses")
+        match aep_source_check::RustSource::read(&path) {
+            Ok(s) => s,
+            Err(e) => panic!("source failed to parse: {e}"),
+        }
     }
 
     #[test]
     fn env068_wall_forecast_reads_live_score_only() {
-        let body = own_source("seq_walls.rs")
-            .function("wall_forecast")
-            .expect("wall_forecast");
+        let src = own_source("seq_walls.rs");
+        let body = match src.function("wall_forecast") {
+            Ok(b) => b,
+            Err(e) => panic!("wall_forecast missing: {e}"),
+        };
         assert!(!body.contains("forecast_cached_score"));
         assert!(body.contains("anomaly_score"));
+        assert!(body.contains("is_finite()"));
+        assert!(body.contains("forecast_anomaly_threshold"));
     }
 
     #[test]
@@ -961,6 +1355,17 @@ mod tests {
         let names = closed_names(&r);
         assert!(names.contains("dag.membership"));
         assert!(names.contains("gap.agent_permission"));
+    }
+
+    #[test]
+    fn empty_lattice_closes_membership_permission_and_rego() {
+        let snap = Snapshot::default();
+        let r = admit(&act("action:write"), &snap);
+        assert!(!r.allow);
+        let names = closed_names(&r);
+        assert!(names.contains("dag.membership"));
+        assert!(names.contains("gap.agent_permission"));
+        assert!(names.contains("rego.restricted"));
     }
 
     #[test]
@@ -997,6 +1402,7 @@ mod tests {
         snap.allowed_docks.insert("inference_engine".into());
         let mut a = act("action:prepare");
         a.agent_id = "agent-a".into();
+        a.sequence_number = 1;
         let r = admit(&a, &snap);
         assert!(r.allow);
         let plan = plan_apply(&r, &snap);
@@ -1006,11 +1412,13 @@ mod tests {
         assert!(!snap.satisfied_actions.contains("action:prepare"));
         let mut b = act("action:commit");
         b.agent_id = "agent-b".into();
+        b.sequence_number = 1;
         let r2 = admit(&b, &snap);
         assert!(!r2.allow);
         assert!(closed_names(&r2).contains("dag.parents"));
         let mut a2 = act("action:commit");
         a2.agent_id = "agent-a".into();
+        a2.sequence_number = 2;
         let r3 = admit(&a2, &snap);
         assert!(r3.allow);
     }
@@ -1141,14 +1549,13 @@ mod tests {
         assert!(!admit(&a, &snap).allow);
         assert!(closed_names(&admit(&a, &snap)).contains("time.authority"));
     }
+
     #[test]
     fn empty_list_refuses_system_event() {
         let mut snap = base_snap();
-        snap.lattice_nodes
-            .get_mut("root:ping")
-            .unwrap()
-            .agent_permission
-            .clear();
+        if let Some(node) = snap.lattice_nodes.get_mut("root:ping") {
+            node.agent_permission.clear();
+        }
         let mut a = act("root:ping");
         a.agent_id.clear();
         let r = admit(&a, &snap);
@@ -1196,7 +1603,6 @@ mod tests {
         assert!(!r2.allow);
         assert!(closed_names(&r2).contains("time.authority"));
 
-        // Non-empty permit_tools must refuse empty action.tool.
         snap.permit_tools.insert("read_file".into());
         let mut a3 = act("action:write");
         a3.tool.clear();

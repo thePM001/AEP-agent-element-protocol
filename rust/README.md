@@ -25,7 +25,7 @@ Each crate of the workspace belongs to one of the 20 main components or to the s
 |-----------|--------|
 | 01 AEP Base Node | `aep-base-node`, `aep-agent-control-hub`, `aep-potomitan`, `multi-base-node-core`, `aep-kernel-types`, `aep-live-entry`, `aep-one-live-evaluation` and `aep-wall-set-backpressure` |
 | 02 UCB | `aep-ucb`, `aep-ucb-perimeter-v1`, `aep-dock-line-reader`, `aep-dock-post-beat-collect`, `aep-dock-request-poison` and `aep-egress-address` |
-| 03 One Validation Envelope | `aep-envelope`, `aep-envelope-walls`, `aep-evaluation-chain` and `aep-unbound-field-close` |
+| 03 Unified Validation Envelope | `aep-envelope`, `aep-envelope-walls`, `aep-evaluation-chain` and `aep-unbound-field-close` |
 | 04 Admit Gate | `aep-admit`, `aep-admit-live-dock`, `aep-admit-writing-walls`, `aep-admit-channel-order-walls`, `aep-admit-temporal-bounds`, `aep-admit-budget-window`, `aep-policy-system-admit` and `aep-permissions` |
 | 06 GAP | `gap-schema-profile-v13` and `aep-policy-leftover-skins` |
 | 07 dynAEP | `aep-dynaep` |

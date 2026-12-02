@@ -1,6 +1,7 @@
-// ActionLattice YAML load in aep-envelope.
+// ActionLattice YAML and GAP load plus atomic apply in aep-envelope.
 
-use crate::{ApplyPlan, EnvelopeAction, LatticeNode, Snapshot};
+use crate::seq_walls::causal_seq_key;
+use crate::{is_output_action, session_rate_key, ApplyPlan, EnvelopeAction, LatticeNode, Snapshot};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -44,10 +45,7 @@ struct YamlNode {
     category: String,
     #[serde(default)]
     parents: Vec<String>,
-    /// Accepted so lattice files that list children still parse. The graph is
-    /// built from parents, so this field is never read.
     #[serde(default)]
-    #[allow(dead_code)]
     children: Vec<String>,
     #[serde(default)]
     agent_permission: Vec<String>,
@@ -65,24 +63,44 @@ fn mapping_colon(rest: &str) -> Option<usize> {
     if rest.ends_with(':') {
         return Some(rest.len() - 1);
     }
-    rest.find(':')
+    None
+}
+
+fn starts_block_scalar(after_colon: &str) -> bool {
+    let trimmed = after_colon.trim();
+    matches!(trimmed, "|" | "|-" | "|+" | ">" | ">-" | ">+" | "|2" | ">2")
 }
 
 fn quote_colon_keys(raw: &str) -> String {
     let mut out = String::new();
+    let mut block_scalar_indent: Option<usize> = None;
     for line in raw.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with('#') || trimmed.is_empty() {
+        let indent = line.len().saturating_sub(trimmed.len());
+        if let Some(base_indent) = block_scalar_indent {
+            if trimmed.is_empty() || indent > base_indent {
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            block_scalar_indent = None;
+        }
+        if trimmed.starts_with('#') || trimmed.is_empty() || trimmed.starts_with("- ") {
             out.push_str(line);
             out.push('\n');
             continue;
         }
-        let indent = line.len() - line.trim_start().len();
-        let rest = line.trim_start();
-        if let Some(colon) = mapping_colon(rest) {
-            let key = rest[..colon].trim();
-            if key.contains(':') && !key.starts_with('"') && !key.starts_with('\'') {
-                let after = &rest[colon + 1..];
+        if let Some(colon) = mapping_colon(trimmed) {
+            let key = trimmed[..colon].trim();
+            let after = &trimmed[colon + 1..];
+            if starts_block_scalar(after) {
+                block_scalar_indent = Some(indent);
+            }
+            if key.contains(':')
+                && !key.starts_with('"')
+                && !key.starts_with('\'')
+                && !key.contains(' ')
+            {
                 for _ in 0..indent {
                     out.push(' ');
                 }
@@ -105,8 +123,17 @@ pub fn load_lattice_yaml(text: &str) -> Result<HashMap<String, LatticeNode>, Env
     let quoted = quote_colon_keys(text);
     let parsed: YamlLattice =
         serde_yaml::from_str(&quoted).map_err(|e| EnvelopeError::Yaml(e.to_string()))?;
+    if parsed.actions.is_empty() {
+        return Err(EnvelopeError::Yaml(String::from(
+            "lattice defines zero actions",
+        )));
+    }
     let mut nodes: HashMap<String, LatticeNode> = HashMap::new();
+    let mut declared_children: Vec<(String, Vec<String>)> = Vec::new();
     for (id, n) in parsed.actions {
+        if !n.children.is_empty() {
+            declared_children.push((id.clone(), n.children));
+        }
         nodes.insert(
             id.clone(),
             LatticeNode {
@@ -118,7 +145,7 @@ pub fn load_lattice_yaml(text: &str) -> Result<HashMap<String, LatticeNode>, Env
             },
         );
     }
-    validate_refs(&nodes)?;
+    validate_refs(&nodes, &declared_children)?;
     detect_cycle(&nodes)?;
     Ok(nodes)
 }
@@ -211,13 +238,26 @@ pub fn load_lattice_file(path: &Path) -> Result<HashMap<String, LatticeNode>, En
     }
 }
 
-fn validate_refs(nodes: &HashMap<String, LatticeNode>) -> Result<(), EnvelopeError> {
+fn validate_refs(
+    nodes: &HashMap<String, LatticeNode>,
+    declared_children: &[(String, Vec<String>)],
+) -> Result<(), EnvelopeError> {
     for (id, node) in nodes {
         for p in &node.parents {
             if !nodes.contains_key(p) {
                 return Err(EnvelopeError::UnknownParent {
                     id: id.clone(),
                     parent: p.clone(),
+                });
+            }
+        }
+    }
+    for (id, children) in declared_children {
+        for c in children {
+            if !nodes.contains_key(c) {
+                return Err(EnvelopeError::UnknownChild {
+                    id: id.clone(),
+                    child: c.clone(),
                 });
             }
         }
@@ -279,18 +319,32 @@ pub fn snapshot_from_nodes(
     }
 }
 
+/// Atomic Apply after Admit allows: updates per-second event_rate, sliding-window session
+/// timestamps, simultaneous_outputs for output actions, partitioned satisfied_actions and
+/// partitioned causal sequence numbers. Denied plans leave the snapshot untouched.
 pub fn apply_admit(snap: &mut Snapshot, action: &EnvelopeAction, plan: &ApplyPlan) {
     crate::apply(snap, plan);
     if plan.ledger_allow {
         crate::record_satisfied(snap, &action.action_path, &action.agent_id);
-        if !action.agent_id.is_empty() && action.sequence_number > 0 {
-            let e = snap
-                .last_seq_by_agent
-                .entry(action.agent_id.clone())
-                .or_insert(0);
+        if action.sequence_number > 0 {
+            let seq_key = causal_seq_key(&snap.session_id, &action.agent_id);
+            let e = snap.last_seq_by_agent.entry(seq_key).or_insert(0);
             if action.sequence_number > *e {
                 *e = action.sequence_number;
             }
+        }
+        if snap.session_rate_window_ms > 0 {
+            let rate_key = session_rate_key(&snap.session_id, &action.agent_id);
+            let now = snap.bridge_ts_ms;
+            let cutoff = now.saturating_sub(snap.session_rate_window_ms);
+            let bucket = snap.session_rate_timestamps.entry(rate_key).or_default();
+            if now > 0 {
+                bucket.retain(|&ts| ts >= cutoff && ts <= now);
+            }
+            bucket.push(now);
+        }
+        if is_output_action(snap, &action.action_path) {
+            snap.simultaneous_outputs = snap.simultaneous_outputs.saturating_add(1);
         }
     }
 }
@@ -314,28 +368,33 @@ mod tests {
     use super::*;
 
     fn must(cond: bool) {
-        if !cond {
-            std::process::abort();
-        }
+        assert!(cond);
     }
 
     #[test]
     fn loads_colon_keys() {
         let yaml = "actions:\n  root:ping:\n    category: system_event\n    parents: []\n    children: []\n    agent_permission: [\"*\"]\n  action:write:\n    category: agent_action\n    parents: [\"root:ping\"]\n    children: []\n    agent_permission: [\"agent-a\"]\n";
-        let nodes = load_lattice_yaml(yaml).expect("load");
+        let Ok(nodes) = load_lattice_yaml(yaml) else {
+            panic!("load failed");
+        };
         must(nodes.contains_key("root:ping"));
         must(nodes.contains_key("action:write"));
-        must(nodes.get("action:write").unwrap().parents[0] == "root:ping");
-        must(nodes.get("action:write").unwrap().agent_permission == vec![String::from("agent-a")]);
-        must(nodes.get("action:write").unwrap().wrap.is_empty());
+        let Some(write_node) = nodes.get("action:write") else {
+            panic!("action:write missing");
+        };
+        must(write_node.parents[0] == "root:ping");
+        must(write_node.agent_permission == vec![String::from("agent-a")]);
+        must(write_node.wrap.is_empty());
     }
 
     #[test]
     fn loads_wrap_on_lattice_node() {
         let yaml = "actions:\n  inventory:ping:\n    category: system_event\n    wrap: inventory\n    parents: []\n    children: []\n    agent_permission: [\"*\"]\n  finance:pay:\n    category: agent_action\n    wrap: finance\n    parents: [\"inventory:ping\"]\n    children: []\n    agent_permission: [\"agent-a\"]\n";
-        let nodes = load_lattice_yaml(yaml).expect("load");
-        must(nodes.get("inventory:ping").unwrap().wrap == "inventory");
-        must(nodes.get("finance:pay").unwrap().wrap == "finance");
+        let Ok(nodes) = load_lattice_yaml(yaml) else {
+            panic!("load failed");
+        };
+        must(nodes.get("inventory:ping").map(|n| n.wrap.as_str()) == Some("inventory"));
+        must(nodes.get("finance:pay").map(|n| n.wrap.as_str()) == Some("finance"));
     }
 
     #[test]
@@ -364,13 +423,14 @@ mod tests {
         };
         apply_admit(&mut snap, &action, &plan);
         let key = crate::agent_record_key("", "agent-a", "root:ping");
+        let seq_key = causal_seq_key("", "agent-a");
         must(snap.satisfied_actions.contains(&key));
-        must(snap.last_seq_by_agent.get("agent-a") == Some(&3));
+        must(snap.last_seq_by_agent.get(&seq_key) == Some(&3));
         must(snap.actions_last_minute == 0);
         must(snap.event_rate == 1);
     }
 
-    const TWIN_YAML: &str = "aep_version: \"2.9.0\"\nactions:\n  root:ping:\n    category: system_event\n    parents: []\n    children: []\n    agent_permission: [\"*\"]\n  action:write:\n    category: agent_action\n    parents: [\"root:ping\"]\n    children: []\n    agent_permission: [\"agent-a\"]\n";
+    const TWIN_YAML: &str = "actions:\n  root:ping:\n    category: system_event\n    parents: []\n    children: [\"action:write\"]\n    agent_permission: [\"*\"]\n  action:write:\n    category: agent_action\n    parents: [\"root:ping\"]\n    children: []\n    agent_permission: [\"agent-a\"]\n";
 
     fn twin_gap() -> String {
         format!(
@@ -398,8 +458,11 @@ mod tests {
 
     #[test]
     fn gap_lattice_loads_the_same_nodes_as_its_yaml_twin() {
-        let yaml = load_lattice_yaml(TWIN_YAML).expect("yaml twin");
-        let gap = load_lattice_gap(&twin_gap()).expect("gap twin");
+        let yaml = load_lattice_yaml(TWIN_YAML).ok();
+        let gap = load_lattice_gap(&twin_gap()).ok();
+        let (Some(yaml), Some(gap)) = (yaml, gap) else {
+            panic!("twin lattice failed to load");
+        };
         must(sorted(&yaml) == sorted(&gap));
         must(gap.contains_key("root:ping") && gap.contains_key("action:write"));
     }
@@ -423,17 +486,73 @@ mod tests {
     }
 
     #[test]
+    fn empty_actions_and_unknown_child_are_refused() {
+        must(load_lattice_yaml("actions: {}\n").is_err());
+        let bad_child = "actions:\n  root:ping:\n    category: system_event\n    parents: []\n    children: [\"ghost:child\"]\n    agent_permission: [\"*\"]\n";
+        must(matches!(
+            load_lattice_yaml(bad_child),
+            Err(EnvelopeError::UnknownChild { .. })
+        ));
+    }
+
+    #[test]
     fn lattice_file_dispatches_on_the_extension() {
         let dir = std::env::temp_dir().join(format!("gap-lattice-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let g = dir.join("lattice.gap");
         let y = dir.join("lattice.yaml");
-        std::fs::write(&g, twin_gap()).expect("write gap");
-        std::fs::write(&y, TWIN_YAML).expect("write yaml");
+        assert!(std::fs::write(&g, twin_gap()).is_ok());
+        assert!(std::fs::write(&y, TWIN_YAML).is_ok());
         must(is_gap_lattice_path(&g) && !is_gap_lattice_path(&y));
-        let a = load_lattice_file(&g).expect("gap file");
-        let b = load_lattice_file(&y).expect("yaml file");
+        let a = load_lattice_file(&g);
+        let b = load_lattice_file(&y);
         let _ = std::fs::remove_dir_all(&dir);
+        let (Ok(a), Ok(b)) = (a, b) else {
+            panic!("file load failed");
+        };
         must(sorted(&a) == sorted(&b));
+    }
+
+    #[test]
+    fn apply_admit_records_satisfied_sequence_rate_window_and_outputs() {
+        let mut snap = Snapshot {
+            bridge_ts_ms: 10_000,
+            session_id: String::from("sess-1"),
+            ..Default::default()
+        };
+        snap.lattice_nodes.insert(
+            String::from("output:notify"),
+            LatticeNode {
+                action_path: String::from("output:notify"),
+                parents: Vec::new(),
+                agent_permission: vec![String::from("agent-a")],
+                category: String::from("agent_action"),
+                wrap: String::new(),
+            },
+        );
+        let action = EnvelopeAction {
+            action_path: String::from("output:notify"),
+            agent_id: String::from("agent-a"),
+            sequence_number: 3,
+            ..Default::default()
+        };
+        let plan = ApplyPlan {
+            increment_rate: true,
+            ledger_allow: true,
+        };
+        apply_admit(&mut snap, &action, &plan);
+        assert!(crate::action_is_satisfied(
+            &snap,
+            "output:notify",
+            "agent-a"
+        ));
+        assert_eq!(snap.simultaneous_outputs, 1);
+        assert_eq!(snap.event_rate, 1);
+        let key = causal_seq_key("sess-1", "agent-a");
+        assert_eq!(snap.last_seq_by_agent.get(&key), Some(&3));
+        assert_eq!(
+            snap.session_rate_timestamps.get(&key).map(Vec::len),
+            Some(1)
+        );
     }
 }

@@ -8,7 +8,7 @@ The AEP Base Node is the governance kernel of the protocol. It runs on your own 
 
 ## Place among the 20
 
-Work arrives as sealed capsules on the Lattice Channels (08), either straight from a component or through UCB (02). The Base Node hosts UCB (02) under `AEP-Docks/` and it runs the Base Node Pulse (10) as its clock. It places each proposal in the One Validation Envelope (03) and the Admit Gate (04) judges it with the GAP policy (06), the Scanners (12) and the identity from AgentMesh (13). After an allow the CAWs (11) run host commands. After every verdict of Admit is written, the Base Node hands a record of it to Lattice Memory (15) through a bounded queue that never holds a verdict back. Admit reads a route hint and an exact-match memo from that memory and takes no verdict from it.
+Work arrives as sealed capsules on the Lattice Channels (08), either straight from a component or through UCB (02). The Base Node hosts UCB (02) under `AEP-Docks/` and it runs the Base Node Pulse (10) as its clock. It places each proposal in the Unified Validation Envelope (03) and the Admit Gate (04) judges it with the GAP policy (06), the Scanners (12) and the identity from AgentMesh (13). After an allow the CAWs (11) run host commands. After every verdict of Admit is written, the Base Node hands a record of it to Lattice Memory (15) through a bounded queue that never holds a verdict back. Admit reads a route hint and an exact-match memo from that memory and takes no verdict from it.
 
 ## What ships in 2.9
 
@@ -53,7 +53,7 @@ The AEP page draws the Base Node in four tiers. The code describes itself in fou
 | Tier on the page | Planes and parts in this tree |
 |------------------|-------------------------------|
 | Kernel zone for governance | The intake and dock plane and the kernel pulse pass: `AEP-Crate/src/docking/` and the Base Node Pulse (10) |
-| Wall set for redundancy | The wall set: the wall crates of the One Validation Envelope (03) and the Admit Gate (04) |
+| Wall set for redundancy | The wall set: the wall crates of the Unified Validation Envelope (03) and the Admit Gate (04) |
 | Architectural efficiency and dispatch | The record plane with Apply: the runtime ledger, the registry and the Agent Control Hub |
 | Potomitan mesh fallback | `AEP-Potomitan/`, the mesh crate described under What ships in 2.9 |
 

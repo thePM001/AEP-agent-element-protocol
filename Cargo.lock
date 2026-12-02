@@ -311,6 +311,7 @@ dependencies = [
  "aep-base-node-pulse",
  "aep-caw-runtime",
  "aep-envelope",
+ "aep-evaluation-chain",
  "aep-graph-engine",
  "aep-lattice-crypto",
  "aep-lattice-memory",
@@ -327,6 +328,7 @@ name = "aep-envelope"
 version = "2.9.0"
 dependencies = [
  "aep-admit",
+ "aep-evaluation-chain",
  "aep-kernel-types",
  "aep-source-check",
  "clap",

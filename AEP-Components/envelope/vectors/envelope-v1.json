@@ -1,0 +1,378 @@
+{
+  "schema": "aep.envelope.conformance.v1",
+  "version": "2.9.0",
+  "description": "Shared cross-language golden conformance vectors for Unified Validation Envelope (Rust aep-envelope and JavaScript lib/admit.mjs).",
+  "vectors": [
+    {
+      "id": "v01_allow_all_15_walls",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "note": "clean payload" },
+        "tool": "read_file",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 0.2
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "permit_tools": ["read_file"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": true,
+      "expect_closed": []
+    },
+    {
+      "id": "v02_empty_lattice_deny",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "lattice_nodes": {}
+      },
+      "expect_allow": false,
+      "expect_closed": ["dag.membership", "gap.agent_permission", "rego.restricted"]
+    },
+    {
+      "id": "v03_unbound_fields_deny",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "",
+        "scene_id": "",
+        "agent_ts_ms": 0,
+        "sequence_number": 0,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["causal.sequence", "channel.dock", "scene.membership", "time.authority"]
+    },
+    {
+      "id": "v04_rate_session_window_exceeded",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 20000,
+        "sequence_number": 3,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "session_id": "sess-rate",
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 20000,
+        "session_rate_window_ms": 60000,
+        "session_rate_max": 2,
+        "session_rate_timestamps": {
+          "ses|sess-rate|agt|agent-a": [15000, 19000]
+        },
+        "satisfied_actions": ["ses|sess-rate|root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["rate.session"]
+    },
+    {
+      "id": "v05_rate_session_window_expired_open",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 90000,
+        "sequence_number": 3,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "session_id": "sess-rate",
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 90000,
+        "session_rate_window_ms": 60000,
+        "session_rate_max": 2,
+        "session_rate_timestamps": {
+          "ses|sess-rate|agt|agent-a": [15000, 19000]
+        },
+        "satisfied_actions": ["ses|sess-rate|root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": true,
+      "expect_closed": []
+    },
+    {
+      "id": "v06_output_ceiling_reached",
+      "action": {
+        "action_path": "output:notify",
+        "agent_id": "agent-a",
+        "payload": { "msg": "ping" },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 4,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "simultaneous_outputs": 3,
+        "max_simultaneous_outputs": 3,
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "output:notify": { "action_path": "output:notify", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["rego.output_ceiling"]
+    },
+    {
+      "id": "v07_causal_exact_replay_deny",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 5,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "session_id": "sess-seq",
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "last_seq_by_agent": { "ses|sess-seq|agt|agent-a": 5 },
+        "satisfied_actions": ["ses|sess-seq|root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["causal.sequence"]
+    },
+    {
+      "id": "v08_causal_negative_sequence_deny",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": -7,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["causal.sequence"]
+    },
+    {
+      "id": "v09_forecast_threshold_deny",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 4.5
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "forecast_require_approval": true,
+        "forecast_anomaly_threshold": 3.0,
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["forecast.anomaly"]
+    },
+    {
+      "id": "v10_covenant_permit_empty_tool_deny",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "permit_tools": ["read_file"],
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["covenant.tools"]
+    },
+    {
+      "id": "v11_writing_key_and_value_collect_all",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "bad\u2014key": "alpha, and beta" },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["gap.writing"]
+    },
+    {
+      "id": "v12_scanner_zero_width_and_findings_collect_all",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "msg": "sec\u200Bret_token" },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "scanner_needles": ["secret_token"],
+        "scanner_findings": ["pii.leak"],
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": ["scanner.bundle"]
+    },
+    {
+      "id": "v13_multi_wall_collect_all_deny",
+      "action": {
+        "action_path": "output:notify",
+        "agent_id": "agent-rogue",
+        "payload": { "ok": true },
+        "tool": "shell",
+        "dest_dock": "wrong_dock",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 5.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "forbid_tools": ["shell"],
+        "simultaneous_outputs": 3,
+        "max_simultaneous_outputs": 3,
+        "session_rate_max": 1,
+        "session_rate_window_ms": 60000,
+        "session_rate_timestamps": { "agt|agent-rogue": [9900] },
+        "forecast_require_approval": true,
+        "forecast_anomaly_threshold": 3.0,
+        "satisfied_actions": ["root:ping"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "output:notify": { "action_path": "output:notify", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_closed": [
+        "channel.dock",
+        "covenant.tools",
+        "forecast.anomaly",
+        "gap.agent_permission",
+        "rate.session",
+        "rego.output_ceiling"
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # 18 / TLA+
 
-Status: normative. Stability: evolving. Ten formal TLA+ models, 18 negative mutants, live Rust trace conformance, `aep-tla-verify`, conformance suite `CC-01` through `CC-37` and trust-anchored counterparty verification ship and run in CI.
+Status: normative. Stability: evolving. Eleven formal TLA+ models, 20 negative mutants, live Rust trace conformance, `aep-tla-verify`, conformance suite `CC-01` through `CC-37` and trust-anchored counterparty verification ship and run in CI.
 
 ## What it is
 
@@ -49,7 +49,7 @@ What a passing run proves and what it does not:
 | Path | Role |
 |------|------|
 | `AdmitConjunction.tla`, `DockPulse.tla`, `WrapComplete.tla`, `TemporalBounds.tla`, `LastApplied.tla` | Core kernel `.tla` models with sibling `.cfg` files |
-| `specs/*.tla.md`, `specs/*.cfg` | Literate TLA+ models (`GraphEngine`, `PulseQueueBounds`, `EdeLifecycle`, `CawKernelGate` and `BudgetWindow`) |
+| `specs/*.tla.md`, `specs/*.cfg` | Literate TLA+ models (`GraphEngine`, `PulseQueueBounds`, `EdeLifecycle`, `CawKernelGate`, `BudgetWindow` and `UnifiedValidationEnvelope`) |
 | `src/lib.rs`, `src/tlc.rs`, `src/apalache.rs`, `src/gap.rs` | Shape and symbol walls, TLC runner with state metrics, optional Apalache/Z3 solver and GAP `metadata.tla_plus` sibling resolver |
 | `tests/` | Registry and constant pinning (`models.rs`), CLI (`cli.rs`), 10-model plus 18-mutant TLC suite (`model_check.rs`) and live Rust trace conformance (`trace_conformance.rs`) |
 | `TLA-PLUS.md` | Public documentation page for the kit |

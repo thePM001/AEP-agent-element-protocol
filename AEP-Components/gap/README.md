@@ -274,7 +274,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 1 | Optional Authoring | A decoder may constrain the tokens of a model to the declared type. Constrained decoding is not Admit | Nowhere yet. The engine file of this folder is a placeholder that refuses every call |
 | 2 | Load Check | The instruction is validated before it becomes active | In the policy loader and in the source check that lets only GAP reference documents load as live walls |
-| 3 | Admit then Apply | Every wall is judged together for one action. Only an action without a closed wall is applied | In the Admit Gate (04), on the One Validation Envelope (03), after the Base Node Pulse (10) |
+| 3 | Admit then Apply | Every wall is judged together for one action. Only an action without a closed wall is applied | In the Admit Gate (04), on the Unified Validation Envelope (03), after the Base Node Pulse (10) |
 
 Authoring a `.gap` file is itself an instruction write, so the file reaches a runtime through the same Layer 3 as every other action. In live evaluation the proposal is sealed in a capsule, the clock is frozen at seal and the node waits 1000 ms before it runs every check together as collect-all Admit. If two walls fail both are listed. A close names the closed walls, their reasons and a prescribed repair. A retry must seal a new capsule, because the same sealed bytes are a replay.
 

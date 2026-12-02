@@ -578,6 +578,17 @@
       "role": "kernel"
     },
     {
+      "id": "envelope",
+      "name": "Unified Validation Envelope",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/envelope/",
+      "description": "Unified Validation Envelope: 15-wall collect-all evaluator in Rust (aep-envelope) with 15-wall JavaScript parity mirror (lib/admit.mjs).",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/envelope.json",
+      "role": "kernel"
+    },
+    {
       "id": "admit-budget-window",
       "name": "Admit Budget Window",
       "kind": "library",

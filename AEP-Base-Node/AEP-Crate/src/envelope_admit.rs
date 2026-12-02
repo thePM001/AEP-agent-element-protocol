@@ -12,11 +12,34 @@
 use crate::BaseNodeError;
 use aep_admit::AdmitWall;
 use aep_admit_live_dock::{LiveDockContext, MemoryView, PureWallTrace};
+use aep_evaluation_chain::{project_from_admit, MeetResult};
 use aep_live_entry::{LiveEntry, ProcessOut};
 use aep_one_live_evaluation::attach_live_walls_in_view;
 use aep_wall_set_backpressure::{classify_wall, ClosedWall, DenyReport, CLASS_STRUCTURAL};
 use serde_json::Value;
 use std::path::Path;
+
+/// Derive the 15-row evaluation-chain ledger directly from one live AdmitResult.
+/// This is a read-only projection over the live closer and never decides traffic.
+pub fn derive_evaluation_chain(result: &aep_envelope::AdmitResult) -> MeetResult {
+    project_from_admit(result)
+}
+
+/// Derive the 15-row evaluation-chain ledger from a live Base Node verdict (`Ok(())` or `DenyReport`).
+pub fn derive_evaluation_chain_from_verdict(verdict: &Result<(), DenyReport>) -> MeetResult {
+    let admit_res = match verdict {
+        Ok(()) => aep_envelope::AdmitResult::new(Vec::new(), Vec::new()),
+        Err(report) => {
+            let closed: Vec<AdmitWall> = report
+                .closed
+                .iter()
+                .map(|w| AdmitWall::close(w.id.clone(), w.reason.clone()))
+                .collect();
+            aep_envelope::AdmitResult::new(closed, Vec::new())
+        }
+    };
+    project_from_admit(&admit_res)
+}
 
 pub fn load_live_entry(data_dir: &Path) -> Result<LiveEntry, BaseNodeError> {
     let env_path = std::env::var("AEP_LATTICE_YAML")
@@ -139,6 +162,13 @@ pub fn admit_sealed_payload_report_in_view(
             Err(DenyReport::from_error_and_closed(&r.error, &closed))
         }
     };
+    let chain = derive_evaluation_chain_from_verdict(&verdict);
+    tracing::debug!(
+        allow = chain.allow,
+        closed_steps = chain.closed.len(),
+        ledger_rows = chain.ledger.len(),
+        "derived 15-row evaluation-chain projection"
+    );
     (verdict, Some(trace))
 }
 
