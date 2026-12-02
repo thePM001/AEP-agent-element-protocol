@@ -9,7 +9,7 @@
 //! The limits are written in the budget GAP policy at
 //! AEP-Policy-System/reference/budget.gap. Each constraint of that policy names
 //! one scope (agent or wrap) and one dimension (volume_bytes, sensitivity or
-//! novelty) and becomes one wall with the id policy:budget:<scope>_<dimension>.
+//! novelty) and becomes one wall with the id `policy:budget:<scope>_<dimension>`.
 //! The walls join the other product walls on the one collect-all AND, so the
 //! budget adds walls and never changes how Admit combines them.
 //!

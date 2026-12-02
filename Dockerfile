@@ -8,7 +8,7 @@
 # Targets: runtime (the default) and caw-proof, which adds the proof programs and a
 # Rust toolchain to the runtime and runs the proof scripts of the CAW in the image.
 
-FROM rust:1-bookworm AS rust-builder
+FROM rust:1.99.1-bookworm@sha256:4c7e2eeb005ae8d30c2e43c9ff8c00ba5e71648fe85636f4370264951739aca1 AS rust-builder
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev cmake clang \
@@ -25,17 +25,17 @@ COPY AEP-Policy-System ./AEP-Policy-System
 COPY AEP-CAWs-RustGvisor ./AEP-CAWs-RustGvisor
 COPY AEP-User-Experience/examples/end-to-end-run/Cargo.toml ./AEP-User-Experience/examples/end-to-end-run/Cargo.toml
 COPY AEP-User-Experience/examples/end-to-end-run/src ./AEP-User-Experience/examples/end-to-end-run/src
-RUN cargo build --release -p aep-base-node -p aep-lattice-memory -p aep-ucb -p aep-ucm \
+RUN cargo build --release --locked -p aep-base-node -p aep-lattice-memory -p aep-ucb -p aep-ucm \
     -p aep-caw -p aep-caw-init
 
 # The proof programs of the CAW. Only the caw-proof target needs them.
 FROM rust-builder AS caw-proof-builder
-RUN cargo build --release -p aep-caw-runtime -p aep-caw-dock --examples
+RUN cargo build --release --locked -p aep-caw-runtime -p aep-caw-dock --examples
 
 # The pinned gVisor, installed by the same script and checked against the same pin
 # as on a host. The pin covers amd64. An image for another platform builds without
 # gVisor and its entrypoint refuses CAW=1.
-FROM debian:bookworm-slim AS gvisor
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS gvisor
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl \
@@ -48,7 +48,7 @@ RUN mkdir -p /out/usr/bin \
          echo "the gVisor pin covers amd64 only, this image for ${TARGETARCH} carries no runsc"; \
        fi
 
-FROM debian:bookworm-slim AS node-deps
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS node-deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates nodejs npm \
     && rm -rf /var/lib/apt/lists/*
@@ -56,7 +56,7 @@ WORKDIR /deps
 COPY docker/runtime-deps.package.json ./package.json
 RUN npm install --omit=dev --no-audit --no-fund && rm -f package.json package-lock.json
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 # git and patch complete the program list of the toolset coding-tools, so every
 # reference profile of the CAW except ede-draft runs in this image.
 RUN apt-get update && apt-get install -y --no-install-recommends \

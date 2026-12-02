@@ -1,0 +1,10 @@
+# Default repository ownership
+* @thePM001
+/.github/ @thePM001
+/AEP-Base-Node/ @thePM001
+/AEP-CAWs-RustGvisor/ @thePM001
+/AEP-Components/ @thePM001
+/AEP-Policy-System/ @thePM001
+/SECURITY.md @thePM001
+/THREAT_MODEL.md @thePM001
+/PUBLIC_CLAIMS.md @thePM001

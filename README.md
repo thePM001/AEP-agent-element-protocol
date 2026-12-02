@@ -203,9 +203,9 @@ flowchart TB
 
 **Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026) - Live daemon with four docks, ML-KEM/ML-DSA, Hub and Data Dock; rate-limit order, TLS handshake timeout, Data Dock async offload, Potomitan packet authentication and multi-node federation remain open.
 
-**Where it lives:** [`AEP-Base-Node/`](AEP-Base-Node/) with the crate in `AEP-Base-Node/AEP-Crate/`, plus `AEP-Components/kernel-types/`, `AEP-Components/live-entry/`, `AEP-Components/one-live-evaluation/` and `AEP-Components/wall-set-backpressure/`.
+**Where it lives:** [`AEP-Base-Node/`](AEP-Base-Node/) with the crate in `AEP-Base-Node/AEP-Crate/`, plus `AEP-Components/kernel-types/`, `AEP-Components/live-entry/` / `AEP-Components/one-live-evaluation/` and `AEP-Components/wall-set-backpressure/`.
 
-**Run and test:** `cargo build --release -p aep-base-node`, `./rust/target/release/aep-base-node --self-test` and `cargo test -p aep-base-node --lib`. The component README has the detail: [`AEP-Base-Node/README.md`](AEP-Base-Node/README.md).
+**Run and test:** `cargo build --release -p aep-base-node` / `./rust/target/release/aep-base-node --self-test` and `cargo test -p aep-base-node --lib`. The component README has the detail: [`AEP-Base-Node/README.md`](AEP-Base-Node/README.md).
 
 ## 02 / UCB
 
@@ -224,7 +224,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (94 %, estimated by Gemini 4 Neon on 02.12.2026) - Hardened airlock with strict egress header allowlist and pre-Admit UCB_EGRESS gating plus confined outbound/inbound scanning, delegate Draft 2020-12 JSON Schema, ProposerGrader circuit breaker and env allowlist, default UCB_PROVENANCE_STRICT=1 ML-DSA-65 provenance, live AgentMesh did:aep plus optional mTLS, constant-time reloadable auth and fair rate/slot quotas, raw-byte sandboxed collect-all validation with depth-32/4096-key caps and seccomp W^X plus RLIMIT confinement, isolated .staging/ manifest leases, O(1) node-keyed HMAC-SHA256 journal with persistent ReplayIndex and atomic inverse-delta rollback, shared native aep-dock-transport in-process PQ sealing, opt-in paper005-vsa profile, THREAT_MODEL UB-1 through UB-12, conformance CC-38/CC-39 and TLC-verified UcbAirlock.tla.md.
 
-**Where it lives:** [`AEP-Base-Node/AEP-Docks/ucb/`](AEP-Base-Node/AEP-Docks/ucb/), the dock specs in `AEP-Base-Node/AEP-Docks/`, plus `AEP-Components/dock-line-reader/`, `AEP-Components/dock-post-beat-collect/`, `AEP-Components/dock-request-poison/`, `AEP-Components/dock-transport/` and `AEP-Components/egress-address/`.
+**Where it lives:** [`AEP-Base-Node/AEP-Docks/ucb/`](AEP-Base-Node/AEP-Docks/ucb/), the dock specs in `AEP-Base-Node/AEP-Docks/`, plus `AEP-Components/dock-line-reader/`, `AEP-Components/dock-post-beat-collect/`, `AEP-Components/dock-request-poison/` / `AEP-Components/dock-transport/` and `AEP-Components/egress-address/`.
 
 **Run and test:** `cargo build --release -p aep-ucb` and `cargo test -p aep-ucb`. The component README has the detail: [`AEP-Base-Node/AEP-Docks/ucb/README.md`](AEP-Base-Node/AEP-Docks/ucb/README.md).
 
@@ -243,7 +243,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (92 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust `aep-envelope` and zero-subprocess JavaScript `lib/admit.mjs` enforce all 15 walls with shared golden conformance vectors, sliding-window `rate.session`, live `rego.output_ceiling` with Base Node pulse resets, serde-true `gap.writing`, strict monotonic `causal.sequence`, non-finite `forecast.anomaly` closure, live `aep-evaluation-chain` 15-row projection, expanded CLI, JS-aware source gates, TLC-verified `UnifiedValidationEnvelope.tla.md` and an `end-to-end-run` stage.
 
-**Where it lives:** [`AEP-Components/envelope/`](AEP-Components/envelope/), plus `AEP-Components/envelope-walls/`, `AEP-Components/evaluation-chain/` and `AEP-Components/unbound-field-close/`.
+**Where it lives:** [`AEP-Components/envelope/`](AEP-Components/envelope/), plus `AEP-Components/envelope-walls/` / `AEP-Components/evaluation-chain/` and `AEP-Components/unbound-field-close/`.
 
 **Run and test:** `cargo test -p aep-envelope -p aep-evaluation-chain` and `npx vitest run AEP-Components/envelope`. The component README has the detail: [`AEP-Components/envelope/README.md`](AEP-Components/envelope/README.md).
 
@@ -265,7 +265,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (93 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust and JavaScript Admit Gate runs live with Base Node non-opt-in LRP binding, strict frame-wire mandatory channel enforcement, DENY-on-miss unknown invariants across all GAP and LRP frameworks, full 11-rule Rust/JS parity, partitioned causal/order walls, hardened Rust and TypeScript collect-all covenants, complete AEP-Registry coverage, golden conformance vectors, extended TLC-verified AdmitConjunction TLA+ proof and live end-to-end-run verification.
 
-**Where it lives:** [`AEP-Components/admit/`](AEP-Components/admit/), plus `AEP-Components/admit-budget-window/`, `AEP-Components/admit-channel-order-walls/`, `AEP-Components/admit-live-dock/`, `AEP-Components/admit-temporal-bounds/`, `AEP-Components/admit-writing-walls/`, `AEP-Components/policy-system-admit/`, `AEP-Components/covenant/` and `AEP-Components/permissions/`.
+**Where it lives:** [`AEP-Components/admit/`](AEP-Components/admit/), plus `AEP-Components/admit-budget-window/`, `AEP-Components/admit-channel-order-walls/`, `AEP-Components/admit-live-dock/`, `AEP-Components/admit-temporal-bounds/`, `AEP-Components/admit-writing-walls/`, `AEP-Components/policy-system-admit/` / `AEP-Components/covenant/` and `AEP-Components/permissions/`.
 
 **Run and test:** `cargo test -p aep-admit -p aep-admit-live-dock` and `npx vitest run AEP-Components/admit`. The component README has the detail: [`AEP-Components/admit/README.md`](AEP-Components/admit/README.md).
 
@@ -286,7 +286,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (86 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust aep-graph-engine workspace crate and TypeScript GraphEngine ship with DENY-on-miss node guards, bounded parallel frontier and join barriers, SHA-256 hash-chained Lattice Memory checkpoint resume, first-party Base Node Admit, GAP Policy, dynAEP, Evidence Ledger and sibling hooks, golden cross-language parity, Layer 9 end-to-end-run verification and a TLC-verified TLA+ safety model; raw .tla placement under AEP-Components/tla awaits operator delimiter policy allowlist.
 
-**Where it lives:** [`AEP-Components/graph-engine/`](AEP-Components/graph-engine/), plus `AEP-Components/decomposition/`, `AEP-Components/session/` and `AEP-Components/recovery/`.
+**Where it lives:** [`AEP-Components/graph-engine/`](AEP-Components/graph-engine/), plus `AEP-Components/decomposition/` / `AEP-Components/session/` and `AEP-Components/recovery/`.
 
 **Run and test:** `npx vitest run AEP-Components/graph-engine` and `cargo test -p aep-graph-engine`. The component README has the detail: [`AEP-Components/graph-engine/README.md`](AEP-Components/graph-engine/README.md).
 
@@ -309,9 +309,9 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (92 %, estimated by Gemini 4 Neon on 02.12.2026) - Native Rust `aep-gap` Draft 2020-12 v1.3 validator and `gapdsl` evaluator, `policy-system-admit` wiring, normalized top-level `.gap` policies, `policy-engine` Cedar/Rego/GAP bridge and Rust/JS golden conformance vectors are live; Layer 1 constrained decoding and autonomous LRT/MLE self-generation remain planned.
 
-**Where it lives:** [`AEP-Components/gap/`](AEP-Components/gap/) (crate in `AEP-Components/gap/crate/`) and [`AEP-Policy-System/`](AEP-Policy-System/), plus `AEP-Components/gap-schema-profile-v13/`, `AEP-Components/policy-engine/` and `AEP-Components/policy-leftover-skins/`.
+**Where it lives:** [`AEP-Components/gap/`](AEP-Components/gap/) (crate in `AEP-Components/gap/crate/`) and [`AEP-Policy-System/`](AEP-Policy-System/), plus `AEP-Components/gap-schema-profile-v13/` / `AEP-Components/policy-engine/` and `AEP-Components/policy-leftover-skins/`.
 
-**Run and test:** `cargo test -p aep-gap -p gap-schema-profile-v13 -p aep-policy-system-admit`, `node AEP-Components/gap/lib/gap-compile.mjs --list-profiles` and `npx vitest run AEP-Components/gap AEP-Components/policy-engine`. The component README has the detail: [`AEP-Components/gap/README.md`](AEP-Components/gap/README.md).
+**Run and test:** `cargo test -p aep-gap -p gap-schema-profile-v13 -p aep-policy-system-admit` / `node AEP-Components/gap/lib/gap-compile.mjs --list-profiles` and `npx vitest run AEP-Components/gap AEP-Components/policy-engine`. The component README has the detail: [`AEP-Components/gap/README.md`](AEP-Components/gap/README.md).
 
 ## 07 / dynAEP
 
@@ -342,7 +342,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (92 %, estimated by Gemini 4 Neon on 02.12.2026) - Full dynAEP 2.0 Rust and TypeScript runtime with HLC plus IETF TIM clock tracking, MTL temporal windows, canonical sparse VectorClock DAG, SQLite WAL crash recovery, 8-modality dynAEP-TA-P v2 live UI safety, System-1 GLiNER-2 loopback guardrails, TLC-verified TLA+ model, golden conformance vectors and Layer 19 E2E.
 
-**Where it lives:** [`AEP-Components/dynAEP/`](AEP-Components/dynAEP/), plus `AEP-Components/hyperlattice/`, `AEP-Components/named-surfaces/` and `AEP-Components/wrap-coverage/`. The guide for a domain of your own is [`CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md).
+**Where it lives:** [`AEP-Components/dynAEP/`](AEP-Components/dynAEP/), plus `AEP-Components/hyperlattice/` / `AEP-Components/named-surfaces/` and `AEP-Components/wrap-coverage/`. The guide for a domain of your own is [`CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md).
 
 **Run and test:** `npx vitest run AEP-Components/dynAEP AEP-Components/hyperlattice` and `cargo test -p aep-dynaep`. The component README has the detail: [`AEP-Components/dynAEP/README.md`](AEP-Components/dynAEP/README.md).
 
@@ -438,7 +438,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rootless Rust gVisor sandbox, pinned rootfs, DNS-pinned egress and hash-chained audit are live; full command authorization at the kernel dock, read-only egress socket mount, file masks, HTTP proxy hardening, memory/CPU rlimits and intercept/mcp-security wiring remain open.
 
-**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus `AEP-Components/isolation/`, `AEP-Components/intercept/`, `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
+**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus `AEP-Components/isolation/`, `AEP-Components/intercept/` / `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
 
 **Run and test:** Install the pinned gVisor once with `sudo bash AEP-CAWs-RustGvisor/proof/install-runsc.sh`, then run `cargo test -p aep-caw-policy -p aep-caw-runtime -p aep-caw-egress -p aep-caw-dock`. The component README has every command: [`AEP-CAWs-RustGvisor/README.md`](AEP-CAWs-RustGvisor/README.md).
 
@@ -454,7 +454,7 @@ flowchart LR
   WALL --> ADM[Admit Gate 04]
 ```
 
-**What ships in 2.9:** A Rust workspace crate (`aep-scanners`) wired into the kernel envelope `scanner.bundle` wall, `admit-live-dock`, `policy-system-admit` and UCB `perimeter-v1`, paired with 14 hardened TypeScript scanners sharing one unified JSON rule table (`scan-rule-table.json`, 92 rules at 100 % parity). Multi-pass canonical normalization defeats URL, HTML, Unicode, homoglyph, invisible-character and Base64 evasions; matched secrets and PII are redacted by default; O(N) sliding-window scanning guards streams and MCP tool payloads; and `ScannerWall.tla` is TLC-verified.
+**What ships in 2.9:** A Rust workspace crate (`aep-scanners`) wired into the kernel envelope `scanner.bundle` wall, `admit-live-dock` / `policy-system-admit` and UCB `perimeter-v1`, paired with 14 hardened TypeScript scanners sharing one unified JSON rule table (`scan-rule-table.json`, 92 rules at 100 % parity). Multi-pass canonical normalization defeats URL, HTML, Unicode, homoglyph, invisible-character and Base64 evasions; matched secrets and PII are redacted by default; O(N) sliding-window scanning guards streams and MCP tool payloads; and `ScannerWall.tla` is TLC-verified.
 
 **Readiness vs plan:** Active - Hardening (90 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust aep-scanners workspace crate is live in the kernel envelope scanner.bundle wall, admit-live-dock, policy-system-admit and UCB perimeter-v1; unified v2 rule table at 100 % Rust/TypeScript parity with multi-pass normalization, mandatory secret/PII redaction, READ 13 supply-chain/malware/SSRF rules, O(N) sliding-window streaming, MCP payload scanning, TLC-verified ScannerWall.tla model, differential corpus and Layer 15 end-to-end run.
 
@@ -535,7 +535,7 @@ flowchart LR
 
 **What it is:** TLA+ is a language for formal models of a system. AEP writes the central kernel rules as TLA+ models, so a model checker can search every state of a rule for a violation.
 
-**What ships in 2.9:** Ten models (five raw `.tla` modules: `AdmitConjunction`, `DockPulse`, `WrapComplete`, `TemporalBounds` and `LastApplied`, plus five literate `specs/*.tla.md` modules: `GraphEngine`, `PulseQueueBounds`, `EdeLifecycle`, `CawKernelGate` and `BudgetWindow`) and 18 negative mutants. Every configuration switches `CHECK_DEADLOCK TRUE` on, names safety invariants and liveness properties and states weak fairness. The checker `aep-tla-verify` validates module shape, comment-stripped fairness, symbol declarations, combined `.tla` plus `.cfg` SHA-256 digests, optional GAP `metadata.tla_plus` sibling links and TLC plus optional Apalache/Z3 under `warn` and `strict`. CI (`baseline.yml`) runs all 10 models, 18 mutants and strict `aep-tla-verify` on SHA-256 pinned `tla2tools.jar`, alongside Rust constant pinning, live trace conformance, `proptest` suites, conformance `CC-01` through `CC-37` (including live `CC-08` rate-limit verification and `dock-deny` vectors) and trust-anchored replay-safe counterparty verification with Rust ML-DSA-65 parity.
+**What ships in 2.9:** Ten models (five raw `.tla` modules: `AdmitConjunction`, `DockPulse`, `WrapComplete` / `TemporalBounds` and `LastApplied`, plus five literate `specs/*.tla.md` modules: `GraphEngine`, `PulseQueueBounds`, `EdeLifecycle` / `CawKernelGate` and `BudgetWindow`) and 18 negative mutants. Every configuration switches `CHECK_DEADLOCK TRUE` on, names safety invariants and liveness properties and states weak fairness. The checker `aep-tla-verify` validates module shape, comment-stripped fairness, symbol declarations, combined `.tla` plus `.cfg` SHA-256 digests, optional GAP `metadata.tla_plus` sibling links and TLC plus optional Apalache/Z3 under `warn` and `strict`. CI (`baseline.yml`) runs all 10 models, 18 mutants and strict `aep-tla-verify` on SHA-256 pinned `tla2tools.jar`, alongside Rust constant pinning, live trace conformance, `proptest` suites, conformance `CC-01` through `CC-37` (including live `CC-08` rate-limit verification and `dock-deny` vectors) and trust-anchored replay-safe counterparty verification with Rust ML-DSA-65 parity.
 
 **Readiness vs plan:** Active - Hardening (90 %, estimated by Gemini 4 Neon on 01.12.2026) - Ten TLC-verified TLA+ models (five .tla and five literate specs/*.tla.md) and 18 negative mutants run in CI on SHA-256 pinned tla2tools.jar with strict CLI state-count summaries, combined .tla/.cfg digests, GAP metadata.tla_plus links, optional Apalache/Z3 solver, Rust constant pins, trace conformance, admit/envelope proptest suites, CC-37 conformance, live CC-08 rate-limit verification, dock-deny vectors and trust-anchored replay-safe verification handshakes with Rust ML-DSA-65 parity; full mechanized Rust-to-TLA+ refinement proofs and default CI Apalache execution remain open.
 
@@ -559,13 +559,13 @@ flowchart LR
   PROM --> LEDW[Hash-chained workspace-ledger.jsonl]
 ```
 
-**What ships in 2.9:** The Rust library `aep-workspaces` and CLI `aep-workspace` (`init`, `check`, `check --live`, `list`, `open`, `exec`, `scan`, `verify`, `promote`, `expire`, `status` and `ledger-check`). Every control lives in operator-owned GAP manifests (`aep-workspaces.gap` and per-workspace `workspace.gap`) validated with DENY on miss parsing and exclusive mutable repository ownership. `aep-workspace open` atomically pairs an EDE draft with a CAW session, verifies zero `.git` exposure inside the sandbox mount and rolls back the draft automatically if CAW startup fails. Toolset variables come strictly from lane manifests. `aep-workspace verify` runs declared `verify_commands` inside gVisor and binds the green SHA-256 tree digest into the pairing record and `workspace-ledger.jsonl`, invalidating `promote` on any later edit. The tree ships [`AEP-Workspaces/templates/default-workspace/`](AEP-Workspaces/templates/default-workspace/), the 3-workspace reference topology [`AEP-Workspaces/examples/default-topology/`](AEP-Workspaces/examples/default-topology/), the host deployment guide [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) and the end-to-end proof [`AEP-Workspaces/proof/workspace-e2e.sh`](AEP-Workspaces/proof/workspace-e2e.sh).
+**What ships in 2.9:** The Rust library `aep-workspaces` and CLI `aep-workspace` (`init`, `check`, `check --live`, `list`, `open`, `exec`, `scan`, `verify`, `promote`, `expire` / `status` and `ledger-check`). Every control lives in operator-owned GAP manifests (`aep-workspaces.gap` and per-workspace `workspace.gap`) validated with DENY on miss parsing and exclusive mutable repository ownership. `aep-workspace open` atomically pairs an EDE draft with a CAW session, verifies zero `.git` exposure inside the sandbox mount and rolls back the draft automatically if CAW startup fails. Toolset variables come strictly from lane manifests. `aep-workspace verify` runs declared `verify_commands` inside gVisor and binds the green SHA-256 tree digest into the pairing record and `workspace-ledger.jsonl`, invalidating `promote` on any later edit. The tree ships [`AEP-Workspaces/templates/default-workspace/`](AEP-Workspaces/templates/default-workspace/), the 3-workspace reference topology [`AEP-Workspaces/examples/default-topology/`](AEP-Workspaces/examples/default-topology/), the host deployment guide [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) and the end-to-end proof [`AEP-Workspaces/proof/workspace-e2e.sh`](AEP-Workspaces/proof/workspace-e2e.sh).
 
 **Readiness vs plan:** Active - Partial (70 %, estimated by Gemini 4 Neon on 30.11.2026) - Pure-Rust aep-workspace CLI, GAP manifest validation, atomic EDE plus CAW pairing, verified-tree digest binding, hash-chained ledger and e2e proof are live; default Docker image packaging, CI gVisor proof wiring, shell pipeline verification and multi-host orchestration remain open.
 
 **Where it lives:** The whole component lives in the one folder [`AEP-Workspaces/`](AEP-Workspaces/) with the crate in `AEP-Workspaces/crate/`, templates, examples and proof script, plus the reference schema `AEP-Components/gap/policies/reference/workspace-default.gap`.
 
-**Run and test:** `cargo test -p aep-workspaces`, `cargo build -p aep-workspaces --bin aep-workspace` and `bash AEP-Workspaces/proof/workspace-e2e.sh`. The component README has the detail: [`AEP-Workspaces/README.md`](AEP-Workspaces/README.md).
+**Run and test:** `cargo test -p aep-workspaces` / `cargo build -p aep-workspaces --bin aep-workspace` and `bash AEP-Workspaces/proof/workspace-e2e.sh`. The component README has the detail: [`AEP-Workspaces/README.md`](AEP-Workspaces/README.md).
 
 ## 20 / EDEs
 
@@ -581,7 +581,7 @@ flowchart LR
   PROM --> LEDE[Sealed record and hash-chained ledger]
 ```
 
-**What ships in 2.9:** The Rust binary and library `aep-ede` running under a dedicated host EDE user (`aep-ede`) with operator controls held solely in `/etc/aep-ede` (`operator.conf`, GAP agent profiles, registered ML-DSA-65 public keys, forge tokens and `ede.key`). Every verb (`seed`, `path`, `diff`, `status`, `refresh`, `scan`, `promote`, `expire`, `sweep` and `ledger-check`) verifies the agent's signed frame, checks the GAP profile verb grant via `gap-schema-profile-v13` and enforces the EDE lifecycle wall of dynAEP (07). `scan` evaluates git tree blobs collect-all through the writing walls of Admit (04), binds the tree to a SHA-256 scan id and rejects symlinks, submodules and over-quota drafts. `promote` merges onto branch tips, rescans and lands the exact scanned tree with audit trailers on GitHub or any Git remote. Provisional host staging (`stage`, `stage-check`, `stage-revert`, `stage-confirm` and `stage-status`) applies deploy manifests with saved rollback snapshots and operator confirmation. `AEP-CAWs-RustGvisor/proof/ede-pairing.sh` proves pairing with CAWs (11).
+**What ships in 2.9:** The Rust binary and library `aep-ede` running under a dedicated host EDE user (`aep-ede`) with operator controls held solely in `/etc/aep-ede` (`operator.conf`, GAP agent profiles, registered ML-DSA-65 public keys, forge tokens and `ede.key`). Every verb (`seed`, `path`, `diff`, `status`, `refresh`, `scan`, `promote`, `expire` / `sweep` and `ledger-check`) verifies the agent's signed frame, checks the GAP profile verb grant via `gap-schema-profile-v13` and enforces the EDE lifecycle wall of dynAEP (07). `scan` evaluates git tree blobs collect-all through the writing walls of Admit (04), binds the tree to a SHA-256 scan id and rejects symlinks, submodules and over-quota drafts. `promote` merges onto branch tips, rescans and lands the exact scanned tree with audit trailers on GitHub or any Git remote. Provisional host staging (`stage`, `stage-check`, `stage-revert` / `stage-confirm` and `stage-status`) applies deploy manifests with saved rollback snapshots and operator confirmation. `AEP-CAWs-RustGvisor/proof/ede-pairing.sh` proves pairing with CAWs (11).
 
 **Readiness vs plan:** Active - Hardening (75 %, estimated by Gemini 4 Neon on 30.11.2026) - Pure-Rust aep-ede CLI, ML-DSA-65 signed frames, GAP profile grants, collect-all Admit writing scan, dynAEP lifecycle wall, GitHub/Git forges, provisional host staging and chained ledger are live; CI manifest and session binding in scan ids, live Base Node dock coupling and default Docker packaging remain open.
 
@@ -614,7 +614,7 @@ Four folders under `AEP-Components/` serve more than one component:
 | [`docker/`](docker/) | Container entrypoint and runtime dependencies |
 | [`rust/`](rust/) | Build output folder of the Rust workspace |
 
-The root keeps the workspace files: `Cargo.toml`, `package.json`, `Dockerfile`, `docker-compose.yml`, `docker-compose.public.yml`, `docker-compose.test-fresh.yml`, `.env.example`, `aep-check.mjs`, `vitest.config.mjs`, `tsconfig.json`, `LICENSE`, `CHANGELOG.md`, `BIOSECURITY.md` and `THREAT_MODEL.md`. [`THREAT_MODEL.md`](THREAT_MODEL.md) is the engineering threat model of every layer and each mitigation in it cites the test or conformance check behind it. [`CHANGELOG.md`](CHANGELOG.md) lists the release history.
+The root keeps the workspace files: `Cargo.toml`, `package.json`, `Dockerfile`, `docker-compose.yml`, `docker-compose.public.yml`, `docker-compose.test-fresh.yml`, `.env.example`, `aep-check.mjs`, `vitest.config.mjs`, `tsconfig.json`, `LICENSE`, `CHANGELOG.md` / `BIOSECURITY.md` and `THREAT_MODEL.md`. [`THREAT_MODEL.md`](THREAT_MODEL.md) is the engineering threat model of every layer and each mitigation in it cites the test or conformance check behind it. [`CHANGELOG.md`](CHANGELOG.md) lists the release history.
 
 ### Key services and ports
 
@@ -682,6 +682,11 @@ Operator guides:
 | [`AEP-Policy-System/policy-builder/README.md`](AEP-Policy-System/policy-builder/README.md) | Policy Builder |
 | [`AEP-User-Experience/README.md`](AEP-User-Experience/README.md) | Harness and operator documents |
 | [`THREAT_MODEL.md`](THREAT_MODEL.md) | Threat model per layer with traced mitigations |
+| [`PUBLIC_CLAIMS.md`](PUBLIC_CLAIMS.md) | Public capability claims traced to tests or planned status |
+| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting policy and release verification |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contributor verification checklist and standards |
+| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Contributor Covenant code of conduct |
+| [`NOTICE`](NOTICE) | Apache-2.0 copyright and third-party attribution notice |
 | [`AEP-Research-Paper/README.md`](https://github.com/thePM001/AEP-agent-element-protocol/blob/main/AEP-Research-Paper/README.md) | DAL-AEP paper + OTS proof |
 | [`rust/README.md`](rust/README.md) | Rust workspace build |
 

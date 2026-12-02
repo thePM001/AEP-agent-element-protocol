@@ -3,7 +3,7 @@
   "private": true,
   "description": "Docker runtime-only deps. Not npm registry distribution.",
   "dependencies": {
-    "ws": "^8.21.0",
-    "yaml": "^2.8.0"
+    "ws": "8.21.0",
+    "yaml": "2.9.0"
   }
 }

@@ -70,7 +70,7 @@ impl Ty {
         matches!(self, Ty::Int | Ty::Rational | Ty::Decimal)
     }
 
-    /// Parse a declared input type such as money[USD], quantity[m/s^2] or vector[rational].
+    /// Parse a declared input type such as `money[USD]`, `quantity[m/s^2]` or `vector[rational]`.
     pub fn parse(s: &str) -> Result<Ty> {
         let t = s.trim();
         let inner =

@@ -15,10 +15,14 @@ services:
     image: aep-base-node:2.9.0
     container_name: aep-base-node
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "${UCB_PORT:-8412}:8412"
-      - "${DATA_DOCK_PORT:-8413}:8413"
-      - "${UCM_PORT:-8414}:8414"
+      - "${AEP_BIND_HOST:-127.0.0.1}:${UCB_PORT:-8412}:8412"
+      - "${AEP_BIND_HOST:-127.0.0.1}:${DATA_DOCK_PORT:-8413}:8413"
+      - "${AEP_BIND_HOST:-127.0.0.1}:${UCM_PORT:-8414}:8414"
     environment:
       AEP_DATA: /data/aep
       AEP_IN_DOCKER: "1"

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkThreatModel, codeLines, layerSections, testExists } from "../check-threat-model-trace.mjs";
+import { checkPublicClaims } from "../check-public-claims.mjs";
 import { carriesMatcher, countWritingRuleSites, readsTheSet } from "../check-writing-rule-sites.mjs";
 import {
   changelogHistoryLines,
@@ -200,7 +201,8 @@ describe("base node preflight", () => {
 
 describe("root check", () => {
   it("picks one section by name and refuses an unknown one", () => {
-    expect(selectSections(undefined)?.length).toBe(9);
+    expect(selectSections(undefined)?.length).toBe(10);
+    expect(selectSections("public claims")?.map((s) => s.name)).toEqual(["public claims"]);
     expect(selectSections("readme")?.map((s) => s.name)).toEqual(["readme"]);
     expect(selectSections("writing rule sites")?.map((s) => s.name)).toEqual(["writing rule sites"]);
     expect(selectSections("no such")).toBeNull();
@@ -256,5 +258,29 @@ describe("root check", () => {
       "20 EDEs",
     ]);
     expect(readinessFindings(map.components, readme)).toEqual([]);
+  });
+
+  it("validates the public claims table", () => {
+    const claims = checkPublicClaims(REPO);
+    expect(claims.findings).toEqual([]);
+    expect(claims.rows).toBeGreaterThanOrEqual(20);
+    expect(claims.shipped).toBeGreaterThanOrEqual(18);
+    expect(claims.planned).toBeGreaterThanOrEqual(1);
+
+    const dockerfile = readFileSync(join(REPO, "Dockerfile"), "utf8");
+    for (const line of dockerfile.split("\n")) {
+      const m = line.match(/^FROM\s+(\S+)/);
+      if (!m) continue;
+      const img = m[1] ?? "";
+      if (img === "rust-builder" || img === "runtime") continue;
+      expect(img).toMatch(/@sha256:[0-9a-f]{64}$/);
+    }
+    const toolchain = readFileSync(join(REPO, "rust-toolchain.toml"), "utf8");
+    expect(toolchain).toContain("[toolchain]");
+    expect(toolchain).toMatch(/channel\s*=/);
+
+    const compose = readFileSync(join(REPO, "docker-compose.yml"), "utf8");
+    expect(compose).toContain("cap_drop:");
+    expect(compose).toContain("127.0.0.1");
   });
 });

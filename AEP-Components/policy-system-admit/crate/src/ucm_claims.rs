@@ -242,7 +242,7 @@ fn record_view(event: &Value) -> Option<Value> {
 
 /// The event as the text walls (writing, PII and the other text rules) should read it.
 /// Long hex values in a receipt look like phone or card numbers to the PII rules, and
-/// program types such as money[EUR] look like bad prose to the writing rules. A receipt
+/// program types such as `money[EUR]` look like bad prose to the writing rules. A receipt
 /// whose signature verifies against a key in AEP_UCM_TRUSTED_KEYS is therefore read as
 /// agent_view, which keeps what the agent chose. A receipt that does not verify is read
 /// whole, so a forged receipt is no place to hide text from Admit.

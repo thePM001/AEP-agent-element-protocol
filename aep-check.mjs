@@ -26,6 +26,7 @@ import { spawnSync } from "node:child_process";
 import { loadLocalCatalog, loadComponentManifest } from "./AEP-Base-Node/AEP-Registry/lib/registry.mjs";
 import { validateFullCatalog } from "./AEP-Base-Node/AEP-Registry/lib/manifest-validator.mjs";
 import { checkThreatModel } from "./AEP-User-Experience/harness/check-threat-model-trace.mjs";
+import { checkPublicClaims } from "./AEP-User-Experience/harness/check-public-claims.mjs";
 import { countWritingRuleSites } from "./AEP-User-Experience/harness/check-writing-rule-sites.mjs";
 
 /** @typedef {{ passed: boolean }} SectionResult */
@@ -345,6 +346,17 @@ function threatModelSection(root) {
   const result = checkThreatModel(root);
   for (const f of result.findings) console.log(f);
   console.log("threat model: " + result.rows + " rows, " + result.checks + " cited checks, " + result.findings.length + " findings");
+  return { passed: result.findings.length === 0 };
+}
+
+/**
+ * @param {string} root
+ * @returns {SectionResult}
+ */
+function publicClaimsSection(root) {
+  const result = checkPublicClaims(root);
+  for (const f of result.findings) console.log(f);
+  console.log("public claims: " + result.rows + " rows (" + result.shipped + " shipped, " + result.planned + " planned), " + result.checks + " cited checks, " + result.findings.length + " findings");
   return { passed: result.findings.length === 0 };
 }
 
@@ -790,6 +802,7 @@ export const SECTIONS = [
   { name: "release strings", run: releaseStringsSection },
   { name: "wrap coverage", run: wrapCoverageSection },
   { name: "threat model", run: threatModelSection },
+  { name: "public claims", run: publicClaimsSection },
   { name: "writing rule sites", run: writingRuleSitesSection },
   { name: "rust build", run: rustBuildSection },
   { name: "caw build", run: cawBuildSection },

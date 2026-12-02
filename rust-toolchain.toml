@@ -1,0 +1,5 @@
+# Rust toolchain pin for AEP 2.9 workspace builds, formatting and clippy.
+# Verified on Rust 1.99.1 (Docker builder) and 1.100.1 (CI host).
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

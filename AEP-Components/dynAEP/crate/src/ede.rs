@@ -18,7 +18,7 @@
 use crate::{wall, AdmitResult, AdmitWall, LatticeNode};
 use std::collections::{BTreeSet, HashMap};
 
-/// The verbs of the lifecycle, each one a node ede.<verb>.
+/// The verbs of the lifecycle, each one a node `ede.<verb>`.
 pub const VERBS: &[&str] = &[
     "seed", "refresh", "scan", "verify", "promote", "expire", "stage", "check", "confirm", "revert",
 ];
