@@ -243,7 +243,11 @@ pub fn issue(
     body.insert("public_key".into(), J::String(key.public_hex.clone()));
     body.insert(
         "issued_at".into(),
-        J::String(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        J::String(
+            jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+        ),
     );
     let id_digest = canon::digest(&J::Object(body.clone()))?;
     let receipt_id = format!("ucmr_{}", &id_digest[..32]);
@@ -503,5 +507,57 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn receipt_timestamp_format_and_pre_swap_signature_verification() {
+        let lib = Library::builtin().expect("lib");
+        let key = NodeKey::generate();
+        let p = load_program(Some("input d: date;\nadd_days(d, 30)"), None).expect("p");
+        let inputs = json!({ "d": "2026-11-07" });
+        let o = evaluate(&p, &inputs, Limits::DEFAULT, &lib).expect("eval");
+        let r = issue(&key, &p, &inputs, &o, &lib, ProgramSource::Agent).expect("issue");
+        let issued_at = r["issued_at"].as_str().expect("issued_at");
+        // Exact RFC 3339 UTC second precision: YYYY-MM-DDTHH:MM:SSZ (20 ASCII bytes).
+        assert_eq!(issued_at.len(), 20, "unexpected issued_at: {issued_at}");
+        let b = issued_at.as_bytes();
+        assert_eq!(b[4], b'-');
+        assert_eq!(b[7], b'-');
+        assert_eq!(b[10], b'T');
+        assert_eq!(b[13], b':');
+        assert_eq!(b[16], b':');
+        assert_eq!(b[19], b'Z');
+        for idx in [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18] {
+            assert!(b[idx].is_ascii_digit(), "non-digit at {idx} in {issued_at}");
+        }
+        assert_eq!(
+            r["result"],
+            json!({ "type": "date", "value": "2026-12-07" })
+        );
+        let trusted = vec![key.public_hex.clone()];
+        verify_replay(&r, &trusted, &lib).expect("replay");
+
+        // Pre-swap receipt (signed with a chrono-era engine_build and fixed issued_at) verifies cleanly.
+        let mut legacy_body = body_of(r.as_object().expect("obj"));
+        legacy_body.insert(
+            "engine_build".into(),
+            J::String("aep-ucm/0.1.0/ucm-rules-1/tzdb-2025b".into()),
+        );
+        legacy_body.insert("issued_at".into(), J::String("2026-11-17T12:34:56Z".into()));
+        let id_digest = canon::digest(&J::Object(legacy_body.clone())).expect("id");
+        let receipt_id = format!("ucmr_{}", &id_digest[..32]);
+        let mut legacy_signed = legacy_body;
+        legacy_signed.insert("receipt_id".into(), J::String(receipt_id));
+        let sig = key
+            .sign(
+                canon::canonical(&J::Object(legacy_signed.clone()))
+                    .expect("canon")
+                    .as_bytes(),
+            )
+            .expect("sign");
+        legacy_signed.insert("signature".into(), J::String(sig));
+        let legacy_receipt = J::Object(legacy_signed);
+        let check = verify_signature(&legacy_receipt, &trusted).expect("pre-swap sig verifies");
+        assert!(check.trusted);
     }
 }

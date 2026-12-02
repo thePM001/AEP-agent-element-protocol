@@ -12,7 +12,7 @@ aep-lattice-crypto = { path = "../../../lattice-crypto/crate" }
 serde_json.workspace = true
 thiserror.workspace = true
 hex.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+jiff = { version = "0.2.35", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 jsonschema = { version = "0.30", default-features = false }

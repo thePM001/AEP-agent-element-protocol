@@ -3,7 +3,7 @@
 use crate::error::{Result, UcmError};
 use crate::num::{parse_decimal, parse_rat, render_rat, terminating_decimal, Decimal, Rat};
 use crate::units::{dim_render, parse_unit, Dim, DIMLESS};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use num_bigint::BigInt;
 use serde_json::{json, Value as J};
 
@@ -17,7 +17,7 @@ pub enum Value {
     Interval(Rat, Rat),
     Float(f64),
     Bool(bool),
-    Date(NaiveDate),
+    Date(Date),
     /// Seconds since 1970-01-01T00:00:00Z, exact.
     Instant(Rat),
     Text(String),
@@ -187,7 +187,7 @@ impl Value {
             }
             Value::Float(f) => json!({ "type": "float", "value": render_float(*f) }),
             Value::Bool(b) => json!({ "type": "bool", "value": if *b { "true" } else { "false" } }),
-            Value::Date(d) => json!({ "type": "date", "value": d.format("%Y-%m-%d").to_string() }),
+            Value::Date(d) => json!({ "type": "date", "value": d.to_string() }),
             Value::Instant(s) => {
                 json!({ "type": "instant", "value": crate::time::render_instant(s), "seconds": render_rat(s) })
             }
