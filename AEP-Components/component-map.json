@@ -38,6 +38,7 @@
         "AEP-Components/dock-line-reader",
         "AEP-Components/dock-post-beat-collect",
         "AEP-Components/dock-request-poison",
+        "AEP-Components/dock-transport",
         "AEP-Components/egress-address"
       ],
       "readiness_level": "Active - Partial",

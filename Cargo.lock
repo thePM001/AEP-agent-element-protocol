@@ -122,6 +122,7 @@ dependencies = [
  "aep-base-node-pulse",
  "aep-dock-line-reader",
  "aep-dock-request-poison",
+ "aep-dock-transport",
  "aep-envelope",
  "aep-evaluation-chain",
  "aep-kernel-types",
@@ -277,6 +278,24 @@ name = "aep-dock-request-poison"
 version = "0.1.0"
 dependencies = [
  "aep-source-check",
+]
+
+[[package]]
+name = "aep-dock-transport"
+version = "2.9.0"
+dependencies = [
+ "aep-dock-line-reader",
+ "aep-dock-post-beat-collect",
+ "aep-dock-request-poison",
+ "aep-lattice-channel",
+ "aep-lattice-crypto",
+ "aep-wall-set-backpressure",
+ "aes-gcm",
+ "hex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -625,6 +644,7 @@ name = "aep-ucb"
 version = "2.9.0"
 dependencies = [
  "aep-agentmesh",
+ "aep-dock-transport",
  "aep-egress-address",
  "aep-lattice-crypto",
  "aep-source-check",

@@ -15,6 +15,7 @@ path = "src/bin/aep-ucb-validate.rs"
 
 [dependencies]
 aep-agentmesh = { path = "../../../../AEP-Components/agentmesh/crate" }
+aep-dock-transport = { path = "../../../../AEP-Components/dock-transport/crate" }
 aep-wall-set-backpressure = { path = "../../../../AEP-Components/wall-set-backpressure/crate" }
 aep-ucb-perimeter-v1 = { path = "../perimeter-v1" }
 aep-egress-address = { path = "../../../../AEP-Components/egress-address/crate" }

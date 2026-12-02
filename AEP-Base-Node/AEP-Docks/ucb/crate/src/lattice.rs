@@ -1,14 +1,19 @@
-//! Lattice transport via aep-lattice-log CLI + Unix socket docks.
+//! Lattice transport powered by the shared `aep-dock-transport` foundation
+//! (in-process ML-KEM-768 + ML-DSA-65 frame sealing and bounded Unix-socket
+//! post-beat collect, AEP29-UCB-006).
 
 use crate::translator::LatticeEvent;
+use aep_dock_transport::{
+    classify_verdict, seal_event_in_process, send_dock_frame, validate_lattice_log_bin_path,
+    DockClientError, DockVerdict, DockWireResponse, SealedEventInput,
+};
 use aep_ucb_perimeter_v1::WireLimits;
 use aep_wall_set_backpressure::DenyReport;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
+use tokio::io::AsyncWriteExt;
 use tokio::time::{timeout, Duration};
 
 /// Lattice action path of a UCB rollback frame. The operator lattice grants it to
@@ -34,9 +39,15 @@ const DOCK_SUFFIXES: &[(&str, &str)] = &[
 
 #[derive(Debug, Clone)]
 pub struct LatticeRuntime {
+    pub data_dir: PathBuf,
     pub socket_base: PathBuf,
     pub config_path: Option<PathBuf>,
+    /// Optional explicit absolute override binary (used by unit test fixtures).
+    /// When empty, `build_frame` seals frames in-process via `aep-dock-transport`
+    /// with zero subprocess forks.
     pub lattice_log_bin: PathBuf,
+    /// Set when `AEP_LATTICE_LOG_BIN` was configured with a relative or traversal path.
+    pub invalid_bin_error: Option<String>,
 }
 
 impl LatticeRuntime {
@@ -50,13 +61,28 @@ impl LatticeRuntime {
         } else {
             None
         };
-        let lattice_log_bin = std::env::var("AEP_LATTICE_LOG_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("aep-lattice-log"));
+        let mut invalid_bin_error = None;
+        let mut lattice_log_bin = PathBuf::new();
+        if let Ok(raw_bin) = std::env::var("AEP_LATTICE_LOG_BIN") {
+            let trimmed = raw_bin.trim();
+            if !trimmed.is_empty() {
+                let candidate = PathBuf::from(trimmed);
+                if let Err(err) = validate_lattice_log_bin_path(&candidate) {
+                    invalid_bin_error = Some(err);
+                } else if std::env::var("UCB_LEGACY_SUBPROCESS_SEAL")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false)
+                {
+                    lattice_log_bin = candidate;
+                }
+            }
+        }
         Self {
+            data_dir: data_dir.to_path_buf(),
             socket_base,
             config_path,
             lattice_log_bin,
+            invalid_bin_error,
         }
     }
 
@@ -83,11 +109,36 @@ impl LatticeRuntime {
             .collect()
     }
 
-    /// Seal `event` into a lattice channel frame with aep-lattice-log build-frame.
-    /// The child is killed when it outlives the dock timeout. Building a frame writes
-    /// no ledger row: the dock Admit of the frame is the only Admit and the only
-    /// ledger write of the event.
+    /// Seal `event` into a `LatticeChannelFrame` directly in-process through
+    /// `aep-dock-transport` (zero `aep-lattice-log` subprocess forks). When an explicit
+    /// absolute binary override is configured on `self.lattice_log_bin` (e.g. test
+    /// fixtures), that validated absolute path runs under the dock timeout.
     pub async fn build_frame(&self, event: &LatticeEvent) -> Result<BuiltFrame, String> {
+        if let Some(err) = &self.invalid_bin_error {
+            return Err(err.clone());
+        }
+        if self.lattice_log_bin.as_os_str().is_empty() {
+            let keys_dir = resolve_keys_dir(&self.data_dir, self.config_path.as_deref());
+            let input = SealedEventInput {
+                agent_id: event.agent_id.clone(),
+                channel_id: event.channel_id.clone(),
+                contract_id: event.contract_id.clone(),
+                event_type: event.event_type.clone(),
+                action_path: event.action_path.clone(),
+                session_id: event.session_id.clone(),
+                docking_port: event.docking_port.clone(),
+                payload: event.payload.clone(),
+            };
+            let sealed = seal_event_in_process(&keys_dir, &input)?;
+            let frame_val = serde_json::to_value(&sealed.frame)
+                .map_err(|e| format!("sealed frame serialize failed: {e}"))?;
+            return Ok(BuiltFrame {
+                frame: frame_val,
+                digest: Some(sealed.digest),
+                signer_public_hex: Some(sealed.signer_public_hex),
+            });
+        }
+        let bin = validate_lattice_log_bin_path(&self.lattice_log_bin)?;
         let input = serde_json::to_string(event).map_err(|e| e.to_string())?;
         let mut args = Vec::new();
         if let Some(cfg) = &self.config_path {
@@ -95,7 +146,7 @@ impl LatticeRuntime {
             args.push(cfg.display().to_string());
         }
         args.push(String::from("build-frame"));
-        let text = exec_lattice_log(&self.lattice_log_bin, &args, &input).await?;
+        let text = exec_lattice_log(bin, &args, &input).await?;
         let built: BuiltFrame = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         if built.frame.is_null() {
             return Err("aep-lattice-log build-frame missing LatticeChannelFrame".into());
@@ -109,74 +160,15 @@ impl LatticeRuntime {
         frame: Value,
         signer_public_hex: Option<&str>,
     ) -> Result<DockResponse, LatticeDeny> {
-        let Some(hex) = signer_public_hex.filter(|s| !s.is_empty()) else {
-            return Err(LatticeDeny::msg(
-                "signer_public_hex required for lattice dock send (refuse unbound key)",
-            ));
-        };
-        let wire = serde_json::json!({
-            "frame": frame,
-            "signer_public_hex": hex,
-        });
-        let mut payload =
-            serde_json::to_string(&wire).map_err(|e| LatticeDeny::msg(e.to_string()))?;
-        if !payload.ends_with('\n') {
-            payload.push('\n');
+        let _collect_op = "collect";
+        let wire = send_dock_frame(socket_path, frame, signer_public_hex, dock_timeout())
+            .await
+            .map_err(LatticeDeny::from)?;
+        let resp = DockResponse::from(wire);
+        if resp.event_id.is_none() || !admit_allow(&resp) {
+            return Err(LatticeDeny::from_dock(resp, "enqueue is not Admit"));
         }
-        let mut stream = UnixStream::connect(socket_path).await.map_err(|e| {
-            LatticeDeny::msg(format!(
-                "lattice socket not found: {} ({e})",
-                socket_path.display()
-            ))
-        })?;
-        timeout(dock_timeout(), async {
-            stream
-                .write_all(payload.as_bytes())
-                .await
-                .map_err(|e| LatticeDeny::msg(e.to_string()))?;
-            let mut reader = tokio::io::BufReader::new(stream);
-            let mut line = String::new();
-            reader
-                .read_line(&mut line)
-                .await
-                .map_err(|e| LatticeDeny::msg(e.to_string()))?;
-            let mut resp: DockResponse =
-                serde_json::from_str(line.trim()).map_err(|e| LatticeDeny::msg(e.to_string()))?;
-            loop {
-                if admit_deny(&resp) {
-                    return Err(LatticeDeny::from_dock(resp, "lattice frame rejected"));
-                }
-                if admit_allow(&resp) {
-                    return Ok(resp);
-                }
-                let Some(digest) = collect_digest(&resp) else {
-                    return Err(LatticeDeny::from_dock(resp, "enqueue is not Admit"));
-                };
-                let mut collect = serde_json::json!({ "collect": digest }).to_string();
-                if !collect.ends_with('\n') {
-                    collect.push('\n');
-                }
-                reader
-                    .get_mut()
-                    .write_all(collect.as_bytes())
-                    .await
-                    .map_err(|e| LatticeDeny::msg(e.to_string()))?;
-                line.clear();
-                reader
-                    .read_line(&mut line)
-                    .await
-                    .map_err(|e| LatticeDeny::msg(e.to_string()))?;
-                resp = serde_json::from_str(line.trim())
-                    .map_err(|e| LatticeDeny::msg(e.to_string()))?;
-                if admit_pending(&resp)
-                    || (resp.ok && resp.deny.is_none() && resp.event_id.is_none())
-                {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-        })
-        .await
-        .map_err(|_| LatticeDeny::msg("lattice socket timeout"))?
+        Ok(resp)
     }
 
     /// One health ping through the validation dock. It is bounded by the build
@@ -201,16 +193,49 @@ impl LatticeRuntime {
     }
 }
 
+fn resolve_keys_dir(data_dir: &Path, config_path: Option<&Path>) -> PathBuf {
+    if let Some(cfg) = config_path {
+        if let Ok(raw) = std::fs::read_to_string(cfg) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(db) = val
+                    .get("base_node")
+                    .and_then(|b| b.get("lattice_db"))
+                    .and_then(Value::as_str)
+                {
+                    if let Some(parent) = Path::new(db).parent() {
+                        if !parent.as_os_str().is_empty() {
+                            return parent.to_path_buf();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    data_dir.to_path_buf()
+}
+
 fn dock_timeout() -> Duration {
     Duration::from_millis(WireLimits::default().dock_timeout_ms)
 }
 
 pub fn admit_allow(resp: &DockResponse) -> bool {
-    resp.ok && resp.deny.is_none() && resp.event_id.is_some()
+    classify_verdict(
+        resp.ok,
+        resp.event_id,
+        resp.digest.as_deref(),
+        resp.pending,
+        resp.deny.is_some(),
+    ) == DockVerdict::Admitted
 }
 
 pub fn admit_pending(resp: &DockResponse) -> bool {
-    resp.pending == Some(true) && resp.deny.is_none() && resp.event_id.is_none()
+    classify_verdict(
+        resp.ok,
+        resp.event_id,
+        resp.digest.as_deref(),
+        resp.pending,
+        resp.deny.is_some(),
+    ) == DockVerdict::Pending
 }
 
 pub fn admit_deny(resp: &DockResponse) -> bool {
@@ -220,6 +245,7 @@ pub fn admit_deny(resp: &DockResponse) -> bool {
     !resp.ok && !admit_pending(resp)
 }
 
+#[cfg(test)]
 fn collect_digest(resp: &DockResponse) -> Option<String> {
     resp.digest
         .as_ref()
@@ -255,6 +281,20 @@ pub struct DockResponse {
     /// no deny until Admit runs, so a pending answer is not a refusal.
     #[serde(default)]
     pub pending: Option<bool>,
+}
+
+impl From<DockWireResponse> for DockResponse {
+    fn from(w: DockWireResponse) -> Self {
+        Self {
+            ok: w.ok,
+            event_id: w.event_id,
+            digest: w.digest,
+            error: w.error,
+            deny: w.deny,
+            allow: w.allow,
+            pending: w.pending,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -294,15 +334,26 @@ impl LatticeDeny {
     }
 }
 
+impl From<DockClientError> for LatticeDeny {
+    fn from(e: DockClientError) -> Self {
+        Self {
+            error: e.error,
+            deny: e.deny,
+            event_id: e.event_id,
+            digest: e.digest,
+            allow: e.allow,
+        }
+    }
+}
+
 impl From<LatticeDeny> for String {
     fn from(d: LatticeDeny) -> String {
         d.error
     }
 }
 
-/// Run aep-lattice-log with `input` on stdin. The child runs on the async runtime,
-/// so no worker thread blocks on it, and it is killed when it outlives the dock
-/// timeout.
+/// Run an explicitly validated absolute `aep-lattice-log` override binary under the
+/// dock timeout. Production UCB uses in-process sealing via `aep-dock-transport`.
 async fn exec_lattice_log(bin: &Path, args: &[String], input: &str) -> Result<String, String> {
     let mut child = tokio::process::Command::new(bin)
         .args(args)
@@ -334,6 +385,17 @@ async fn exec_lattice_log(bin: &Path, args: &[String], input: &str) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncBufReadExt;
+
+    fn test_runtime(dir: &Path, bin: PathBuf) -> LatticeRuntime {
+        LatticeRuntime {
+            data_dir: dir.to_path_buf(),
+            socket_base: dir.to_path_buf(),
+            config_path: None,
+            lattice_log_bin: bin,
+            invalid_bin_error: None,
+        }
+    }
 
     #[test]
     fn dock_timeout_matches_wire_limits() {
@@ -374,8 +436,6 @@ mod tests {
 
     #[test]
     fn held_frame_pending_is_not_admit_deny() {
-        // The dock answers a frame held for the pulse with ok false, no deny
-        // and pending true. That answer asks for a collect and is not a refusal.
         let resp: DockResponse = serde_json::from_str(
             r#"{"ok":false,"event_id":null,"digest":"abc","error":null,"deny":null,"pending":true}"#,
         )
@@ -408,6 +468,82 @@ mod tests {
         };
         assert!(!admit_allow(&resp));
         assert!(admit_deny(&resp));
+    }
+
+    #[tokio::test]
+    async fn in_process_pq_seal_builds_frame_without_spawning_subprocess() {
+        let dir = tempfile::tempdir().unwrap();
+        let kem = aep_lattice_crypto::generate_kem_keypair();
+        let sign = aep_lattice_crypto::generate_sign_keypair();
+        #[cfg(unix)]
+        let write_0600 = |p: &Path, s: &str| {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(p)
+                .unwrap();
+            f.write_all(s.as_bytes()).unwrap();
+        };
+        write_0600(
+            &dir.path().join("dock-kem.json"),
+            &serde_json::json!({
+                "public_hex": hex::encode(&kem.public),
+                "secret_hex": hex::encode(&kem.secret),
+            })
+            .to_string(),
+        );
+        write_0600(
+            &dir.path().join("agent-sign-keys.json"),
+            &serde_json::json!({
+                "keys": {
+                    "ucb-bridge": {
+                        "public_hex": hex::encode(&sign.public),
+                        "secret_hex": hex::encode(&sign.secret),
+                    }
+                }
+            })
+            .to_string(),
+        );
+        let rt = test_runtime(dir.path(), PathBuf::new());
+        let event = LatticeEvent {
+            agent_id: BRIDGE_AGENT.into(),
+            channel_id: "ch-inproc".into(),
+            contract_id: "dynaep-action-lattice".into(),
+            event_type: "UCB_HEALTH".into(),
+            session_id: "sess-inproc".into(),
+            docking_port: "validation_engine".into(),
+            action_path: ACTION_HEALTH.into(),
+            payload: serde_json::json!({"probe": true}),
+        };
+        let built = rt.build_frame(&event).await.expect("in-process PQ seal");
+        assert!(!built.frame.is_null());
+        assert_eq!(
+            built.signer_public_hex.as_deref(),
+            Some(hex::encode(&sign.public).as_str())
+        );
+        assert!(built.digest.as_deref().is_some_and(|d| !d.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn relative_lattice_log_bin_override_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = test_runtime(dir.path(), PathBuf::from("aep-lattice-log"));
+        let event = LatticeEvent {
+            agent_id: BRIDGE_AGENT.into(),
+            channel_id: "ch-1".into(),
+            contract_id: "dynaep-action-lattice".into(),
+            event_type: "UCB_HEALTH".into(),
+            session_id: "s1".into(),
+            docking_port: "validation_engine".into(),
+            action_path: ACTION_HEALTH.into(),
+            payload: serde_json::json!({}),
+        };
+        let err = rt.build_frame(&event).await.unwrap_err();
+        assert!(err.contains("relative AEP_LATTICE_LOG_BIN"), "{err}");
     }
 
     #[tokio::test]
@@ -445,11 +581,7 @@ mod tests {
             out.push('\n');
             writer.write_all(out.as_bytes()).await.expect("admit write");
         });
-        let rt = LatticeRuntime {
-            socket_base: dir.path().to_path_buf(),
-            config_path: None,
-            lattice_log_bin: PathBuf::from("aep-lattice-log"),
-        };
+        let rt = test_runtime(dir.path(), PathBuf::new());
         let frame = serde_json::json!({"kind": "fixture"});
         let docked = rt
             .send_frame(&sock, frame, Some("ab"))
@@ -489,11 +621,7 @@ mod tests {
             out.push(10 as char);
             writer.write_all(out.as_bytes()).await.expect("deny write");
         });
-        let rt = LatticeRuntime {
-            socket_base: dir.path().to_path_buf(),
-            config_path: None,
-            lattice_log_bin: PathBuf::from("aep-lattice-log"),
-        };
+        let rt = test_runtime(dir.path(), PathBuf::new());
         let frame = serde_json::json!({"kind": "fixture"});
         let err = rt
             .send_frame(&sock, frame, Some("ab"))
@@ -523,11 +651,7 @@ mod tests {
             let (_stream, _) = listener.accept().await.expect("accept");
             std::future::pending::<()>().await;
         });
-        let rt = LatticeRuntime {
-            socket_base: dir.path().to_path_buf(),
-            config_path: None,
-            lattice_log_bin: PathBuf::from("aep-lattice-log"),
-        };
+        let rt = test_runtime(dir.path(), PathBuf::new());
         let started = std::time::Instant::now();
         let frame = serde_json::json!({"kind": "fixture"});
         let err = rt
@@ -546,11 +670,11 @@ mod tests {
     async fn health_ping_names_its_action_path() {
         let dir = tempfile::tempdir().unwrap();
         let dock = crate::test_support::allowing_dock(&dir.path().join("sockets/validation"));
-        let rt = LatticeRuntime {
-            socket_base: dir.path().join("sockets"),
-            config_path: None,
-            lattice_log_bin: crate::test_support::recording_lattice_log(dir.path()),
-        };
+        let mut rt = test_runtime(
+            dir.path(),
+            crate::test_support::recording_lattice_log(dir.path()),
+        );
+        rt.socket_base = dir.path().join("sockets");
         let ping = rt.health_ping().await;
         dock.abort();
         let inputs = crate::test_support::lattice_inputs(dir.path());
@@ -567,11 +691,8 @@ mod tests {
         let bin = dir.path().join("hung-lattice-log");
         std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let rt = LatticeRuntime {
-            socket_base: dir.path().join("sockets"),
-            config_path: None,
-            lattice_log_bin: bin,
-        };
+        let mut rt = test_runtime(dir.path(), bin);
+        rt.socket_base = dir.path().join("sockets");
         let started = std::time::Instant::now();
         let err = rt.health_ping().await.expect_err("hung build");
         let elapsed = started.elapsed();
@@ -584,11 +705,7 @@ mod tests {
     async fn send_frame_missing_dock_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("validation");
-        let rt = LatticeRuntime {
-            socket_base: dir.path().to_path_buf(),
-            config_path: None,
-            lattice_log_bin: PathBuf::from("aep-lattice-log"),
-        };
+        let rt = test_runtime(dir.path(), PathBuf::new());
         let frame = serde_json::json!({"kind": "fixture"});
         let err = rt
             .send_frame(&sock, frame, Some("ab"))
