@@ -26,6 +26,9 @@ pub struct UcbConfig {
     pub validate_slots: usize,
     /// Maximum concurrent validator processes per single agent (`UCB_MAX_SLOTS_PER_AGENT`, default 1).
     pub max_slots_per_agent: usize,
+    /// Refuse startup when seccomp confinement or `aep-ucb-validate` is unavailable
+    /// (`UCB_REQUIRE_CONFINEMENT=1`).
+    pub require_confinement: bool,
 }
 
 impl UcbConfig {
@@ -63,6 +66,9 @@ impl UcbConfig {
             .and_then(|v| v.parse::<usize>().ok())
             .map(|n| n.clamp(1, validate_slots))
             .unwrap_or(crate::quota::DEFAULT_MAX_SLOTS_PER_AGENT);
+        let require_confinement = std::env::var("UCB_REQUIRE_CONFINEMENT")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         Self {
             listen_host: std::env::var("UCB_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
             listen_port: std::env::var("UCB_PORT")
@@ -86,6 +92,7 @@ impl UcbConfig {
             rate_limit_per_min,
             validate_slots,
             max_slots_per_agent,
+            require_confinement,
         }
     }
 
@@ -107,6 +114,7 @@ impl UcbConfig {
             rate_limit_per_min: 0,
             validate_slots: crate::bridge::VALIDATE_SLOT_LIMIT,
             max_slots_per_agent: crate::bridge::VALIDATE_SLOT_LIMIT,
+            require_confinement: false,
         }
     }
 }

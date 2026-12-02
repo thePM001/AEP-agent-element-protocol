@@ -12,7 +12,7 @@ use crate::store::ManifestStore;
 use crate::translator::translate_foreign_ingest;
 use crate::validate_process::{encode_request, ValidateWaitError, ValidatorProcess};
 use aep_ucb_perimeter_v1::{reject_over_cap, verify_provenance_mldsa65, ManifestSigners};
-use aep_wall_set_backpressure::{ClosedWall, DenyReport, CLASS_SECURITY};
+use aep_wall_set_backpressure::{ClosedWall, DenyReport, CLASS_SECURITY, CLASS_STRUCTURAL};
 use serde_json::Value;
 use std::sync::{Arc, RwLock};
 use tokio::sync::Semaphore;
@@ -21,14 +21,32 @@ use tokio::sync::Semaphore;
 pub const VALIDATE_SLOT_LIMIT: usize = 2;
 
 pub fn validation_to_deny(v: &crate::ingress::ValidationResult) -> Value {
-    let mut report = DenyReport::from_error(
-        &v.error
-            .clone()
-            .unwrap_or_else(|| String::from("ingest validation refused")),
-    );
-    if let Some(pred) = v.predicate {
-        report.error = format!("{}:{}", pred, report.error);
-    }
+    let base_err = v
+        .error
+        .clone()
+        .unwrap_or_else(|| String::from("ingest validation refused"));
+    let summary_err = if let Some(pred) = v.predicate {
+        format!("{pred}:{base_err}")
+    } else {
+        base_err
+    };
+    let closed: Vec<ClosedWall> = v
+        .failures
+        .iter()
+        .map(|f| {
+            let (id, class) = match (f.predicate.as_str(), f.scanner_id) {
+                ("P_C", Some(sid)) => (format!("ucb.perimeter.P_C.{sid:?}"), CLASS_SECURITY),
+                ("P_S", _) => (String::from("ucb.perimeter.P_S"), CLASS_STRUCTURAL),
+                (other, _) => (format!("ucb.perimeter.{other}"), CLASS_SECURITY),
+            };
+            ClosedWall::with_class(id, f.error.clone(), class)
+        })
+        .collect();
+    let report = if closed.is_empty() {
+        DenyReport::from_error(&summary_err)
+    } else {
+        DenyReport::from_error_and_closed(&summary_err, &closed)
+    };
     let mut val = deny_to_value(report);
     if let Value::Object(map) = &mut val {
         if let Some(pred) = v.predicate {
@@ -99,6 +117,27 @@ impl UcbRuntime {
             grader: crate::grader::ProposerGrader::default(),
             health,
         })
+    }
+
+    /// Enforce `UCB_REQUIRE_CONFINEMENT=1` at startup: refuse to boot when seccomp
+    /// confinement or the `aep-ucb-validate` binary is unavailable (AEP29-UCB-004).
+    pub fn verify_confinement_requirement(&self) -> Result<(), String> {
+        if !self.config.require_confinement {
+            return Ok(());
+        }
+        if !crate::sandbox::filter_supported() {
+            return Err(format!(
+                "UCB_REQUIRE_CONFINEMENT=1 refused startup: {}",
+                crate::sandbox::confinement_state()
+            ));
+        }
+        if !self.validator.program().is_file() {
+            return Err(format!(
+                "UCB_REQUIRE_CONFINEMENT=1 refused startup: validator binary missing at {}",
+                self.validator.program().display()
+            ));
+        }
+        Ok(())
     }
 
     /// Look up the ML-DSA-65 signer public key of `agent_id`, checking the in-memory
@@ -331,6 +370,15 @@ pub async fn ingest_foreign_payload(rt: &Arc<UcbRuntime>, body: ForeignIngestBod
     if !validation.ok {
         return validation_to_deny(&validation);
     }
+    ingest_validated_foreign_payload(rt, body).await
+}
+
+/// Complete ingest for a payload that has already passed confined `aep-ucb-validate`
+/// checks (used directly by `http::ingest_handler` after raw-byte sandboxed parse).
+pub async fn ingest_validated_foreign_payload(
+    rt: &Arc<UcbRuntime>,
+    body: ForeignIngestBody,
+) -> Value {
     let mut event = match translate_foreign_ingest(&body) {
         Ok(e) => e,
         Err(err) => return deny_to_value(DenyReport::from_error(&err)),
@@ -811,6 +859,8 @@ mod tests {
             predicate: Some("P_C"),
             scanner_id: Some(ScannerId::Secrets),
             error: Some(String::from("secrets")),
+            failures: Vec::new(),
+            requested_agent_id: None,
         };
         let bytes = encode_validation(&v);
         let back = decode_validation(&bytes).expect("decode");

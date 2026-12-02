@@ -317,3 +317,75 @@ fn confined_process_is_killed_on_a_forbidden_syscall() {
     assert!(!stdout.contains("escaped confinement"), "{stdout}");
     assert_eq!(out.status.signal(), Some(libc::SIGSYS), "{:?}", out.status);
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+#[allow(unsafe_code)]
+fn confined_process_is_killed_on_wx_mmap_and_mprotect() {
+    let _serial = SERIAL.blocking_lock();
+    use std::os::unix::process::ExitStatusExt;
+    const PROBE_MMAP: &str = "AEP_UCB_WX_MMAP_PROBE";
+    const PROBE_MPROTECT: &str = "AEP_UCB_WX_MPROTECT_PROBE";
+
+    if std::env::var_os(PROBE_MMAP).is_some() {
+        aep_ucb::sandbox::confine().expect("confine");
+        // SAFETY: Intentional W^X seccomp probe; kernel kills process with SIGSYS before mapping.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        println!("escaped wx mmap: {}", ptr != libc::MAP_FAILED);
+        std::process::exit(0);
+    }
+
+    if std::env::var_os(PROBE_MPROTECT).is_some() {
+        // SAFETY: Allocate one RW page before confining, then attempt mprotect(+PROT_EXEC) inside seccomp.
+        let page = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(page, libc::MAP_FAILED);
+        aep_ucb::sandbox::confine().expect("confine");
+        // SAFETY: Intentional W^X seccomp probe on valid mapped page; kernel kills with SIGSYS.
+        let rc = unsafe { libc::mprotect(page, 4096, libc::PROT_READ | libc::PROT_EXEC) };
+        println!("escaped wx mprotect: {}", rc == 0);
+        std::process::exit(0);
+    }
+
+    let exe = std::env::current_exe().expect("test binary");
+    for probe in [PROBE_MMAP, PROBE_MPROTECT] {
+        let out = std::process::Command::new(&exe)
+            .args([
+                "confined_process_is_killed_on_wx_mmap_and_mprotect",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(probe, "1")
+            .output()
+            .expect("wx probe ran");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("escaped wx"), "{probe}: {stdout}");
+        assert_eq!(
+            out.status.signal(),
+            Some(libc::SIGSYS),
+            "{probe}: {:?}",
+            out.status
+        );
+    }
+}

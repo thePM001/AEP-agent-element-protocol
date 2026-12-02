@@ -36,6 +36,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let confinement = runtime.validator.confinement_report();
     tracing::info!("{confinement}");
     eprintln!("{confinement}");
+    if let Err(err) = runtime.verify_confinement_requirement() {
+        eprintln!("ERROR: {err}");
+        return Err(std::io::Error::other(err).into());
+    }
     eprintln!(
         "UCB manifest signers registered: {} (strict manifests: {}, strict provenance: {}, strict did: {})",
         runtime.signers.len(),

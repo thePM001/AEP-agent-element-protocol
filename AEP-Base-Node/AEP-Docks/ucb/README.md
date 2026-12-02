@@ -150,6 +150,7 @@ On first boot without UCB_API_KEY, aep-ucb prints a key preview to stderr. Captu
 | UCB_RATE_LIMIT_PER_MIN | 120 | Per-agent token-bucket HTTP request limit (0 disables) |
 | UCB_VALIDATE_SLOTS | 4 | Total concurrent confined `aep-ucb-validate` processes (clamped 2..16) |
 | UCB_MAX_SLOTS_PER_AGENT | 1 | Maximum concurrent validator slots per single agent |
+| UCB_REQUIRE_CONFINEMENT | 0 | Set 1 to refuse startup unless seccomp W^X confinement and `aep-ucb-validate` are active |
 | UCB_TLS_CERT | empty | Optional PEM server certificate path to enable HTTPS |
 | UCB_TLS_KEY | empty | Optional PEM server private key path for HTTPS |
 | UCB_TLS_CLIENT_CA | empty | Optional PEM client CA bundle to require mTLS bound to `did:aep` `mtls_cert_fingerprint` |

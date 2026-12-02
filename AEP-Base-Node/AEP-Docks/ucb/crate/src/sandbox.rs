@@ -54,20 +54,26 @@ mod imp {
     use super::ConfineError;
 
     pub const FILTER_SUPPORTED: bool = true;
-    pub const STATE: &str = "seccomp allow list with no_new_privs";
+    pub const STATE: &str = "seccomp allow list with no_new_privs (W^X, RLIMIT)";
 
     #[cfg(target_arch = "x86_64")]
     const AUDIT_ARCH: u32 = 0xC000_003E;
     #[cfg(target_arch = "aarch64")]
     const AUDIT_ARCH: u32 = 0xC000_00B7;
 
-    /// Offsets inside struct seccomp_data: nr is at 0 and arch is at 4.
+    /// Offsets inside struct seccomp_data: nr is at 0, arch is at 4, args[2] low 32 bits is at 32.
     const SECCOMP_DATA_NR: u32 = 0;
     const SECCOMP_DATA_ARCH: u32 = 4;
+    const SECCOMP_DATA_ARG2_LO: u32 = 32;
 
-    /// System calls the validator may make after confinement. The list covers
-    /// the Rust standard library and the glibc or musl allocator for one thread
-    /// that reads stdin, computes, writes stdout and exits.
+    /// Resource limits installed on the confined validator before seccomp locks syscalls.
+    const VALIDATOR_RLIMIT_AS_BYTES: u64 = 512 * 1024 * 1024;
+    const VALIDATOR_RLIMIT_CPU_SECS: u64 = 5;
+    const VALIDATOR_RLIMIT_NOFILE: u64 = 32;
+    const VALIDATOR_RLIMIT_NPROC: u64 = 0;
+
+    /// System calls the validator may make unconditionally after confinement.
+    /// `mmap` and `mprotect` are handled separately with W^X `PROT_EXEC` filtering.
     const ALLOWED: &[libc::c_long] = &[
         libc::SYS_read,
         libc::SYS_write,
@@ -76,11 +82,9 @@ mod imp {
         libc::SYS_newfstatat,
         libc::SYS_statx,
         libc::SYS_brk,
-        libc::SYS_mmap,
         libc::SYS_munmap,
         libc::SYS_mremap,
         libc::SYS_madvise,
-        libc::SYS_mprotect,
         libc::SYS_futex,
         libc::SYS_sched_yield,
         libc::SYS_getrandom,
@@ -91,6 +95,9 @@ mod imp {
         libc::SYS_exit,
         libc::SYS_exit_group,
     ];
+
+    /// Memory-protection syscalls allowed only when `args[2]` (`prot`) clears `PROT_EXEC`.
+    const WX_FILTERED: &[libc::c_long] = &[libc::SYS_mmap, libc::SYS_mprotect];
 
     fn stmt(code: u32, k: u32) -> libc::sock_filter {
         libc::sock_filter {
@@ -111,11 +118,13 @@ mod imp {
     }
 
     /// Build the filter: kill on a foreign architecture, allow the listed
-    /// system calls and kill on everything else. x32 system call numbers carry
-    /// bit 30 and therefore never equal an allowed number.
+    /// system calls, enforce W^X (`PROT_EXEC` killed) on `mmap`/`mprotect`, and
+    /// kill on everything else. x32 system call numbers carry bit 30 and
+    /// therefore never equal an allowed number.
     pub fn program() -> Vec<libc::sock_filter> {
         let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
         let jeq = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+        let jset = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
         let ret = libc::BPF_RET | libc::BPF_K;
         let mut prog = vec![
             stmt(load, SECCOMP_DATA_ARCH),
@@ -127,11 +136,58 @@ mod imp {
             prog.push(jump(jeq, *nr as u32, 0, 1));
             prog.push(stmt(ret, libc::SECCOMP_RET_ALLOW));
         }
+        for nr in WX_FILTERED {
+            // If nr matches, inspect args[2] (`prot`); if not, skip the 4-instruction W^X clause.
+            prog.push(jump(jeq, *nr as u32, 0, 4));
+            prog.push(stmt(load, SECCOMP_DATA_ARG2_LO));
+            prog.push(jump(jset, libc::PROT_EXEC as u32, 0, 1));
+            prog.push(stmt(ret, libc::SECCOMP_RET_KILL_PROCESS));
+            prog.push(stmt(ret, libc::SECCOMP_RET_ALLOW));
+        }
         prog.push(stmt(ret, libc::SECCOMP_RET_KILL_PROCESS));
         prog
     }
 
+    macro_rules! apply_rlimit {
+        ($resource:expr, $desired:expr) => {{
+            let mut cur = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `cur` is a valid mutable `libc::rlimit` struct initialized above.
+            if unsafe { libc::getrlimit($resource, &mut cur) } != 0 {
+                return Err(ConfineError(format!(
+                    "getrlimit({}) failed: {}",
+                    stringify!($resource),
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let capped = if cur.rlim_max == libc::RLIM_INFINITY {
+                $desired
+            } else {
+                $desired.min(cur.rlim_max)
+            };
+            let next = libc::rlimit {
+                rlim_cur: capped,
+                rlim_max: capped,
+            };
+            // SAFETY: `next` is a valid `libc::rlimit` struct with `rlim_cur <= rlim_max <= cur.rlim_max`.
+            if unsafe { libc::setrlimit($resource, &next) } != 0 {
+                return Err(ConfineError(format!(
+                    "setrlimit({}, {capped}) failed: {}",
+                    stringify!($resource),
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }};
+    }
+
     pub fn confine() -> Result<(), ConfineError> {
+        apply_rlimit!(libc::RLIMIT_AS, VALIDATOR_RLIMIT_AS_BYTES);
+        apply_rlimit!(libc::RLIMIT_CPU, VALIDATOR_RLIMIT_CPU_SECS);
+        apply_rlimit!(libc::RLIMIT_NOFILE, VALIDATOR_RLIMIT_NOFILE);
+        apply_rlimit!(libc::RLIMIT_NPROC, VALIDATOR_RLIMIT_NPROC);
+
         let mut filter = program();
         let len = u16::try_from(filter.len())
             .map_err(|_| ConfineError(String::from("filter too long")))?;
@@ -206,6 +262,14 @@ mod imp {
     pub const STATE: &str = "unconfined: this target has no seccomp";
 
     pub fn confine() -> Result<(), ConfineError> {
+        if std::env::var("UCB_REQUIRE_CONFINEMENT")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            return Err(ConfineError(String::from(
+                "UCB_REQUIRE_CONFINEMENT=1 refused on target without seccomp",
+            )));
+        }
         Ok(())
     }
 }
@@ -251,5 +315,19 @@ mod tests {
                 "syscall {banned} must remain blocked"
             );
         }
+    }
+
+    #[test]
+    fn filter_blocks_prot_exec_on_mmap_and_mprotect() {
+        let prog = imp::program();
+        let jset = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
+        let prot_exec_checks = prog
+            .iter()
+            .filter(|f| f.code == jset && f.k == libc::PROT_EXEC as u32)
+            .count();
+        assert_eq!(
+            prot_exec_checks, 2,
+            "both mmap and mprotect must filter PROT_EXEC"
+        );
     }
 }

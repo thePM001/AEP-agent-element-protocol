@@ -18,9 +18,13 @@
 //! failure status or answers with an unreadable result returns
 //! [`ValidateWaitError::Join`]. Every one of these outcomes is a deny.
 
-use crate::ingress::{validate_foreign_ingest_with_profile, ForeignIngestBody, ValidationResult};
+use crate::ingress::{
+    validate_foreign_ingest_with_options, validate_foreign_ingest_with_profile, ForeignIngestBody,
+    ValidationResult,
+};
 use aep_ucb_perimeter_v1::{
-    parse_profile, DefaultScannerPack, PredicateProfile, ScannerId, ScannerPack,
+    check_raw_json_bounds, is_json_content_type, parse_profile, DefaultScannerPack,
+    PredicateFailure, PredicateProfile, ScannerId, ScannerPack, MAX_JSON_DEPTH, MAX_JSON_KEYS,
 };
 use aep_wall_set_backpressure::{ClosedWall, DenyReport, CLASS_SECURITY};
 use serde::{Deserialize, Serialize};
@@ -40,9 +44,9 @@ pub const VALIDATOR_BIN_NAME: &str = "aep-ucb-validate";
 /// Largest result the parent accepts from the validator.
 pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
 
-/// Largest request the validator accepts. It covers the 2 MiB ingest hard cap
+/// Largest request the validator accepts. It covers a hex-encoded 2 MiB ingest hard cap
 /// plus the prior fingerprint list and the JSON envelope.
-pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 6 * 1024 * 1024;
 
 /// Exit status of the validator when confinement cannot be installed.
 pub const EXIT_CONFINE_FAILED: i32 = 3;
@@ -74,6 +78,26 @@ struct RequestIn {
 }
 
 #[derive(Serialize)]
+struct RawIngestRequestOut<'a> {
+    mode: &'static str,
+    raw_body_hex: String,
+    content_type: Option<&'a str>,
+    prior_fingerprints: &'a [String],
+    profile: &'static str,
+}
+
+#[derive(Deserialize)]
+struct RawIngestRequestIn {
+    mode: String,
+    raw_body_hex: String,
+    #[serde(default)]
+    content_type: Option<String>,
+    #[serde(default)]
+    prior_fingerprints: Vec<String>,
+    profile: String,
+}
+
+#[derive(Serialize)]
 struct ScanTextRequestOut<'a> {
     mode: &'static str,
     text: &'a str,
@@ -83,6 +107,25 @@ struct ScanTextRequestOut<'a> {
 struct ScanTextRequestIn {
     mode: String,
     text: String,
+}
+
+/// Encode raw HTTP ingest bytes and real `Content-Type` header so untrusted JSON
+/// is bounds-checked and parsed exclusively inside confined `aep-ucb-validate`
+/// (AEP29-UCB-004).
+pub fn encode_raw_ingest_request(
+    raw_body: &[u8],
+    content_type: Option<&str>,
+    prior_fingerprints: &[String],
+    profile: PredicateProfile,
+) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&RawIngestRequestOut {
+        mode: "raw_ingest",
+        raw_body_hex: hex::encode(raw_body),
+        content_type,
+        prior_fingerprints,
+        profile: profile_name(profile),
+    })
+    .map_err(|e| format!("raw_ingest request encode failed: {e}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +270,25 @@ fn decode_scanner_id(v: &Value) -> Option<ScannerId> {
 /// Decode a validation result. A missing or non-boolean `ok` decodes as a deny.
 pub fn decode_validation(bytes: &[u8]) -> Option<ValidationResult> {
     let v: Value = serde_json::from_slice(bytes).ok()?;
+    let mut failures = Vec::new();
+    if let Some(arr) = v.get("failures").and_then(Value::as_array) {
+        for item in arr {
+            let pred = item
+                .get("predicate")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let err = item
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("predicate failed")
+                .to_string();
+            failures.push(PredicateFailure {
+                predicate: String::from(intern_predicate(pred)),
+                scanner_id: decode_scanner_id(item),
+                error: err,
+            });
+        }
+    }
     Some(ValidationResult {
         ok: v.get("ok").and_then(Value::as_bool).unwrap_or(false),
         predicate: v
@@ -235,6 +297,11 @@ pub fn decode_validation(bytes: &[u8]) -> Option<ValidationResult> {
             .map(intern_predicate),
         scanner_id: decode_scanner_id(&v),
         error: v.get("error").and_then(Value::as_str).map(str::to_string),
+        failures,
+        requested_agent_id: v
+            .get("requested_agent_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -244,7 +311,92 @@ fn refused(error: &str) -> ValidationResult {
         predicate: None,
         scanner_id: None,
         error: Some(String::from(error)),
+        failures: Vec::new(),
+        requested_agent_id: None,
     }
+}
+
+fn answer_raw_ingest(req: RawIngestRequestIn) -> Vec<u8> {
+    let profile = match parse_profile(Some(req.profile.as_str())) {
+        Ok(p) => p,
+        Err(e) => {
+            let msg = e.to_string();
+            return encode_validation(&ValidationResult {
+                ok: false,
+                predicate: Some("profile"),
+                scanner_id: None,
+                error: Some(msg.clone()),
+                failures: vec![PredicateFailure {
+                    predicate: String::from("profile"),
+                    scanner_id: None,
+                    error: msg,
+                }],
+                requested_agent_id: None,
+            });
+        }
+    };
+    let raw_bytes = match hex::decode(&req.raw_body_hex) {
+        Ok(b) => b,
+        Err(_) => return encode_validation(&refused("validator request unreadable")),
+    };
+    let mut pre_failures = Vec::new();
+    if !is_json_content_type(req.content_type.as_deref()) {
+        pre_failures.push(PredicateFailure {
+            predicate: String::from("P_S"),
+            scanner_id: None,
+            error: format!(
+                "P_S payload empty or content-type refused (content-type {:?})",
+                req.content_type
+            ),
+        });
+    }
+    if let Err(reason) = check_raw_json_bounds(&raw_bytes, MAX_JSON_DEPTH, MAX_JSON_KEYS) {
+        pre_failures.push(PredicateFailure {
+            predicate: String::from("P_S"),
+            scanner_id: None,
+            error: format!("P_S {reason}"),
+        });
+        let first_err = pre_failures
+            .first()
+            .map(|f| f.error.clone())
+            .unwrap_or_else(|| String::from("P_S structural bounds exceeded"));
+        return encode_validation(&ValidationResult {
+            ok: false,
+            predicate: Some("P_S"),
+            scanner_id: None,
+            error: Some(first_err),
+            failures: pre_failures,
+            requested_agent_id: None,
+        });
+    }
+    let body: ForeignIngestBody = match serde_json::from_slice(&raw_bytes) {
+        Ok(b) => b,
+        Err(e) => {
+            pre_failures.push(PredicateFailure {
+                predicate: String::from("P_S"),
+                scanner_id: None,
+                error: format!("P_S invalid ingest JSON: {e}"),
+            });
+            let first_err = pre_failures
+                .first()
+                .map(|f| f.error.clone())
+                .unwrap_or_else(|| String::from("P_S invalid ingest JSON"));
+            return encode_validation(&ValidationResult {
+                ok: false,
+                predicate: Some("P_S"),
+                scanner_id: None,
+                error: Some(first_err),
+                failures: pre_failures,
+                requested_agent_id: None,
+            });
+        }
+    };
+    encode_validation(&validate_foreign_ingest_with_options(
+        &body,
+        &req.prior_fingerprints,
+        profile,
+        req.content_type.as_deref(),
+    ))
 }
 
 /// Validator side of the exchange: one request in, one encoded result out.
@@ -253,6 +405,11 @@ fn refused(error: &str) -> ValidationResult {
 pub fn answer_request(input: &[u8]) -> Vec<u8> {
     if input.len() > MAX_REQUEST_BYTES {
         return encode_validation(&refused("validator request over cap"));
+    }
+    if let Ok(raw_req) = serde_json::from_slice::<RawIngestRequestIn>(input) {
+        if raw_req.mode == "raw_ingest" {
+            return answer_raw_ingest(raw_req);
+        }
     }
     if let Ok(scan_req) = serde_json::from_slice::<ScanTextRequestIn>(input) {
         if scan_req.mode == "scan_text" {
@@ -292,12 +449,19 @@ pub fn answer_request(input: &[u8]) -> Vec<u8> {
     let profile = match parse_profile(Some(request.profile.as_str())) {
         Ok(p) => p,
         Err(e) => {
+            let msg = e.to_string();
             return encode_validation(&ValidationResult {
                 ok: false,
                 predicate: Some("profile"),
                 scanner_id: None,
-                error: Some(e.to_string()),
-            })
+                error: Some(msg.clone()),
+                failures: vec![PredicateFailure {
+                    predicate: String::from("profile"),
+                    scanner_id: None,
+                    error: msg,
+                }],
+                requested_agent_id: request.body.agent_id.clone(),
+            });
         }
     };
     encode_validation(&validate_foreign_ingest_with_profile(

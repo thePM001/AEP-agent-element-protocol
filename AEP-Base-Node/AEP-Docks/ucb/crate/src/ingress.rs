@@ -1,8 +1,8 @@
 //! Foreign ingest validation through perimeter-v1 scanner-backed predicates.
 
 use aep_ucb_perimeter_v1::{
-    parse_profile, validate_ingest, DefaultScannerPack, IngestView, PredicateProfile,
-    Provenance as PerimeterProvenance, ScannerId,
+    parse_profile, validate_ingest_with_metadata, DefaultScannerPack, IngestView, PredicateFailure,
+    PredicateProfile, Provenance as PerimeterProvenance, ScannerId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,10 +86,63 @@ pub struct ValidationResult {
     pub scanner_id: Option<ScannerId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<PredicateFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_agent_id: Option<String>,
 }
 
 pub fn validate_foreign_ingest(body: &ForeignIngestBody) -> ValidationResult {
     validate_foreign_ingest_with_context(body, &[])
+}
+
+fn collect_metadata_texts(body: &ForeignIngestBody) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in [
+        &body.protocol,
+        &body.session_id,
+        &body.docking_port,
+        &body.action_path,
+        &body.target_id,
+        &body.agent_id,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !s.trim().is_empty() {
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
+/// Evaluate all four perimeter predicates in collect-all mode using the caller's
+/// real `Content-Type` header and scanning envelope metadata fields (AEP29-UCB-004).
+pub fn validate_foreign_ingest_with_options(
+    body: &ForeignIngestBody,
+    prior_fingerprints: &[String],
+    profile: PredicateProfile,
+    content_type: Option<&str>,
+) -> ValidationResult {
+    let payload = effective_payload(body);
+    let mapped = body.provenance.as_ref().map(Provenance::to_perimeter);
+    let metadata = collect_metadata_texts(body);
+    let view = IngestView {
+        provenance: mapped.as_ref(),
+        payload: &payload,
+        content_type,
+        body_len: payload.to_string().len(),
+        prior_fingerprints,
+    };
+    let v = validate_ingest_with_metadata(profile, &view, &metadata, &DefaultScannerPack);
+    ValidationResult {
+        ok: v.ok,
+        predicate: v.predicate,
+        scanner_id: v.scanner_id,
+        error: v.error,
+        failures: v.failures,
+        requested_agent_id: body.agent_id.clone(),
+    }
 }
 
 pub fn validate_foreign_ingest_with_profile(
@@ -97,22 +150,12 @@ pub fn validate_foreign_ingest_with_profile(
     prior_fingerprints: &[String],
     profile: PredicateProfile,
 ) -> ValidationResult {
-    let payload = effective_payload(body);
-    let mapped = body.provenance.as_ref().map(Provenance::to_perimeter);
-    let view = IngestView {
-        provenance: mapped.as_ref(),
-        payload: &payload,
-        content_type: Some("application/json"),
-        body_len: payload.to_string().len(),
+    validate_foreign_ingest_with_options(
+        body,
         prior_fingerprints,
-    };
-    let v = validate_ingest(profile, &view, &DefaultScannerPack);
-    ValidationResult {
-        ok: v.ok,
-        predicate: v.predicate,
-        scanner_id: v.scanner_id,
-        error: v.error,
-    }
+        profile,
+        Some("application/json"),
+    )
 }
 
 pub fn validate_foreign_ingest_with_context(
@@ -123,12 +166,19 @@ pub fn validate_foreign_ingest_with_context(
     let profile = match parse_profile(raw.as_deref()) {
         Ok(p) => p,
         Err(e) => {
+            let msg = e.to_string();
             return ValidationResult {
                 ok: false,
                 predicate: Some("profile"),
                 scanner_id: None,
-                error: Some(e.to_string()),
-            }
+                error: Some(msg.clone()),
+                failures: vec![PredicateFailure {
+                    predicate: String::from("profile"),
+                    scanner_id: None,
+                    error: msg,
+                }],
+                requested_agent_id: body.agent_id.clone(),
+            };
         }
     };
     validate_foreign_ingest_with_profile(body, prior_fingerprints, profile)
