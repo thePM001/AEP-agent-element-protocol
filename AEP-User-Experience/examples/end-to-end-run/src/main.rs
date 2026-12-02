@@ -735,6 +735,9 @@ fn run_main() -> Result<(), String> {
     // Admit Gate stage: non-opt-in LRP binding, covenant precedence, JSON-key writing and strict empty-set DENY.
     let (admit_refuse, admit_pass, admit_ok) = admit_gate_stage();
 
+    // Intent Ledger stage: Dual-Galois Morpho-Logic breach, path escape, FCA implications and signed chain.
+    let (il_refuse, il_pass, il_ok) = intent_ledger_stage(&ctx)?;
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -867,7 +870,8 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(mesh_refuse);
     refuse_steps.push(env_refuse);
     refuse_steps.push(admit_refuse);
-    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok && admit_ok;
+    refuse_steps.push(il_refuse);
+    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok && admit_ok && il_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -1011,6 +1015,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(mesh_pass);
     pass_steps.push(env_pass);
     pass_steps.push(admit_pass);
+    pass_steps.push(il_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -1904,6 +1909,152 @@ fn admit_gate_stage() -> (Step, Step, bool) {
     (refuse_step, pass_step, ok)
 }
 
+/// Layer 14: Intent Ledger refuse-then-pass Dual-Galois verification proving path escape denial,
+/// Morpho-Logic envelope breach plus Betti-0 split-cluster denial, tampered signature denial and
+/// coherent signed canonical solidify admission with bounded-window FCA implications.
+fn intent_ledger_stage(ctx: &Ctx) -> Result<(Step, Step, bool), String> {
+    const LABEL: &str = "14 intent ledger";
+    let il_dir = ctx.run_dir.join("intent-ledger-stage");
+    fs::create_dir_all(&il_dir).map_err(|e| format!("create intent ledger stage dir: {e}"))?;
+    let store = aep_intent_ledger::chain::IntentLedgerStore::new(&il_dir);
+    let graph = aep_intent_ledger::topology::DependencyGraph::aep_default();
+    let policy = aep_intent_ledger::GeometryPolicy::default();
+
+    let mut fca = aep_intent_ledger::fca::FormalContext::with_window(64);
+    fca.add_object(
+        "INT-HIST-1",
+        ["intent-ledger", "intent"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+    fca.add_object(
+        "INT-HIST-2",
+        ["intent-ledger", "intent", "conformance"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+
+    let escape = aep_intent_ledger::evaluate_commit_geometry(
+        &[String::from("AEP-Components/intent-ledger")],
+        &[],
+        &[String::from("/etc/passwd")],
+        None,
+        &graph,
+        &fca,
+        &policy,
+    )
+    .map_err(|e| format!("escape eval: {e}"))?;
+    let breach = aep_intent_ledger::evaluate_commit_geometry(
+        &[String::from("AEP-Components/intent-ledger")],
+        &[],
+        &[
+            String::from("AEP-Components/intent-ledger/crate/src/morpho.rs"),
+            String::from("AEP-Components/economics/lib/x402.ts"),
+        ],
+        None,
+        &graph,
+        &fca,
+        &policy,
+    )
+    .map_err(|e| format!("breach eval: {e}"))?;
+
+    let (sk, pk) = aep_intent_ledger::chain::generate_ed25519_keypair()
+        .map_err(|e| format!("il keygen: {e}"))?;
+    let (_, wrong_pk) = aep_intent_ledger::chain::generate_ed25519_keypair()
+        .map_err(|e| format!("il keygen2: {e}"))?;
+
+    let coherent = aep_intent_ledger::evaluate_commit_geometry(
+        &[String::from("AEP-Components/intent-ledger")],
+        &[],
+        &[
+            String::from("AEP-Components/intent-ledger/crate/src/morpho.rs"),
+            String::from("AEP-Components/intent/lib/detector.ts"),
+        ],
+        None,
+        &graph,
+        &fca,
+        &policy,
+    )
+    .map_err(|e| format!("coherent eval: {e}"))?;
+
+    let mut rec = serde_json::Map::new();
+    rec.insert(
+        "intent_id".into(),
+        serde_json::Value::String("INT-E2E-1".into()),
+    );
+    rec.insert(
+        "agent_id".into(),
+        serde_json::Value::String(ctx.attach_agent.clone()),
+    );
+    rec.insert("envelope_breach".into(), serde_json::Value::Bool(false));
+    rec.insert(
+        "touched_components".into(),
+        serde_json::to_value(&coherent.morpho.actual).map_err(|e| e.to_string())?,
+    );
+    store
+        .append_solidify(rec, Some(&sk))
+        .map_err(|e| format!("append solidify: {e}"))?;
+
+    let mut bad_anchors = BTreeMap::new();
+    bad_anchors.insert(ctx.attach_agent.clone(), wrong_pk);
+    let wrong_sig_denied = !store
+        .verify_chain(Some(&bad_anchors), true)
+        .map_err(|e| format!("verify wrong anchor: {e}"))?
+        .valid;
+
+    let refuse_ok = !escape.allowed
+        && !escape.denied_paths.is_empty()
+        && !breach.allowed
+        && breach.betti_0 == 2
+        && !breach.morpho.breached.is_empty()
+        && wrong_sig_denied;
+    let refuse_step = if refuse_ok {
+        Step::refuse(
+            LABEL,
+            String::from(
+                "outside absolute path, Morpho-Logic envelope breach (betti_0=2) and unpinned Ed25519 signature all denied",
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            format!(
+                "Intent Ledger refuse checks incomplete: escape={} breach={} betti0={} sig_denied={}",
+                !escape.allowed, !breach.allowed, breach.betti_0, wrong_sig_denied
+            ),
+        )
+    };
+
+    let mut good_anchors = BTreeMap::new();
+    good_anchors.insert(ctx.attach_agent.clone(), pk);
+    let chain_ok = store
+        .verify_chain(Some(&good_anchors), true)
+        .map_err(|e| format!("verify good anchor: {e}"))?
+        .valid;
+    let pass_ok = coherent.allowed && coherent.betti_0 == 1 && chain_ok;
+    let pass_step = if pass_ok {
+        Step::pass(
+            LABEL,
+            format!(
+                "Dual-Galois Morpho-Logic admitted coherent change (distance={:?}, betti_0={}) and pinned Ed25519 canonical chain verified",
+                coherent.morpho.morphological_distance, coherent.betti_0
+            ),
+        )
+    } else {
+        Step::fail(
+            LABEL,
+            format!(
+                "Intent Ledger pass path failed: allowed={} betti_0={} chain_ok={chain_ok}",
+                coherent.allowed, coherent.betti_0
+            ),
+        )
+    };
+
+    Ok((refuse_step, pass_step, refuse_ok && pass_ok))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2146,5 +2297,21 @@ mod tests {
             .iter()
             .any(|l| l.contains("non-opt-in gdpr LRP")));
         assert!(pass_step.lines.iter().any(|l| l.contains("opened all")));
+    }
+
+    #[test]
+    fn intent_ledger_stage_refuses_escape_breach_wrong_sig_and_admits_coherent_signed_solidify() {
+        let mut ctx = test_ctx();
+        let dir =
+            std::env::temp_dir().join(format!("aep-e2e-intent-ledger-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ctx.run_dir = dir.clone();
+        let (refuse_step, pass_step, ok) = intent_ledger_stage(&ctx).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
     }
 }

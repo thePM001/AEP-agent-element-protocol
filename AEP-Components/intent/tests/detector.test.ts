@@ -109,3 +109,59 @@ describe("IntentDriftDetector drift", () => {
     expect([...detector.getBaseline().targetPrefixes.keys()].sort()).toEqual(["abs", "btn", "docs", "lib"]);
   });
 });
+
+describe("IntentDriftDetector Dual-Galois geometric containment", () => {
+  it("immediately denies parent traversal and outside absolute paths even during warmup", () => {
+    const detector = new IntentDriftDetector({
+      warmup_actions: 5,
+      repo_root: "/workspace/repo",
+    });
+    const absEscape = detector.recordAction("fs:read", { path: "/etc/passwd" });
+    expect(absEscape.score).toBe(1);
+    expect(absEscape.isWarmup).toBe(false);
+    expect(absEscape.factors[0]).toMatch(/Path containment DENY on miss/);
+
+    const dotdotEscape = detector.recordAction("fs:read", { path: "../secrets.env" });
+    expect(dotdotEscape.score).toBe(1);
+    expect(dotdotEscape.factors[0]).toMatch(/Path containment DENY on miss/);
+  });
+
+  it("flags Morpho-Logic envelope breach, Betti-0 split cluster and FCA missing implications", () => {
+    const detector = new IntentDriftDetector({
+      warmup_actions: 1,
+      declared_intent: {
+        intent_id: "INT-GEO-1",
+        declared_paths: ["AEP-Components/agentmesh"],
+        allowance_steps: 1,
+        max_betti_0: 1,
+      },
+      fca_history: [
+        { intent_id: "INT-H1", components: ["agentmesh", "conformance"] },
+        { intent_id: "INT-H2", components: ["agentmesh", "conformance", "identity"] },
+      ],
+    });
+
+    // Touching agentmesh alone triggers FCA missing-implication signal for conformance.
+    const fcaDrift = detector.recordAction("fs:write", {
+      path: "AEP-Components/agentmesh/crate/src/tls.rs",
+    });
+    expect(fcaDrift.score).toBeGreaterThan(0);
+    expect(fcaDrift.factors.some((f) => f.includes("FCA missing implied artifacts: conformance"))).toBe(true);
+
+    // Touching unrelated economics breaches Morpho-Logic envelope AND splits Betti-0 to 2.
+    const breach = detector.recordAction("fs:write", {
+      path: "AEP-Components/economics/lib/x402.ts",
+    });
+    expect(breach.score).toBe(1);
+    expect(breach.factors.some((f) => f.includes("Morpho-Logic envelope breach"))).toBe(true);
+    expect(breach.factors.some((f) => f.includes("Split-cluster anomaly: betti_0=2"))).toBe(true);
+
+    const verdict = detector.evaluateCommit([
+      "AEP-Components/agentmesh/crate/src/tls.rs",
+      "AEP-Components/economics/lib/x402.ts",
+    ]);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.morpho.breached).toEqual(["economics"]);
+    expect(verdict.betti_0).toBe(2);
+  });
+});

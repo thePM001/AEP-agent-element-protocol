@@ -27,7 +27,7 @@
     "sqlite_key": { "type": ["integer", "null"] },
     "backends": {
       "type": "array",
-      "items": { "enum": ["sqlite"] }
+      "items": { "enum": ["lattice-memory"] }
     }
   },
   "additionalProperties": true

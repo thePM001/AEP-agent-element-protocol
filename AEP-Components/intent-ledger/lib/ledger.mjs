@@ -4,13 +4,21 @@ import {
   appendFileSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
   existsSync,
   readdirSync,
+  realpathSync,
   statSync,
 } from "node:fs";
-import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { join, resolve, sep } from "node:path";
+import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
+import {
+  DEFAULT_FCA_WINDOW,
+  FormalContext,
+  canonicalizeJson,
+  pathToComponent,
+} from "./geometry.mjs";
 
 function ledgerPath(dataDir) {
   return join(dataDir, "intent-provenance.jsonl");
@@ -31,17 +39,62 @@ function assertSafeId(id, label = "id") {
 
 function intentsDir(dataDir, intentId) {
   const safe = assertSafeId(intentId, "intent_id");
-  return join(dataDir, "intents", safe);
+  const root = join(dataDir, "intents");
+  const target = join(root, safe);
+  const resolvedRoot = existsSync(root) ? realpathSync(root) : resolve(root);
+  const resolvedTarget = existsSync(target) ? realpathSync(target) : resolve(target);
+  if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + sep)) {
+    throw new Error(`intent snapshot path escapes intents directory: ${intentId}`);
+  }
+  return target;
 }
 
+function atomicWriteJson(targetPath, data) {
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+  renameSync(tmpPath, targetPath);
+}
+
+/**
+ * Deterministic canonical-JSON SHA-256 hash of a solidify record (parity with Rust
+ * `aep_intent_ledger::chain::hash_record_canonical`).
+ */
 export function hashRecord(record, prevHash = "") {
   const { record_hash: _drop, ...rest } = record;
-  const body = JSON.stringify({ ...rest, prev_hash: prevHash });
+  const canonical = canonicalizeJson({ ...rest, prev_hash: prevHash });
+  const body = JSON.stringify(canonical);
   return createHash("sha256").update(body).digest("hex");
 }
 
-export function verifyChain(dataDir) {
+/**
+ * Sign a solidify record with an Ed25519 private key (PEM), excluding `record_hash` and `signature`.
+ */
+export function signRecordEd25519(record, privateKeyPem) {
+  const { record_hash: _h, signature: _s, ...rest } = record;
+  const payload = JSON.stringify(canonicalizeJson(rest));
+  const key = createPrivateKey({ key: privateKeyPem, format: "pem" });
+  return sign(null, Buffer.from(payload, "utf8"), key).toString("base64");
+}
+
+/**
+ * Verify an Ed25519 signature over a solidify record against a pinned public key (PEM).
+ */
+export function verifyRecordEd25519(record, signatureB64, publicKeyPem) {
+  if (!signatureB64 || !publicKeyPem) return false;
+  try {
+    const { record_hash: _h, signature: _s, ...rest } = record;
+    const payload = JSON.stringify(canonicalizeJson(rest));
+    const key = createPublicKey({ key: publicKeyPem, format: "pem" });
+    return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(signatureB64, "base64"));
+  } catch {
+    return false;
+  }
+}
+
+export function verifyChain(dataDir, opts = {}) {
   const chain = readChain(dataDir);
+  const pinned = opts.pinnedPublicKeys ?? null;
+  const requireSignatures = opts.requireSignatures === true;
   let prevHash = "";
   for (let i = 0; i < chain.length; i++) {
     const entry = chain[i];
@@ -51,6 +104,27 @@ export function verifyChain(dataDir) {
     }
     if (entry.prev_hash !== prevHash) {
       return { valid: false, broken_at: i, reason: "prev_hash mismatch", length: chain.length };
+    }
+    if (pinned) {
+      if (requireSignatures && !entry.signature) {
+        return {
+          valid: false,
+          broken_at: i,
+          reason: "missing required Ed25519 signature",
+          length: chain.length,
+        };
+      }
+      if (entry.signature) {
+        const pub = entry.agent_id ? pinned[entry.agent_id] : null;
+        if (!pub || !verifyRecordEd25519(entry, entry.signature, pub)) {
+          return {
+            valid: false,
+            broken_at: i,
+            reason: "signature verification failed",
+            length: chain.length,
+          };
+        }
+      }
     }
     prevHash = entry.record_hash;
   }
@@ -66,7 +140,7 @@ export function readChain(dataDir) {
     .map((line) => JSON.parse(line));
 }
 
-export function appendSolidifyRecord(dataDir, record) {
+export function appendSolidifyRecord(dataDir, record, opts = {}) {
   // Check the intent id before the chain grows, so a refused record leaves no entry.
   const snapshotDir = record.intent_id ? intentsDir(dataDir, record.intent_id) : null;
   mkdirSync(dataDir, { recursive: true });
@@ -78,12 +152,15 @@ export function appendSolidifyRecord(dataDir, record) {
     prev_hash: prevHash,
     recorded_at: new Date().toISOString(),
   };
+  if (opts.privateKeyPem) {
+    entry.signature = signRecordEd25519(entry, opts.privateKeyPem);
+  }
   entry.record_hash = hashRecord(entry, prevHash);
   appendFileSync(ledgerPath(dataDir), `${JSON.stringify(entry)}\n`, "utf8");
 
   if (snapshotDir) {
     mkdirSync(snapshotDir, { recursive: true });
-    writeFileSync(join(snapshotDir, "solidify-latest.json"), JSON.stringify(entry, null, 2));
+    atomicWriteJson(join(snapshotDir, "solidify-latest.json"), entry);
   }
 
   return entry;
@@ -161,9 +238,35 @@ export function saveIntentSnapshot(dataDir, intentId, declaration, blastRadius) 
   const dir = intentsDir(dataDir, intentId);
   mkdirSync(dir, { recursive: true });
   if (declaration) {
-    writeFileSync(join(dir, "intent-declaration.json"), JSON.stringify(declaration, null, 2));
+    atomicWriteJson(join(dir, "intent-declaration.json"), declaration);
   }
   if (blastRadius) {
-    writeFileSync(join(dir, "blast-radius.json"), JSON.stringify(blastRadius, null, 2));
+    atomicWriteJson(join(dir, "blast-radius.json"), blastRadius);
   }
+}
+
+/**
+ * Build a bounded-window FCA FormalContext from the canonical intent provenance chain.
+ */
+export function buildFcaContextFromChain(dataDir, maxWindow = DEFAULT_FCA_WINDOW) {
+  const chain = readChain(dataDir);
+  const ctx = new FormalContext(maxWindow);
+  for (let i = 0; i < chain.length; i++) {
+    const entry = chain[i];
+    const id = typeof entry.intent_id === "string" ? entry.intent_id : `REC-${i}`;
+    const attrs = new Set();
+    if (Array.isArray(entry.touched_components)) {
+      for (const c of entry.touched_components) {
+        if (typeof c === "string") attrs.add(c);
+      }
+    }
+    const files = entry.git_refs?.since_propose?.files_changed_since_propose;
+    if (Array.isArray(files)) {
+      for (const f of files) {
+        if (typeof f === "string") attrs.add(pathToComponent(f));
+      }
+    }
+    if (attrs.size > 0) ctx.addObject(id, attrs);
+  }
+  return ctx;
 }

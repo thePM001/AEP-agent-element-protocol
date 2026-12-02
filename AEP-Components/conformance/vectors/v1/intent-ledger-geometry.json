@@ -1,0 +1,137 @@
+{
+  "format": "aep-conformance-vectors",
+  "format_version": 1,
+  "aep_version": "2.9.0",
+  "normative": "rust",
+  "suite": "intent-ledger-geometry",
+  "description": "Cross-language golden conformance vectors for AEP 2.9 Component 16 Dual-Galois geometry (Complete-Lattice Morpho-Logic, Bounded-Window FCA, Ultrametric Path Containment, Tropical Dependency Distance, Betti-0 Connectedness and canonical record hashing).",
+  "cases": [
+    {
+      "id": "il-path-escape-abs",
+      "input": {
+        "kind": "path_normalize",
+        "path": "/etc/passwd"
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "id": "il-path-escape-dotdot",
+      "input": {
+        "kind": "path_normalize",
+        "path": "AEP-Components/../../etc/shadow"
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "id": "il-path-clean-canonical",
+      "input": {
+        "kind": "path_normalize",
+        "path": "./AEP-Components//intent-ledger/lib/ledger.mjs"
+      },
+      "expect": {
+        "ok": true,
+        "normalized": "AEP-Components/intent-ledger/lib/ledger.mjs",
+        "component": "intent-ledger"
+      }
+    },
+    {
+      "id": "il-ultrametric-exact",
+      "input": {
+        "kind": "ultrametric",
+        "a": "AEP-Components/intent-ledger/crate/src/lib.rs",
+        "b": "AEP-Components/intent-ledger/lib/ledger.mjs"
+      },
+      "expect": {
+        "lca_depth": 2,
+        "distance": 0.25
+      }
+    },
+    {
+      "id": "il-morpho-coherent-admit",
+      "input": {
+        "kind": "commit_geometry",
+        "declared_paths": ["AEP-Components/intent-ledger"],
+        "actual_paths": [
+          "AEP-Components/intent-ledger/crate/src/morpho.rs",
+          "AEP-Components/intent/lib/detector.ts"
+        ],
+        "allowance_steps": 1,
+        "max_betti_0": 1,
+        "history": [
+          { "intent_id": "INT-H1", "components": ["intent-ledger", "intent"] },
+          { "intent_id": "INT-H2", "components": ["intent-ledger", "intent", "conformance"] }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "betti_0": 1,
+        "morphological_distance": 1,
+        "breached": [],
+        "missing_implied": []
+      }
+    },
+    {
+      "id": "il-morpho-split-breach-deny",
+      "input": {
+        "kind": "commit_geometry",
+        "declared_paths": ["AEP-Components/intent-ledger"],
+        "actual_paths": [
+          "AEP-Components/intent-ledger/crate/src/morpho.rs",
+          "AEP-Components/economics/lib/x402.ts"
+        ],
+        "allowance_steps": 1,
+        "max_betti_0": 1,
+        "history": []
+      },
+      "expect": {
+        "allowed": false,
+        "betti_0": 2,
+        "morphological_distance": null,
+        "breached": ["economics"],
+        "missing_implied": []
+      }
+    },
+    {
+      "id": "il-fca-missing-implication",
+      "input": {
+        "kind": "commit_geometry",
+        "declared_paths": ["AEP-Components/agentmesh"],
+        "actual_paths": ["AEP-Components/agentmesh/crate/src/tls.rs"],
+        "allowance_steps": 1,
+        "max_betti_0": 1,
+        "history": [
+          { "intent_id": "INT-A1", "components": ["agentmesh", "conformance"] },
+          { "intent_id": "INT-A2", "components": ["agentmesh", "conformance", "identity"] }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "betti_0": 1,
+        "morphological_distance": 0,
+        "breached": [],
+        "missing_implied": ["conformance"]
+      }
+    },
+    {
+      "id": "il-canonical-hash-parity",
+      "input": {
+        "kind": "canonical_hash",
+        "record": {
+          "z_field": 2,
+          "a_field": "alpha",
+          "nested": { "b": true, "a": [1, 2] },
+          "intent_id": "INT-VEC-1"
+        },
+        "prev_hash": "0000"
+      },
+      "expect": {
+        "canonical_sha256_len": 64,
+        "reordered_equal": true
+      }
+    }
+  ]
+}

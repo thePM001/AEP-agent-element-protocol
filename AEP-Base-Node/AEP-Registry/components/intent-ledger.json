@@ -4,18 +4,51 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/intent-ledger/",
-  "description": "Append-only intent provenance store for solidify records.",
+  "description": "Append-only signed canonical intent provenance ledger and public non-hyperbolic Dual-Galois discrete geometry engine (Complete-Lattice Morpho-Logic, Bounded-Window FCA, Ultrametric Path Containment, Tropical Dependency Distance and Betti-0 Connectedness).",
   "requires": [],
   "capabilities": [
     "coding:provenance",
-    "coding:explain"
+    "coding:explain",
+    "coding:morpho-logic",
+    "coding:fca-implications",
+    "coding:git-diff-verify"
   ],
   "actions": [
     {
-      "id": "append_intent",
-      "description": "Append intent provenance record",
-      "runtime": "library",
-      "method": "intent-ledger append"
+      "id": "propose_intent",
+      "description": "Declare coding intent, capture baseline Git HEAD and compute Morpho-Logic blast-radius envelope",
+      "runtime": "cli",
+      "method": "aep-intent-ledger propose --data-dir <folder> --intent-id <id> --statement <text> --paths <paths>"
+    },
+    {
+      "id": "verify_diff",
+      "description": "Verify changed paths or live Git diff with Dual-Galois Morpho-Logic, Ultrametric, Betti-0 and bounded FCA checks",
+      "runtime": "cli",
+      "method": "aep-intent-ledger verify-diff --data-dir <folder> --intent-id <id>"
+    },
+    {
+      "id": "solidify_intent",
+      "description": "Capture Git refs, verify geometry and append a signed canonical SolidifyRecord",
+      "runtime": "cli",
+      "method": "aep-intent-ledger solidify --data-dir <folder> --intent-id <id>"
+    },
+    {
+      "id": "verify_chain",
+      "description": "Verify canonical SHA-256 hash chain and optional pinned Ed25519 signatures",
+      "runtime": "cli",
+      "method": "aep-intent-ledger verify-chain --data-dir <folder>"
+    },
+    {
+      "id": "explain_intent",
+      "description": "Emit geometric, FCA, Git, policy lattice and Evidence Ledger provenance explanation",
+      "runtime": "cli",
+      "method": "aep-intent-ledger explain --data-dir <folder> --intent-id <id>"
+    },
+    {
+      "id": "fca_report",
+      "description": "Extract bounded-window Formal Concept Analysis lattice and missing-artifact implications",
+      "runtime": "cli",
+      "method": "aep-intent-ledger fca-report --data-dir <folder>"
     }
   ],
   "setup_hooks": [],
@@ -30,20 +63,25 @@
     "intents_dir": "${AEP_DATA}/intents/"
   },
   "cca": {
-    "summary": "Immutable causal chain: intent -> blast radius -> solidify.",
+    "summary": "Immutable signed intent chain with public Dual-Galois Morpho-Logic, FCA, Ultrametric and Betti-0 commit verification.",
     "use_when": [
       "audit",
       "compliance",
-      "nool-style provenance without nool VCS"
+      "geometric commit-to-intent verification"
     ],
     "avoid_when": [
       "ephemeral throwaway coding without audit trail"
     ],
     "pairs_with": [
-      "evidence-ledger"
+      "evidence-ledger",
+      "lattice-memory",
+      "intent",
+      "agentmesh"
     ]
   },
   "implementation": {
+    "crate": "AEP-Components/intent-ledger/crate",
+    "binary": "aep-intent-ledger",
     "path": "AEP-Components/intent-ledger/"
   },
   "role": "companion"

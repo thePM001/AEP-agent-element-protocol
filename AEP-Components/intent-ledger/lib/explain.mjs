@@ -1,19 +1,25 @@
 #!/usr/bin/env node
 
 import { resolve, sep } from "node:path";
-import { explainIntent, verifyChain } from "./ledger.mjs";
+import { buildFcaContextFromChain, explainIntent, verifyChain } from "./ledger.mjs";
 import { buildPolicyLatticeView } from "../../hyperlattice/lib/policy-lattice.mjs";
 import {
   resolveEvidenceLedgerDir,
   summarizeEvidenceSession,
 } from "./evidence-link.mjs";
 import { historyIntentKnots, searchIntentKnots } from "./intent-knots.mjs";
+import {
+  DependencyGraph,
+  GEOMETRY_ID,
+  StructuringElement,
+} from "./geometry.mjs";
 
 /**
- * Rich intent explanation: ledger chain + evidence sessions + intent knots + policy lattice summary.
+ * Rich intent explanation: ledger chain + evidence sessions + intent knots +
+ * policy lattice summary + Dual-Galois Morpho-Logic and bounded-window FCA audit.
  * @param {string} dataDir
  * @param {string} intentId
- * @param {{ activeLrps?: string[] }} [opts]
+ * @param {{ activeLrps?: string[], ledgerDir?: string, memoryStore?: string, allowanceSteps?: number }} [opts]
  */
 export function explainIntentRich(dataDir, intentId, opts = {}) {
   const base = explainIntent(dataDir, intentId);
@@ -51,10 +57,28 @@ export function explainIntentRich(dataDir, intentId, opts = {}) {
       .filter(Boolean),
   };
 
+  const declaredComponents = new Set([
+    ...(base.declaration?.declared_components ?? []),
+    ...(base.blast_radius?.impact?.components ?? []),
+  ]);
+  const graph = DependencyGraph.aepDefault();
+  const se = StructuringElement.fromGraph(graph, declaredComponents, 1, true);
+  const allowanceSteps = opts.allowanceSteps ?? 1;
+  const dilatedEnvelope = Array.from(se.dilateSteps(declaredComponents, allowanceSteps)).sort();
+  const fcaContext = buildFcaContextFromChain(dataDir);
+  const fcaReport = fcaContext.evaluateImplications(declaredComponents, 2);
+
   return {
     ...base,
     git,
     topology: "hyperlattice",
+    geometry: GEOMETRY_ID,
+    geometry_summary: {
+      declared_components: Array.from(declaredComponents).sort(),
+      dilated_envelope: dilatedEnvelope,
+      betti_0: graph.betti0(declaredComponents),
+      fca: fcaReport,
+    },
     provenance: {
       chain_valid: chainVerify.valid,
       chain_length: chainVerify.length ?? 0,

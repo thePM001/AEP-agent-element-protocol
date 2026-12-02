@@ -4,15 +4,30 @@
   "version": "2.9.0",
   "kind": "library",
   "path": "AEP-Components/intent/",
-  "description": "Intent baseline and drift detection.",
+  "description": "Intent baseline and Dual-Galois geometric drift detector (canonical path containment, Morpho-Logic envelope, Ultrametric distance, Betti-0 split-cluster detection and bounded FCA implications).",
   "requires": [
     "policy-engine"
   ],
   "capabilities": [
     "intent:baseline",
-    "intent:drift-detect"
+    "intent:drift-detect",
+    "intent:path-containment",
+    "intent:morpho-fca-drift"
   ],
-  "actions": [],
+  "actions": [
+    {
+      "id": "record_action_drift",
+      "description": "Evaluate agent action against baseline, repo-root containment and declared Dual-Galois intent envelope",
+      "runtime": "ts",
+      "method": "IntentDriftDetector.recordAction(tool, input)"
+    },
+    {
+      "id": "evaluate_commit_drift",
+      "description": "Evaluate a commit path set under Morpho-Logic, Ultrametric, Betti-0 and bounded FCA",
+      "runtime": "ts",
+      "method": "IntentDriftDetector.evaluateCommit(actualPaths)"
+    }
+  ],
   "setup_hooks": [],
   "resource_requirements": {
     "min_memory_mb": 32,
@@ -21,12 +36,17 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Detect when agent behavior drifts from stated intent.",
+    "summary": "Detect when agent behavior or file paths drift outside declared intent or repository containment.",
     "use_when": [
-      "long-running agents"
+      "long-running agents",
+      "coding agent path containment",
+      "commit-to-intent verification"
     ],
     "avoid_when": [],
-    "pairs_with": []
+    "pairs_with": [
+      "intent-ledger",
+      "policy-engine"
+    ]
   },
   "implementation": {
     "module": "AEP-Components/intent/lib/detector.ts"

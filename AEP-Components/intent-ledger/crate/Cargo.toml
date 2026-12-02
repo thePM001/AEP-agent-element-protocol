@@ -1,0 +1,33 @@
+[package]
+name = "aep-intent-ledger"
+description = "AEP 2.9 Intent Ledger: pure-Rust Dual-Galois discrete geometry engine (Complete-Lattice Morpho-Logic, Bounded-Window FCA, Ultrametric Path Containment, Tropical Dependency Distance, Betti-0 Connectedness), signed canonical hash chain and standalone CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aep_intent_ledger"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aep-intent-ledger"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+clap.workspace = true
+hex.workspace = true
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -29,6 +29,7 @@ members = [
     "AEP-Components/live-entry/crate",
     "AEP-Components/dynAEP/crate",
     "AEP-Components/graph-engine/crate",
+    "AEP-Components/intent-ledger/crate",
     "AEP-Components/model-gateway/crate",
     "AEP-Components/evaluation-chain/crate",
     "AEP-Components/one-live-evaluation/crate",

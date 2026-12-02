@@ -28,6 +28,7 @@ pub const SUITES: &[&str] = &[
     "dock-deny",
     "dock-request",
     "dock-socket",
+    "intent-ledger-geometry",
     "mesh-mode",
     "writing",
 ];
@@ -361,6 +362,112 @@ fn agentmesh_identity(case: &Case) -> Result<Value, String> {
     }
 }
 
+fn intent_ledger_geometry(case: &Case) -> Result<Value, String> {
+    let kind = case
+        .input
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("{}: missing kind", case.id))?;
+    match kind {
+        "path_normalize" => {
+            let p = case.input["path"].as_str().unwrap_or("");
+            match aep_intent_ledger::path_metric::normalize_repo_path(p, None) {
+                Ok(norm) => Ok(json!({
+                    "ok": true,
+                    "normalized": norm,
+                    "component": aep_intent_ledger::path_metric::path_to_component(&norm),
+                })),
+                Err(_) => Ok(json!({ "ok": false })),
+            }
+        }
+        "ultrametric" => {
+            let a = case.input["a"].as_str().unwrap_or("");
+            let b = case.input["b"].as_str().unwrap_or("");
+            Ok(json!({
+                "lca_depth": aep_intent_ledger::path_metric::lca_depth(a, b),
+                "distance": aep_intent_ledger::path_metric::ultrametric_distance(a, b),
+            }))
+        }
+        "commit_geometry" => {
+            let declared: Vec<String> = case.input["declared_paths"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let actual: Vec<String> = case.input["actual_paths"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut fca = aep_intent_ledger::fca::FormalContext::with_window(64);
+            if let Some(hist) = case.input["history"].as_array() {
+                for h in hist {
+                    let hid = h["intent_id"].as_str().unwrap_or("INT-H");
+                    let comps: BTreeSet<String> = h["components"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    fca.add_object(hid, comps);
+                }
+            }
+            let policy = aep_intent_ledger::GeometryPolicy {
+                allowance_steps: case.input["allowance_steps"].as_u64().unwrap_or(1) as u32,
+                max_betti_0: case.input["max_betti_0"].as_u64().unwrap_or(1) as usize,
+                ..aep_intent_ledger::GeometryPolicy::default()
+            };
+            let v = aep_intent_ledger::evaluate_commit_geometry(
+                &declared,
+                &[],
+                &actual,
+                None,
+                &aep_intent_ledger::topology::DependencyGraph::aep_default(),
+                &fca,
+                &policy,
+            )
+            .map_err(|e| format!("{}: {e}", case.id))?;
+            Ok(json!({
+                "allowed": v.allowed,
+                "betti_0": v.betti_0,
+                "morphological_distance": v.morpho.morphological_distance,
+                "breached": v.morpho.breached,
+                "missing_implied": v.fca.missing_implied,
+            }))
+        }
+        "canonical_hash" => {
+            let rec = &case.input["record"];
+            let prev = case.input["prev_hash"].as_str().unwrap_or("");
+            let h1 = aep_intent_ledger::chain::hash_record_canonical(rec, prev)
+                .map_err(|e| format!("{}: {e}", case.id))?;
+            let reordered = json!({
+                "intent_id": "INT-VEC-1",
+                "nested": { "a": [1, 2], "b": true },
+                "a_field": "alpha",
+                "z_field": 2
+            });
+            let h2 = aep_intent_ledger::chain::hash_record_canonical(&reordered, prev)
+                .map_err(|e| format!("{}: {e}", case.id))?;
+            Ok(json!({
+                "canonical_sha256_len": h1.len(),
+                "reordered_equal": h1 == h2,
+            }))
+        }
+        other => Err(format!(
+            "{}: unknown intent-ledger-geometry kind {other}",
+            case.id
+        )),
+    }
+}
+
 /// The kernel answer of one case.
 pub fn kernel_answer(case: &Case) -> Result<Value, String> {
     match case.suite.as_str() {
@@ -369,6 +476,7 @@ pub fn kernel_answer(case: &Case) -> Result<Value, String> {
         "dock-request" => dock_request(case),
         "dock-answer" => dock_answer(case),
         "dock-deny" => dock_deny(case),
+        "intent-ledger-geometry" => intent_ledger_geometry(case),
         "mesh-mode" => mesh_mode(case),
         "writing" => writing(case),
         other => Err(format!("unknown suite {other}")),

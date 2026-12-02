@@ -235,6 +235,7 @@ dependencies = [
  "aep-admit-live-dock",
  "aep-agentmesh",
  "aep-base-node",
+ "aep-intent-ledger",
  "aep-lattice-channel",
  "aep-lattice-crypto",
  "aep-live-entry",
@@ -327,6 +328,7 @@ dependencies = [
  "aep-envelope",
  "aep-evaluation-chain",
  "aep-graph-engine",
+ "aep-intent-ledger",
  "aep-lattice-crypto",
  "aep-lattice-memory",
  "aep-live-entry",
@@ -381,6 +383,22 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-intent-ledger"
+version = "2.9.0"
+dependencies = [
+ "base64",
+ "clap",
+ "hex",
+ "proptest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
