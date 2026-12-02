@@ -11,11 +11,13 @@ name = "aep-lattice-memory"
 path = "src/main.rs"
 
 [dependencies]
+aep-lattice-crypto = { path = "../../lattice-crypto/crate" }
 aep-lattice-memory-core = { path = "../core" }
 clap = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

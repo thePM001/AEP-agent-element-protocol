@@ -1360,3 +1360,150 @@ fn the_in_memory_backend_gives_the_same_answers() {
         );
     }
 }
+
+#[test]
+fn check_anchor_refuses_prefix_deleted_log_and_missing_meta() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("store");
+    let (log, bytes, offsets) = closed_store(&dir);
+    // Obtain the valid anchor at record 12 before tampering.
+    let mut reader_before = reader(&dir);
+    open_every_domain(&mut reader_before).unwrap();
+    let head = reader_before.anchors().remove(0);
+    drop(reader_before);
+    LogBackend::check_anchor(&dir, &head).unwrap();
+
+    // Splice `[header][frame 12]` with frames 1..11 deleted so `last_frame` still sees key 12.
+    let mut prefix_deleted = bytes[..offsets[0]].to_vec();
+    prefix_deleted.extend_from_slice(&bytes[offsets[11]..offsets[12]]);
+    std::fs::write(&log, &prefix_deleted).unwrap();
+    assert!(matches!(
+        LogBackend::check_anchor(&dir, &head),
+        Err(MemoryError::Corrupt(_))
+    ));
+
+    // Restore valid log, then remove store.lmmeta: both check_anchor and verify must refuse.
+    std::fs::write(&log, &bytes).unwrap();
+    std::fs::remove_file(dir.join(META_FILE)).unwrap();
+    assert!(matches!(
+        LogBackend::check_anchor(&dir, &head),
+        Err(MemoryError::Corrupt(_))
+    ));
+    assert!(matches!(
+        reader(&dir).verify(),
+        Err(MemoryError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn verify_refuses_orphaned_snapshot_and_symlinks() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("store");
+    let mut backend = open(&dir);
+    backend.record(&record(1, 1, true)).unwrap();
+    force_snapshots(&mut backend);
+    drop(backend);
+    reader(&dir).verify().unwrap();
+
+    // Remove the log file while leaving the `.lmsnap` orphan behind.
+    std::fs::remove_file(log_of(&dir)).unwrap();
+    assert!(matches!(
+        reader(&dir).verify(),
+        Err(MemoryError::Corrupt(_))
+    ));
+
+    #[cfg(unix)]
+    {
+        let link_dir = scratch.path().join("store-link");
+        std::os::unix::fs::symlink(&dir, &link_dir).unwrap();
+        assert!(matches!(
+            LogBackend::open(&link_dir, options(10)),
+            Err(MemoryError::Corrupt(_))
+        ));
+    }
+}
+
+#[test]
+fn segmented_retention_rotates_epochs_and_verifies() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("seg-store");
+    let mut opts = options(100);
+    opts.max_segment_records = 10;
+    opts.retain_sealed_segments = 2;
+    let mut backend = LogBackend::open(&dir, opts).unwrap();
+    let mut hashes = Vec::new();
+    for serial in 1..=35u64 {
+        let r = backend
+            .record(&record(serial, serial % 12, serial % 5 != 0))
+            .unwrap();
+        hashes.push(r.hash);
+    }
+    let anchors = backend.anchors();
+    assert_eq!(anchors[0].records, 35);
+    assert_eq!(anchors[0].head_hash, hashes[34]);
+    let report = backend.verify().unwrap();
+    assert_eq!(report.records, 35);
+    drop(backend);
+
+    // Epoch 1 was pruned (`retain_sealed_segments = 2` keeps epochs 2 and 3).
+    assert!(!segment_path(&dir, DOMAIN, 1).exists());
+    assert!(segment_path(&dir, DOMAIN, 2).exists());
+    assert!(segment_path(&dir, DOMAIN, 3).exists());
+    assert!(manifest_path(&dir, DOMAIN).is_file());
+
+    // Reopen and verify both active tail and retained sealed segment anchors.
+    let reopened = reader(&dir);
+    assert_eq!(reopened.verify().unwrap().records, 35);
+    LogBackend::check_anchor(
+        &dir,
+        &DomainAnchor {
+            domain: String::from(DOMAIN),
+            records: 35,
+            head_hash: hashes[34],
+        },
+    )
+    .unwrap();
+    LogBackend::check_anchor(
+        &dir,
+        &DomainAnchor {
+            domain: String::from(DOMAIN),
+            records: 25,
+            head_hash: hashes[24],
+        },
+    )
+    .unwrap();
+    // Pruned epoch 1 record 5 is reported as predating retained segments.
+    assert!(matches!(
+        LogBackend::check_anchor(
+            &dir,
+            &DomainAnchor {
+                domain: String::from(DOMAIN),
+                records: 5,
+                head_hash: hashes[4],
+            },
+        ),
+        Err(MemoryError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn concept_summary_surfaces_coupled_denial_implications() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("fca-store");
+    let mut backend = open(&dir);
+    for serial in 1..=4u64 {
+        let mut rec = record_in("intent", serial, serial, false);
+        rec.labels.insert(
+            String::from("closed"),
+            String::from("temporal:pulse,covenant:sig"),
+        );
+        backend.record(&rec).unwrap();
+    }
+    let summary = backend.concept_summary("intent", 64, 2).unwrap();
+    assert_eq!(summary.object_count, 4);
+    assert!(!summary.concepts.is_empty());
+    assert!(summary.implications.iter().any(|imp| {
+        imp.premise == vec![String::from("wall:temporal:pulse")]
+            && imp.conclusion.contains(&String::from("wall:covenant:sig"))
+    }));
+}

@@ -15,6 +15,7 @@
 
 mod error;
 mod frames;
+pub mod helix_bridge;
 mod logstore;
 mod memory;
 mod model;
@@ -28,13 +29,17 @@ pub use aep_lattice_memory_core::{
 };
 pub use error::MemoryError;
 pub use frames::FORMAT_VERSION;
+pub use helix_bridge::{
+    anchor_store_ephemeral, anchor_store_to_helix, verify_memory_helix_receipt, MemoryHelixReceipt,
+};
 pub use logstore::{
-    LogBackend, OpenOptionsLog, LOG_SUFFIX, META_FILE, SNAPSHOT_EVERY, SNAPSHOT_SHARE,
+    LogBackend, OpenOptionsLog, LOG_SUFFIX, MANIFEST_SUFFIX, META_FILE, SEGMENT_INFIX,
+    SNAPSHOT_EVERY, SNAPSHOT_SHARE,
 };
 pub use memory::InMemoryBackend;
 pub use model::{
-    is_judged_domain, Counts, Cursor, DomainAnchor, DomainCounts, DomainVerify, Match,
-    MemoryBackend, MemoryHealth, NewRecord, Page, Receipt, RecordQuery, StoredRecord, VerifyReport,
-    DEFAULT_PAGE_BYTES, JUDGED_DOMAIN,
+    is_judged_domain, ConceptSummary, Counts, Cursor, DomainAnchor, DomainCounts, DomainVerify,
+    Match, MemoryBackend, MemoryHealth, NewRecord, Page, Receipt, RecordQuery, StoredRecord,
+    VerifyReport, DEFAULT_PAGE_BYTES, JUDGED_DOMAIN,
 };
 pub use snapshot::SNAPSHOT_SUFFIX;

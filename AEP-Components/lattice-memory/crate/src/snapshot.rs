@@ -157,7 +157,19 @@ impl Snapshot {
         domain: &str,
         embedding_dim: usize,
     ) -> std::io::Result<SnapshotFile> {
-        match std::fs::read(snapshot_path(dir, domain)) {
+        let path = snapshot_path(dir, domain);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{} is a symbolic link", path.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SnapshotFile::Absent),
+            Err(e) => return Err(e),
+        }
+        match std::fs::read(&path) {
             Ok(bytes) => Ok(match Snapshot::decode(&bytes, embedding_dim) {
                 Some(snapshot) => SnapshotFile::Whole(snapshot),
                 None => SnapshotFile::Damaged,

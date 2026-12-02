@@ -95,12 +95,19 @@ impl CoreConfig {
     }
 }
 
-/// A domain name: lower case letters, digits, dot, hyphen and underscore.
+/// A domain name: lower case letters, digits, dot, hyphen and underscore, never
+/// starting or ending with a dot and never holding `..`.
 pub fn check_domain(domain: &str) -> Result<(), CoreError> {
     if domain.is_empty() || domain.len() > MAX_DOMAIN_LEN {
         return Err(CoreError::invalid(
             "domain",
             format!("must hold 1 to {MAX_DOMAIN_LEN} characters"),
+        ));
+    }
+    if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
+        return Err(CoreError::invalid(
+            "domain",
+            "must not start or end with a dot or contain consecutive dots",
         ));
     }
     let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);

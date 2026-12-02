@@ -1,5 +1,9 @@
 //! What a caller hands to a backend and what a backend hands back.
 
+use aep_lattice_memory_core::fca::{
+    extract_structural_attrs, ConceptImplication, FormalConcept, FormalContext,
+    DEFAULT_MAX_CONCEPTS, MAX_FCA_OBJECTS,
+};
 use aep_lattice_memory_core::{
     canonical_json, canonical_labels, check_domain, check_id, parse_labels, Attractor, CoreConfig,
     CoreError, Fingerprint, LogEntry, MemoryCore, Observation, Outcome, Plan, RouteHint,
@@ -488,6 +492,63 @@ pub trait MemoryBackend {
     fn verify(&self) -> Result<VerifyReport, MemoryError>;
 
     fn config(&self) -> CoreConfig;
+
+    /// Build a bounded Formal Concept Analysis (Galois lattice) summary over up to `limit`
+    /// records of `domain`. Strictly observational: never alters Admit verdicts or attractors.
+    fn concept_summary(
+        &self,
+        domain: &str,
+        limit: usize,
+        min_support: u32,
+    ) -> Result<ConceptSummary, MemoryError> {
+        check_domain(domain)?;
+        let capped = limit.clamp(1, MAX_FCA_OBJECTS);
+        let page = self.records(&RecordQuery {
+            domain: Some(domain),
+            element_id: None,
+            accepted: None,
+            after: None,
+            limit: capped,
+            max_bytes: usize::MAX,
+        })?;
+        let mut items = Vec::with_capacity(page.records.len());
+        for stored in &page.records {
+            let labels = stored.labels();
+            let body_val = stored
+                .entry
+                .body
+                .as_deref()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+            let attrs = extract_structural_attrs(
+                &stored.domain,
+                &stored.entry.element_id,
+                stored.entry.accepted,
+                &labels,
+                body_val.as_ref(),
+            );
+            items.push((stored.entry.entry_id.clone(), 1u64, attrs));
+        }
+        let ctx = FormalContext::from_observations(&items);
+        let concepts = ctx.concepts(DEFAULT_MAX_CONCEPTS);
+        let implications = ctx.implications(min_support.max(1));
+        Ok(ConceptSummary {
+            domain: domain.to_string(),
+            object_count: ctx.object_count(),
+            attribute_count: ctx.attr_count(),
+            concepts,
+            implications,
+        })
+    }
+}
+
+/// Observational Formal Concept Analysis summary for one domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConceptSummary {
+    pub domain: String,
+    pub object_count: usize,
+    pub attribute_count: usize,
+    pub concepts: Vec<FormalConcept>,
+    pub implications: Vec<ConceptImplication>,
 }
 
 #[cfg(test)]

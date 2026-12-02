@@ -34,18 +34,23 @@ use crate::model::{
 };
 use crate::snapshot::{snapshot_path, Snapshot, SnapshotFile};
 use aep_lattice_memory_core::{
-    check_domain, entry_hash, Attractor, CoreConfig, Fingerprint, LogEntry, MemoryCore, Outcome,
-    RouteHint, MAX_ENTRY_BYTES,
+    check_domain, entry_hash, genesis_hash, sha256, Attractor, CoreConfig, Fingerprint, LogEntry,
+    MemoryCore, Outcome, RouteHint, MAX_ENTRY_BYTES,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Name of the settings file of a store.
 pub const META_FILE: &str = "store.lmmeta";
 /// Suffix of a log file.
 pub const LOG_SUFFIX: &str = ".lmlog";
+/// Suffix of an optional segmented-retention epoch manifest.
+pub const MANIFEST_SUFFIX: &str = ".lmmanifest";
+/// Infix of a sealed epoch log segment (`<domain>.lmseg.<epoch>`).
+pub const SEGMENT_INFIX: &str = ".lmseg.";
 /// Records a writer that stays open appends to a domain between two snapshots.
 pub const SNAPSHOT_EVERY: u64 = 50_000;
 /// A writer that closes writes the snapshot of a domain only when the records behind
@@ -53,6 +58,59 @@ pub const SNAPSHOT_EVERY: u64 = 50_000;
 /// caller that adds one record to a large domain therefore writes no snapshot, and the
 /// work of all snapshots of a domain stays within a fixed multiple of its log.
 pub const SNAPSHOT_SHARE: u64 = 4;
+
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_scratch_tag() -> String {
+    let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}.{seq}", std::process::id())
+}
+
+fn refuse_symlink(path: &Path) -> Result<(), MemoryError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(MemoryError::Corrupt(format!(
+            "{} is a symbolic link; Lattice Memory refuses symlinked store paths",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(MemoryError::Io(e)),
+    }
+}
+
+fn create_store_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(dir)
+    }
+}
+
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn open_append_private(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
 
 /// How a store is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +122,11 @@ pub struct OpenOptionsLog {
     pub durable: bool,
     /// Records a writer that stays open appends to a domain between two snapshots.
     pub snapshot_every: u64,
+    /// Maximum records in the active segment before sealing `<domain>.lmseg.<epoch>`
+    /// (`u64::MAX` disables rotation and keeps a single growing log per domain).
+    pub max_segment_records: u64,
+    /// Sealed epoch segments retained on disk when `max_segment_records < u64::MAX`.
+    pub retain_sealed_segments: usize,
 }
 
 impl OpenOptionsLog {
@@ -72,6 +135,8 @@ impl OpenOptionsLog {
             config,
             durable: false,
             snapshot_every: SNAPSHOT_EVERY,
+            max_segment_records: u64::MAX,
+            retain_sealed_segments: 0,
         }
     }
 }
@@ -129,7 +194,10 @@ impl StoreMeta {
     }
 
     fn read(dir: &Path) -> Result<Option<Self>, MemoryError> {
-        match std::fs::read_to_string(dir.join(META_FILE)) {
+        refuse_symlink(dir)?;
+        let meta_path = dir.join(META_FILE);
+        refuse_symlink(&meta_path)?;
+        match std::fs::read_to_string(&meta_path) {
             Ok(text) => {
                 let meta = StoreMeta::parse(&text)?;
                 if meta.format_version != FORMAT_VERSION {
@@ -148,6 +216,104 @@ impl StoreMeta {
 
 fn log_path(dir: &Path, domain: &str) -> PathBuf {
     dir.join(format!("{domain}{LOG_SUFFIX}"))
+}
+
+fn manifest_path(dir: &Path, domain: &str) -> PathBuf {
+    dir.join(format!("{domain}{MANIFEST_SUFFIX}"))
+}
+
+fn segment_path(dir: &Path, domain: &str, epoch: u64) -> PathBuf {
+    dir.join(format!("{domain}{SEGMENT_INFIX}{epoch:06}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SegmentManifest {
+    epoch: u64,
+    base: DomainHead,
+}
+
+impl SegmentManifest {
+    fn encode(&self) -> String {
+        let body = format!(
+            "epoch={}\nbase_key={}\nbase_hash={}\nbase_attractor_key={}\n",
+            self.epoch,
+            self.base.last_key,
+            hex::encode(self.base.head_hash),
+            self.base.last_attractor_key
+        );
+        let sum = hex::encode(sha256(body.as_bytes()));
+        format!("{body}sha256={sum}\n")
+    }
+
+    fn decode(text: &str, domain: &str) -> Result<Self, MemoryError> {
+        let corrupt = |msg: &str| MemoryError::Corrupt(format!("domain {domain}: {msg}"));
+        let Some((body, rest)) = text.rsplit_once("sha256=") else {
+            return Err(corrupt("segment manifest is missing its sha256 footer"));
+        };
+        let expected_hex = rest.trim();
+        let actual_hex = hex::encode(sha256(body.as_bytes()));
+        if expected_hex != actual_hex {
+            return Err(corrupt("segment manifest failed its sha256 check"));
+        }
+        let mut epoch = None;
+        let mut base_key = None;
+        let mut base_hash = None;
+        let mut base_attractor_key = None;
+        for line in body.lines() {
+            match line.split_once('=') {
+                Some(("epoch", v)) => epoch = v.parse::<u64>().ok(),
+                Some(("base_key", v)) => base_key = v.parse::<i64>().ok(),
+                Some(("base_hash", v)) => {
+                    base_hash = hex::decode(v)
+                        .ok()
+                        .and_then(|b| <[u8; 32]>::try_from(b).ok());
+                }
+                Some(("base_attractor_key", v)) => base_attractor_key = v.parse::<i64>().ok(),
+                _ => {}
+            }
+        }
+        match (epoch, base_key, base_hash, base_attractor_key) {
+            (Some(epoch), Some(last_key), Some(head_hash), Some(last_attractor_key))
+                if epoch >= 1 && last_key >= 0 && last_attractor_key >= 0 =>
+            {
+                Ok(SegmentManifest {
+                    epoch,
+                    base: DomainHead {
+                        last_key,
+                        head_hash,
+                        last_attractor_key,
+                    },
+                })
+            }
+            _ => Err(corrupt("segment manifest fields are invalid")),
+        }
+    }
+
+    fn read(dir: &Path, domain: &str) -> Result<Option<Self>, MemoryError> {
+        let path = manifest_path(dir, domain);
+        refuse_symlink(&path)?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Self::decode(&text, domain).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(MemoryError::Io(e)),
+        }
+    }
+
+    fn write(&self, dir: &Path, domain: &str) -> Result<(), MemoryError> {
+        let target = manifest_path(dir, domain);
+        refuse_symlink(&target)?;
+        let scratch = dir.join(format!(
+            "{domain}{MANIFEST_SUFFIX}.{}.new",
+            next_scratch_tag()
+        ));
+        {
+            let mut file = create_private_file(&scratch)?;
+            file.write_all(self.encode().as_bytes())?;
+            file.sync_data()?;
+        }
+        std::fs::rename(&scratch, &target)?;
+        Ok(())
+    }
 }
 
 /// The domains that have a log file in the folder, in name order.
@@ -182,6 +348,10 @@ struct DomainLog {
     /// Offset after the newest frame the attractors hold.
     end: u64,
     head: DomainHead,
+    /// Epoch counter (`0` when unsegmented).
+    epoch: u64,
+    /// Record key immediately preceding the first frame of the active segment (`0` when unsegmented).
+    base_key: i64,
     /// Attractor key to the offset of the frame of the last record that touched it.
     last_touch: HashMap<i64, u64>,
     /// Key of the newest record the snapshot file holds.
@@ -235,6 +405,8 @@ pub struct LogBackend {
     config: CoreConfig,
     durable: bool,
     snapshot_every: u64,
+    max_segment_records: u64,
+    retain_sealed_segments: usize,
     read_only: bool,
     core: MemoryCore,
     domains: BTreeMap<String, DomainLog>,
@@ -247,11 +419,13 @@ impl LogBackend {
     /// not exist. The folder above the store must exist.
     pub fn open(dir: &Path, options: OpenOptionsLog) -> Result<Self, MemoryError> {
         options.config.check()?;
-        match std::fs::create_dir(dir) {
+        refuse_symlink(dir)?;
+        match create_store_dir(dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(MemoryError::Io(e)),
         }
+        refuse_symlink(dir)?;
         let meta = match StoreMeta::read(dir)? {
             Some(meta) => meta,
             None => {
@@ -266,11 +440,15 @@ impl LogBackend {
                     format_version: FORMAT_VERSION,
                     embedding_dim: options.config.embedding_dim,
                 };
-                // Two processes may make a new store at once. The settings file is
-                // written whole under another name and put in place only when no
+                // Two processes or threads may make a new store at once. The settings file is
+                // written whole under a unique name and put in place only when no
                 // settings file is there, so both read the same settings afterwards.
-                let scratch = dir.join(format!("{META_FILE}.{}.new", std::process::id()));
-                std::fs::write(&scratch, meta.text())?;
+                let scratch = dir.join(format!("{META_FILE}.{}.new", next_scratch_tag()));
+                {
+                    let mut file = create_private_file(&scratch)?;
+                    file.write_all(meta.text().as_bytes())?;
+                    file.sync_data()?;
+                }
                 let linked = std::fs::hard_link(&scratch, dir.join(META_FILE));
                 let _ = std::fs::remove_file(&scratch);
                 match linked {
@@ -291,6 +469,7 @@ impl LogBackend {
     /// does not exist reads as an empty store.
     pub fn open_read_only(dir: &Path, config: CoreConfig) -> Result<Self, MemoryError> {
         config.check()?;
+        refuse_symlink(dir)?;
         let meta = StoreMeta::read(dir)?.unwrap_or(StoreMeta {
             format_version: FORMAT_VERSION,
             embedding_dim: config.embedding_dim,
@@ -320,6 +499,8 @@ impl LogBackend {
             config,
             durable: options.durable,
             snapshot_every: options.snapshot_every.max(1),
+            max_segment_records: options.max_segment_records.max(1),
+            retain_sealed_segments: options.retain_sealed_segments,
             read_only,
             core: MemoryCore::new(config)?,
             domains: BTreeMap::new(),
@@ -344,6 +525,7 @@ impl LogBackend {
         }
         check_domain(domain)?;
         let path = log_path(&self.dir, domain);
+        refuse_symlink(&path)?;
         let file = if self.read_only {
             match File::open(&path) {
                 Ok(file) => file,
@@ -351,19 +533,22 @@ impl LogBackend {
                 Err(e) => return Err(MemoryError::Io(e)),
             }
         } else {
-            OpenOptions::new()
-                .read(true)
-                .append(true)
-                .create(true)
-                .open(&path)?
+            open_append_private(&path)?
+        };
+        let manifest = SegmentManifest::read(&self.dir, domain)?;
+        let (epoch, base_head) = match manifest {
+            Some(m) => (m.epoch, m.base),
+            None => (0, DomainHead::empty()),
         };
         let mut log = DomainLog {
             path,
             file,
             end: HEADER_BYTES,
-            head: DomainHead::empty(),
+            head: base_head,
+            epoch,
+            base_key: base_head.last_key,
             last_touch: HashMap::new(),
-            snapshot_key: 0,
+            snapshot_key: base_head.last_key,
         };
         let read_only = self.read_only;
         let config = self.config;
@@ -452,12 +637,29 @@ impl LogBackend {
         let mut domains = Vec::new();
         for domain in domains_on_disk(dir)? {
             let path = log_path(dir, &domain);
+            refuse_symlink(&path)?;
             let file = File::open(&path)?;
             let _lock = LockGuard::shared(&file)?;
             let len = file.metadata()?.len();
             let (records, attractors) = match last_frame(&path, &domain, len) {
                 Some((entry, _)) => (entry.key as u64, entry.attractors_after),
-                None => count_forward(&path, &domain, len)?,
+                None => {
+                    let fwd = count_forward(&path, &domain, len)?;
+                    if fwd.0 == 0 {
+                        if let Some(manifest) = SegmentManifest::read(dir, &domain)? {
+                            let snap_attractors =
+                                match Snapshot::read(dir, &domain, meta.embedding_dim) {
+                                    Ok(SnapshotFile::Whole(s)) => s.attractors.len() as u64,
+                                    _ => 0,
+                                };
+                            (manifest.base.last_key as u64, snap_attractors)
+                        } else {
+                            fwd
+                        }
+                    } else {
+                        fwd
+                    }
+                }
             };
             domains.push(DomainCounts {
                 domain,
@@ -477,57 +679,90 @@ impl LogBackend {
     }
 
     /// Compare the log of a domain in the store at `dir` with an anchor a caller kept
-    /// outside the store. The log must hold at least the records the anchor names and
-    /// the record with that number must carry the hash of the anchor. A log that is
-    /// shorter or holds another record there was cut or replaced. Files are opened to
-    /// read and nothing is changed.
+    /// outside the store. Every frame from the start of the active chain up to
+    /// `anchor.records` is walked and verified (`key`, `prev_hash`, `entry.hash == hash`),
+    /// so prefix deletions and interior splices are caught as `MemoryError::Corrupt`.
     pub fn check_anchor(dir: &Path, anchor: &DomainAnchor) -> Result<(), MemoryError> {
         if anchor.records == 0 {
             return Ok(());
         }
         let domain = anchor.domain.as_str();
         check_domain(domain)?;
+        refuse_symlink(dir)?;
+        if StoreMeta::read(dir)?.is_none() {
+            return Err(MemoryError::Corrupt(format!(
+                "domain {domain}: settings file {META_FILE} is missing while anchor names {} records",
+                anchor.records
+            )));
+        }
         let short = |held: u64| {
             MemoryError::Corrupt(format!(
                 "domain {domain}: the log holds {held} records, the anchor outside the store names {}",
                 anchor.records
             ))
         };
-        let path = log_path(dir, domain);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(short(0)),
-            Err(e) => return Err(MemoryError::Io(e)),
-        };
-        let _lock = LockGuard::shared(&file)?;
-        let len = file.metadata()?.len();
         let other = || {
             MemoryError::Corrupt(format!(
                 "domain {domain}: record {} is not the record the anchor outside the store names",
                 anchor.records
             ))
         };
-        if let Some((entry, hash)) = last_frame(&path, domain, len) {
-            if entry.key as u64 == anchor.records {
-                return if hash == anchor.head_hash {
-                    Ok(())
-                } else {
-                    Err(other())
-                };
-            }
-            if (entry.key as u64) < anchor.records {
-                return Err(short(entry.key as u64));
-            }
+        let manifest = SegmentManifest::read(dir, domain)?;
+        let base_head = manifest.map(|m| m.base).unwrap_or_else(DomainHead::empty);
+        if anchor.records == base_head.last_key as u64 {
+            return if anchor.head_hash == base_head.head_hash {
+                Ok(())
+            } else {
+                Err(other())
+            };
         }
-        if len <= HEADER_BYTES {
-            return Err(short(0));
+        if anchor.records < base_head.last_key as u64 {
+            return check_anchor_in_sealed_segments(dir, domain, anchor, manifest);
+        }
+        let path = log_path(dir, domain);
+        refuse_symlink(&path)?;
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(short(base_head.last_key as u64));
+            }
+            Err(e) => return Err(MemoryError::Io(e)),
+        };
+        let _lock = LockGuard::shared(&file)?;
+        let len = file.metadata()?.len();
+        if len < HEADER_BYTES {
+            return Err(short(base_head.last_key as u64));
+        }
+        let mut header = [0u8; HEADER_BYTES as usize];
+        File::open(&path)?.read_exact(&mut header)?;
+        if header != header_bytes() {
+            return Err(MemoryError::Format(format!(
+                "{} is not a log of format version {FORMAT_VERSION}",
+                path.display()
+            )));
+        }
+        if len == HEADER_BYTES {
+            return Err(short(base_head.last_key as u64));
         }
         let mut reader = FrameReader::open(&path, domain, HEADER_BYTES, len)?;
-        let mut held = 0u64;
+        let mut expected_key = base_head.last_key + 1;
+        let mut expected_prev = base_head.head_hash;
+        let mut held = base_head.last_key as u64;
         loop {
             match reader.read_frame()? {
                 Frame::Entry { entry, hash, .. } => {
+                    if entry.key != expected_key
+                        || entry.prev_hash != expected_prev
+                        || entry.hash(domain) != hash
+                    {
+                        return Err(MemoryError::Corrupt(format!(
+                            "domain {domain}: hash chain broken at key {} while checking anchor {}",
+                            entry.key, anchor.records
+                        )));
+                    }
                     held = entry.key as u64;
+                    expected_key += 1;
+                    expected_prev = hash;
                     if held == anchor.records {
                         return if hash == anchor.head_hash {
                             Ok(())
@@ -539,37 +774,6 @@ impl LogBackend {
                 Frame::End | Frame::Torn { .. } => return Err(short(held)),
             }
         }
-    }
-
-    #[cfg(test)]
-    fn fail(&self, at: FailPoint) -> Result<(), MemoryError> {
-        if self.fail_at == Some(at) {
-            return Err(MemoryError::Injected(match at {
-                FailPoint::BeforeWrite => "before the write",
-                FailPoint::MidFrame => "the middle of the frame",
-            }));
-        }
-        Ok(())
-    }
-
-    /// Append one frame. In a test a failure can be put before the write or after its
-    /// first half.
-    fn append(&self, file: &File, frame: &[u8]) -> Result<(), MemoryError> {
-        #[cfg(test)]
-        {
-            self.fail(FailPoint::BeforeWrite)?;
-            if self.fail_at == Some(FailPoint::MidFrame) {
-                let mut writer = file;
-                writer.write_all(&frame[..frame.len() / 2])?;
-                self.fail(FailPoint::MidFrame)?;
-            }
-        }
-        let mut writer = file;
-        writer.write_all(frame)?;
-        if self.durable {
-            file.sync_data()?;
-        }
-        Ok(())
     }
 
     /// The record of the frame at `offset` of a domain.
@@ -671,212 +875,8 @@ impl LogBackend {
 }
 
 #[path = "logstore_io.rs"]
-mod io;
-use io::*;
-
-impl MemoryBackend for LogBackend {
-    fn record(&mut self, record: &NewRecord) -> Result<Receipt, MemoryError> {
-        if self.read_only {
-            return Err(MemoryError::ReadOnly);
-        }
-        let checked = check_record(record)?;
-        self.open_domain(&record.domain)?;
-        let domain = record.domain.as_str();
-        let Some(mut log) = self.domains.remove(domain) else {
-            return Err(MemoryError::Corrupt(format!(
-                "domain {domain}: the log is not open"
-            )));
-        };
-        let written = with_lock(&mut log, true, |log| {
-            self.record_under_lock(domain, log, &checked)
-        });
-        self.domains.insert(domain.to_string(), log);
-        written
-    }
-
-    fn route_hint(
-        &self,
-        domain: &str,
-        fingerprint: &Fingerprint,
-        shape_digest: &[u8; 32],
-    ) -> Result<RouteHint, MemoryError> {
-        Ok(self.core.route_hint(domain, fingerprint, shape_digest))
-    }
-
-    fn search(
-        &self,
-        domain: &str,
-        fingerprint: &Fingerprint,
-        limit: usize,
-        min_score: i32,
-    ) -> Result<Vec<Match>, MemoryError> {
-        self.core.check_fingerprint(domain, fingerprint)?;
-        let (Some(index), Some(log)) = (self.core.domain(domain), self.domains.get(domain)) else {
-            return Ok(Vec::new());
-        };
-        log.file.lock_shared()?;
-        let res: Result<Vec<Match>, MemoryError> = {
-            let mut matches = Vec::new();
-            for hit in index.scan(fingerprint, limit, min_score) {
-                let Some(attractor) = index.get(hit.key) else {
-                    continue;
-                };
-                let latest = log
-                    .last_touch
-                    .get(&hit.key)
-                    .and_then(|offset| self.record_at(domain, log, *offset));
-                matches.push(Match {
-                    attractor,
-                    score: hit.score,
-                    max_score: fingerprint.kind().max_score(),
-                    latest,
-                });
-            }
-            Ok(matches)
-        };
-        let _ = log.file.unlock();
-        res
-    }
-
-    fn records(&self, query: &RecordQuery<'_>) -> Result<Page, MemoryError> {
-        let mut page = Page::default();
-        if query.limit == 0 {
-            return Ok(page);
-        }
-        let mut bytes = 0usize;
-        let mut last: Option<Cursor> = None;
-        let ended = self.walk(query, |record, place, frame_bytes| {
-            // The page is full: this record proves that a next page exists.
-            let full = page.records.len() >= query.limit
-                || (!page.records.is_empty() && bytes >= query.max_bytes);
-            if full {
-                return false;
-            }
-            page.records.push(record);
-            bytes = bytes.saturating_add(frame_bytes as usize);
-            last = Some(place);
-            true
-        })?;
-        if !ended {
-            page.next = last;
-        }
-        Ok(page)
-    }
-
-    fn count(&self, query: &RecordQuery<'_>) -> Result<u64, MemoryError> {
-        let mut count = 0u64;
-        self.walk(query, |_, _, _| {
-            count += 1;
-            true
-        })?;
-        Ok(count)
-    }
-
-    fn counts(&self) -> Result<Counts, MemoryError> {
-        let domains = self
-            .domains
-            .iter()
-            .map(|(name, log)| DomainCounts {
-                domain: name.clone(),
-                records: log.head.last_key as u64,
-                attractors: self.core.domain(name).map(|i| i.len()).unwrap_or(0) as u64,
-            })
-            .collect();
-        Ok(Counts::of(domains))
-    }
-
-    fn anchors(&self) -> Vec<DomainAnchor> {
-        self.domains
-            .iter()
-            .map(|(name, log)| DomainAnchor {
-                domain: name.clone(),
-                records: log.head.last_key as u64,
-                head_hash: log.head.head_hash,
-            })
-            .collect()
-    }
-
-    fn sync(&mut self) -> Result<(), MemoryError> {
-        if self.read_only {
-            return Ok(());
-        }
-        for log in self.domains.values() {
-            log.file.sync_data()?;
-        }
-        Ok(())
-    }
-
-    fn verify(&self) -> Result<VerifyReport, MemoryError> {
-        let mut domains = Vec::new();
-        for name in self.all_domains()? {
-            let live = self.domains.get(&name).map(|log| LiveDomain {
-                end: log.end,
-                head: log.head,
-                attractors: self
-                    .core
-                    .domain(&name)
-                    .map(|i| i.attractors())
-                    .unwrap_or_default(),
-            });
-            domains.push(verify_domain(&self.dir, &name, self.config, live)?);
-        }
-        Ok(VerifyReport::of(domains))
-    }
-
-    fn config(&self) -> CoreConfig {
-        self.config
-    }
-}
-
-impl LogBackend {
-    /// The write of one record. The caller holds the exclusive lock of the log.
-    fn record_under_lock(
-        &mut self,
-        domain: &str,
-        log: &mut DomainLog,
-        checked: &crate::model::CheckedRecord<'_>,
-    ) -> Result<Receipt, MemoryError> {
-        // What other processes appended comes first, so the key and the hash before
-        // are the ones of the true end of the log.
-        if log.file.metadata()?.len() != log.end {
-            catch_up(domain, log, &mut self.core, false)?;
-        }
-        let (entry, plan) = build_entry(&self.core, &log.head, checked)?;
-        let bytes = entry.encode();
-        if bytes.len() > MAX_ENTRY_BYTES {
-            return Err(MemoryError::Core(
-                aep_lattice_memory_core::CoreError::Invalid {
-                    field: "record",
-                    reason: format!("exceeds {MAX_ENTRY_BYTES} bytes"),
-                },
-            ));
-        }
-        let hash = entry_hash(domain, &bytes);
-        let frame = frame_bytes(&bytes, &hash);
-        let offset = log.end;
-        self.append(&log.file, &frame)?;
-        // The frame is in the log. The attractors follow it.
-        apply_entry(&mut self.core, &mut log.head, domain, &entry, hash)?;
-        log.end = offset + frame.len() as u64;
-        log.touched(&entry, offset);
-        if (log.head.last_key - log.snapshot_key) as u64 >= self.snapshot_every {
-            log.file.sync_data()?;
-            write_snapshot(&self.dir, domain, log, &self.core)?;
-        }
-        Ok(Receipt {
-            key: entry.key,
-            hash,
-            plan,
-            attractor_key: entry.outcome.attractor(),
-        })
-    }
-}
-
-impl Drop for LogBackend {
-    fn drop(&mut self) {
-        let _ = self.write_due_snapshots();
-    }
-}
+mod logstore_io;
+use logstore_io::*;
 
 #[cfg(test)]
 #[path = "logstore_tests.rs"]

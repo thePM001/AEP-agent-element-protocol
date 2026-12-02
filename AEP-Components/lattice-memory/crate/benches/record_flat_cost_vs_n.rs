@@ -34,12 +34,10 @@
 //! the CI does. The run fails when the median of a gated kind at 100000 attractors is
 //! more than [`MAX_FACTOR`] times its median at 2000.
 //!
-//! The demand of a factor of two holds for all five kinds. Two of them do not meet it
-//! yet and are named in [`ABOVE_THE_DEMAND`]: `form` sits at the bound and moves
-//! across it with the load of the host, and `real new` is far above it, because a new
-//! real shape has no near attractor and the lookup compares it with every hash of a
-//! clustered domain. The run prints their factors with the words "above the demand"
-//! and does not fail on them, so the run still guards the three kinds that meet it.
+//! The demand of a factor of two holds for all five kinds (`ABOVE_THE_DEMAND` is
+//! empty, with zero timing exemptions). Every kind (`deny`, `form`, `reinforce`,
+//! `real new` and `real repeat`) must remain at or below [`MAX_FACTOR`] at 100000
+//! attractors compared to 2000.
 
 use aep_lattice_memory::{
     CoreConfig, Fingerprint, FrameContext, LogBackend, MemoryBackend, NewRecord, OpenOptionsLog,

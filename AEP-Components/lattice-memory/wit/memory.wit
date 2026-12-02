@@ -1,0 +1,51 @@
+package aep:memory@2.9.0;
+
+/// Pure deterministic Lattice Memory evaluation interface for WebAssembly components
+/// (`wasm32-wasip2` and browser verifiers). Performs zero I/O, holds zero ambient clock
+/// and computes integer-exact digests, SimHashes, Galois closures and Merkle receipts.
+interface core {
+    /// Frame metadata bound by the kernel dock.
+    record frame-context {
+        agent-id: string,
+        docking-port: string,
+        contract-id: string,
+    }
+
+    /// Active GAP v1.3 policy and compiled wall-set digest scope.
+    record memo-scope {
+        gap-policy-digest-hex: string,
+        wall-set-digest-hex: string,
+    }
+
+    /// Formal concept `(extent_ids, intent_attrs, support)` from Bounded Bitset FCA.
+    record formal-concept {
+        extent-ids: list<string>,
+        intent-attrs: list<string>,
+        support: u64,
+    }
+
+    /// Canonical SHA-256 digest (lowercase hex) of a proposal event in its frame.
+    compute-shape-digest: func(event-json: string, frame: frame-context) -> result<string, string>;
+
+    /// Deterministic 256 bit SimHash (64-character lowercase hex) of a proposal event.
+    compute-simhash: func(event-json: string, frame: frame-context) -> result<string, string>;
+
+    /// Integer similarity score (`0..=256`) between two 32-byte SimHash hex strings.
+    score-simhashes: func(left-hex: string, right-hex: string) -> result<s32, string>;
+
+    /// Policy-scoped exact-match memo key (64-character lowercase hex).
+    scoped-memo-key: func(family: string, scope: memo-scope, input: list<u8>) -> result<string, string>;
+
+    /// Verify a domain log entry byte frame against its expected 32-byte SHA-256 hash.
+    verify-entry-frame: func(domain: string, entry-bytes: list<u8>, expected-hash-hex: string) -> result<bool, string>;
+
+    /// Verify an RFC 6962 domain-separated Merkle inclusion proof for a Lattice Memory domain leaf.
+    verify-merkle-receipt: func(leaf-hash-hex: string, leaf-index: u64, tree-size: u64, audit-path-hex: list<string>, expected-root-hex: string) -> result<bool, string>;
+
+    /// Compute deterministic Ganter NextClosure formal concepts over JSON observation triples.
+    compute-concept-closure: func(observations-json: string, max-concepts: u32) -> result<list<formal-concept>, string>;
+}
+
+world memory-component {
+    export core;
+}

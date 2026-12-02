@@ -190,6 +190,11 @@ impl ProposalShape {
         }
     }
 
+    /// Underlying JSON value of the normalized shape.
+    pub fn as_value(&self) -> &Value {
+        &self.value
+    }
+
     /// The canonical JSON of the shape.
     pub fn canonical(&self) -> String {
         canonical_json(&self.value)
@@ -242,9 +247,130 @@ impl TokenSet {
     }
 }
 
+/// Upper bound of serialized bytes for a deep leaf beyond [`MAX_TOKEN_DEPTH`].
+const MAX_DEEP_LEAF_BYTES: usize = 4096;
+
+fn bounded_leaf_canonical(value: &Value) -> String {
+    let mut out = String::new();
+    write_canonical_bounded(value, &mut out, MAX_DEEP_LEAF_BYTES);
+    if out.len() > MAX_DEEP_LEAF_BYTES {
+        let digest = sha256(out.as_bytes());
+        out.truncate(MAX_DEEP_LEAF_BYTES);
+        out.push_str("#sha256:");
+        for b in &digest[..8] {
+            let hi = char::from_digit(u32::from(b >> 4), 16).unwrap_or('0');
+            let lo = char::from_digit(u32::from(b & 0xf), 16).unwrap_or('0');
+            out.push(hi);
+            out.push(lo);
+        }
+    }
+    out
+}
+
+fn write_canonical_bounded(value: &Value, out: &mut String, cap: usize) {
+    if out.len() > cap {
+        return;
+    }
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => write_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if out.len() > cap {
+                    break;
+                }
+                if index > 0 {
+                    out.push(',');
+                }
+                write_canonical_bounded(item, out, cap);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_unstable();
+            out.push('{');
+            for (index, key) in keys.iter().enumerate() {
+                if out.len() > cap {
+                    break;
+                }
+                if index > 0 {
+                    out.push(',');
+                }
+                write_string(key, out);
+                out.push(':');
+                if let Some(item) = map.get(*key) {
+                    write_canonical_bounded(item, out, cap);
+                }
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// Optional dynAEP 2.0 temporal and causal metadata encoded into canonical record labels.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CausalStamp {
+    pub hlc_wall_ms: i64,
+    pub hlc_logical: u32,
+    pub hlc_node_id: String,
+    pub tim_state: String,
+    pub tim_confidence: String,
+    pub vector_clock_digest: String,
+    pub parent_digest: String,
+}
+
+impl CausalStamp {
+    /// Merge non-empty dynAEP 2.0 causal/temporal fields into a record label map.
+    pub fn write_into_labels(&self, labels: &mut std::collections::BTreeMap<String, String>) {
+        if self.hlc_wall_ms > 0 {
+            labels.insert(
+                String::from("hlc"),
+                format!("{}:{}", self.hlc_wall_ms, self.hlc_logical),
+            );
+        }
+        if !self.hlc_node_id.is_empty() && self.hlc_node_id.len() <= 64 {
+            labels.insert(String::from("hlc_node"), self.hlc_node_id.clone());
+        }
+        if !self.tim_state.is_empty() && self.tim_state.len() <= 32 {
+            labels.insert(String::from("tim_state"), self.tim_state.clone());
+        }
+        if !self.tim_confidence.is_empty() && self.tim_confidence.len() <= 8 {
+            labels.insert(String::from("tim_conf"), self.tim_confidence.clone());
+        }
+        if !self.vector_clock_digest.is_empty() && self.vector_clock_digest.len() <= 96 {
+            labels.insert(String::from("vc_sha256"), self.vector_clock_digest.clone());
+        }
+        if !self.parent_digest.is_empty() && self.parent_digest.len() <= 96 {
+            labels.insert(String::from("parent_sha256"), self.parent_digest.clone());
+        }
+    }
+
+    /// Parse a [`CausalStamp`] back from a record label map when present.
+    pub fn from_labels(labels: &std::collections::BTreeMap<String, String>) -> Option<Self> {
+        let hlc_raw = labels.get("hlc")?;
+        let (wall_str, log_str) = hlc_raw.split_once(':')?;
+        let hlc_wall_ms = wall_str.parse::<i64>().ok()?;
+        let hlc_logical = log_str.parse::<u32>().ok()?;
+        Some(CausalStamp {
+            hlc_wall_ms,
+            hlc_logical,
+            hlc_node_id: labels.get("hlc_node").cloned().unwrap_or_default(),
+            tim_state: labels.get("tim_state").cloned().unwrap_or_default(),
+            tim_confidence: labels.get("tim_conf").cloned().unwrap_or_default(),
+            vector_clock_digest: labels.get("vc_sha256").cloned().unwrap_or_default(),
+            parent_digest: labels.get("parent_sha256").cloned().unwrap_or_default(),
+        })
+    }
+}
+
 fn collect_tokens(path: &str, value: &Value, depth: usize, out: &mut TokenSet) {
     if depth >= MAX_TOKEN_DEPTH {
-        out.insert(format!("{path}={}", canonical_json(value)));
+        out.insert(format!("{path}={}", bounded_leaf_canonical(value)));
         return;
     }
     match value {

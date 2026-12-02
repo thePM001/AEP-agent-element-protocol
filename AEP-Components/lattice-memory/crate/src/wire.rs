@@ -4,7 +4,10 @@
 //! digest and the fingerprint from it and stores those. The shape itself is not stored.
 
 use crate::error::MemoryError;
-use crate::model::{Match, MemoryHealth, NewRecord, Page, StoredRecord, VerifyReport};
+use crate::helix_bridge::MemoryHelixReceipt;
+use crate::model::{
+    ConceptSummary, Match, MemoryHealth, NewRecord, Page, StoredRecord, VerifyReport,
+};
 use aep_lattice_memory_core::{
     format_unix_iso, parse_timestamp_unix, CoreError, Fingerprint, ProposalShape,
     QuantizedEmbedding, SimHash,
@@ -114,6 +117,35 @@ pub struct WireVerdicts {
     /// A page ends with the record that brings its stored bytes to this bound.
     #[serde(default)]
     pub max_bytes: Option<usize>,
+}
+
+fn default_fca_limit() -> usize {
+    256
+}
+
+fn default_min_support() -> u32 {
+    2
+}
+
+/// Request for Formal Concept Analysis concepts and attribute implications of one domain.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WireConcepts {
+    pub domain: String,
+    #[serde(default = "default_fca_limit")]
+    pub limit: usize,
+    #[serde(default = "default_min_support")]
+    pub min_support: u32,
+}
+
+/// Request to seal active domain heads into a Double-Helix Evidence Ledger checkpoint.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WireHelixAnchor {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub actor_id: Option<String>,
+    #[serde(default)]
+    pub policy_scope_hash: Option<String>,
 }
 
 fn invalid(field: &'static str, reason: impl Into<String>) -> MemoryError {
@@ -300,6 +332,35 @@ pub fn verify_json(report: &VerifyReport) -> Value {
             "attractors": d.attractors,
             "head_hash": hex::encode(d.head_hash),
         })).collect::<Vec<_>>(),
+    })
+}
+
+/// Observational Formal Concept Analysis summary as JSON.
+pub fn concepts_json(summary: &ConceptSummary) -> Value {
+    json!({
+        "domain": summary.domain,
+        "object_count": summary.object_count,
+        "attribute_count": summary.attribute_count,
+        "concepts": summary.concepts.iter().map(|c| json!({
+            "support": c.support,
+            "extent_ids": c.extent_ids,
+            "intent_attrs": c.intent_attrs,
+        })).collect::<Vec<_>>(),
+        "implications": summary.implications.iter().map(|imp| json!({
+            "premise": imp.premise,
+            "conclusion": imp.conclusion,
+            "object_count": imp.object_count,
+            "support": imp.support,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Double-Helix Evidence Ledger receipts as JSON.
+pub fn helix_receipts_json(receipts: &[MemoryHelixReceipt]) -> Value {
+    json!({
+        "ok": true,
+        "domains_anchored": receipts.len(),
+        "receipts": receipts,
     })
 }
 

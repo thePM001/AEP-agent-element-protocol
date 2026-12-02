@@ -779,3 +779,81 @@ fn operator_embeddings_need_the_dimension_of_the_store() {
     refused(&short);
     assert_eq!(answer(&run(&store, "health", ""))["records"], json!(1));
 }
+
+#[test]
+fn concepts_helix_anchor_serve_stdio_and_judged_search_refusal() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = scratch.path().join("store");
+
+    // `search` on a judged domain is refused because its fingerprints are keyed by the Base Node.
+    let bad_search = run(
+        &store,
+        "search",
+        r#"{"domain":"admit.validation_engine","shape":{"type":"PING"}}"#,
+    );
+    assert!(refused(&bad_search).contains("judged proposals"));
+
+    // Persistent `serve-stdio` handles `record`, `search`, `concepts`, `health` and `verify`.
+    let stdio_lines = [
+        json!({
+            "op": "record",
+            "id": "ik-stdio-1",
+            "element_id": "INT-10",
+            "domain": "intent",
+            "result": "accepted",
+            "shape": {"kind": "intent_knot", "statement": "harden lattice memory"},
+            "labels": {"phase": "propose", "tier": "p0"}
+        })
+        .to_string(),
+        json!({
+            "op": "record",
+            "id": "ik-stdio-2",
+            "element_id": "INT-11",
+            "domain": "intent",
+            "result": "accepted",
+            "shape": {"kind": "intent_knot", "statement": "harden lattice memory store"},
+            "labels": {"phase": "propose", "tier": "p0"}
+        })
+        .to_string(),
+        json!({
+            "op": "search",
+            "domain": "intent",
+            "shape": {"kind": "intent_knot", "statement": "harden lattice memory"},
+            "limit": 3
+        })
+        .to_string(),
+        json!({"op": "concepts", "domain": "intent", "limit": 32, "min_support": 2}).to_string(),
+        json!({"op": "verify"}).to_string(),
+    ]
+    .join("\n")
+        + "\n";
+
+    let stdio_out = run(&store, "serve-stdio", &stdio_lines);
+    assert!(stdio_out.status.success());
+    let replies: Vec<Value> = String::from_utf8_lossy(&stdio_out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[0]["ok"], json!(true));
+    assert_eq!(replies[1]["ok"], json!(true));
+    assert_eq!(replies[2]["ok"], json!(true));
+    assert!(!replies[2]["hits"].as_array().unwrap().is_empty());
+    assert_eq!(replies[3]["ok"], json!(true));
+    assert_eq!(replies[3]["object_count"], json!(2));
+    assert_eq!(replies[4]["ok"], json!(true));
+
+    // One-shot `concepts` and `helix-anchor` subcommands verify cleanly.
+    let concepts = answer(&run(
+        &store,
+        "concepts",
+        r#"{"domain":"intent","limit":32,"min_support":2}"#,
+    ));
+    assert_eq!(concepts["object_count"], json!(2));
+    assert!(!concepts["concepts"].as_array().unwrap().is_empty());
+
+    let helix = answer(&run(&store, "helix-anchor", ""));
+    assert_eq!(helix["ok"], json!(true));
+    assert_eq!(helix["domains_anchored"], json!(1));
+}
