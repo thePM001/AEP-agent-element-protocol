@@ -5,9 +5,10 @@
  "runner": "AEP-Components/conformance/runner/run.sh",
  "normative": "rust",
  "vectors": {
-  "path": "AEP-Components/conformance/vectors/v1",
+  "path": "AEP-Components/conformance/vectors/v2",
+  "legacy_path": "AEP-Components/conformance/vectors/v1",
   "format": "aep-conformance-vectors",
-  "format_version": 1
+  "format_version": 2
  },
  "checks": [
   {

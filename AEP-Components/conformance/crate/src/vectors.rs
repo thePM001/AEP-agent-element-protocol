@@ -1,9 +1,10 @@
 //! Normative run of the language neutral conformance vectors.
 //!
-//! The vector files under `AEP-Components/conformance/vectors/v1` pin what the Rust
-//! kernel does. Every other implementation (the Go CAW, the TypeScript helpers or a
-//! third party) passes when it gives the same answers. This module runs every case of
-//! every suite against the kernel, so a vector that drifts from the kernel fails here.
+//! The vector files under `AEP-Components/conformance/vectors/v2` (and the legacy
+//! `v1` folder kept until the release after next) pin what the Rust kernel does.
+//! Every other implementation (the TypeScript helpers or a third party) passes when
+//! it gives the same answers. This module runs every case of every suite against the
+//! kernel, so a vector that drifts from the kernel fails here.
 
 use crate::temp_docking_runtime;
 use aep_base_node::{
@@ -19,9 +20,11 @@ use std::path::{Path, PathBuf};
 
 /// The vector file format this runner reads.
 pub const FORMAT: &str = "aep-conformance-vectors";
-/// The one format version this runner reads. A new version is a new folder.
-pub const FORMAT_VERSION: u64 = 1;
-/// Every suite of format version 1. The kernel implements all of them.
+/// The latest format version this runner reads. A new version is a new folder.
+pub const FORMAT_VERSION: u64 = 2;
+/// Format versions this runner accepts. Format version 1 remains until the release after next.
+pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[1, 2];
+/// Every suite of the conformance vectors. The kernel implements all of them.
 pub const SUITES: &[&str] = &[
     "agentmesh-identity",
     "base-node-pulse",
@@ -36,8 +39,14 @@ pub const SUITES: &[&str] = &[
     "writing",
 ];
 
-/// The vectors folder of this source tree.
+/// The latest vectors folder (v2) of this source tree.
 pub fn default_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vectors/v2")
+}
+
+/// The legacy format version 1 vectors folder of this source tree.
+#[cfg(test)]
+pub fn v1_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vectors/v1")
 }
 
@@ -79,10 +88,11 @@ fn field<'a>(doc: &'a Value, key: &str, file: &Path) -> Result<&'a Value, String
         .ok_or_else(|| format!("{}: missing {key}", file.display()))
 }
 
-/// Read and check every vector file in a folder. A file with another format, a
-/// suite outside format version 1, a duplicate case id or a case without input and
-/// expect is an error, so a broken file never passes by running nothing.
-pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
+/// Read and check every vector file in a folder. A file with another format, an
+/// unsupported or mixed format_version, a suite outside the supported table, a
+/// duplicate case id or a case without input and expect is an error, so a broken
+/// file never passes by running nothing.
+pub fn load_cases_with_version(dir: &Path) -> Result<(u64, Vec<Case>), String> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -90,6 +100,7 @@ pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
         .collect();
     files.sort();
     let mut seen_suites = BTreeSet::new();
+    let mut detected_version: Option<u64> = None;
     let mut out = Vec::new();
     for file in files {
         let text =
@@ -99,11 +110,29 @@ pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
         if field(&doc, "format", &file)? != FORMAT {
             return Err(format!("{}: format is not {FORMAT}", file.display()));
         }
-        if field(&doc, "format_version", &file)?.as_u64() != Some(FORMAT_VERSION) {
+        let version = field(&doc, "format_version", &file)?
+            .as_u64()
+            .ok_or_else(|| {
+                format!(
+                    "{}: format_version is not an unsigned integer",
+                    file.display()
+                )
+            })?;
+        if !SUPPORTED_FORMAT_VERSIONS.contains(&version) {
             return Err(format!(
-                "{}: format_version is not {FORMAT_VERSION}",
+                "{}: unsupported format_version {version}",
                 file.display()
             ));
+        }
+        if let Some(prev) = detected_version {
+            if prev != version {
+                return Err(format!(
+                    "{}: format_version {version} does not match folder version {prev}",
+                    file.display()
+                ));
+            }
+        } else {
+            detected_version = Some(version);
         }
         if field(&doc, "normative", &file)? != "rust" {
             return Err(format!("{}: normative is not rust", file.display()));
@@ -158,7 +187,12 @@ pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
             return Err(format!("{}: suite {suite} is missing", dir.display()));
         }
     }
-    Ok(out)
+    Ok((detected_version.unwrap_or(FORMAT_VERSION), out))
+}
+
+#[cfg(test)]
+pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
+    load_cases_with_version(dir).map(|(_, cases)| cases)
 }
 
 fn str_input<'a>(case: &'a Case, key: &str) -> Result<&'a str, String> {
@@ -1008,7 +1042,7 @@ pub fn matches(expect: &Value, got: &Value) -> Result<(), String> {
 }
 
 pub fn run(dir: &Path) -> Result<VectorReport, String> {
-    let cases = load_cases(dir)?;
+    let (format_version, cases) = load_cases_with_version(dir)?;
     let mut suites: BTreeMap<String, SuiteCount> = BTreeMap::new();
     let mut failures = Vec::new();
     for case in &cases {
@@ -1026,7 +1060,7 @@ pub fn run(dir: &Path) -> Result<VectorReport, String> {
     }
     Ok(VectorReport {
         format: FORMAT,
-        format_version: FORMAT_VERSION,
+        format_version,
         implementation: "rust-kernel",
         vectors: cases.len(),
         passed: cases.len() - failures.len(),
@@ -1077,15 +1111,49 @@ mod tests {
 
     #[test]
     fn every_vector_matches_the_kernel() {
-        let report = run(&default_dir()).expect("vectors load");
-        let failures: Vec<String> = report
-            .failures
-            .iter()
-            .map(|f| format!("{}/{}: {}", f.suite, f.id, f.error))
-            .collect();
-        assert!(failures.is_empty(), "{failures:#?}");
-        assert_eq!(report.suites.len(), SUITES.len());
-        assert!(report.vectors > 0);
+        for (expected_version, dir) in [(2_u64, default_dir()), (1_u64, v1_dir())] {
+            let report = run(&dir).expect("vectors load");
+            let failures: Vec<String> = report
+                .failures
+                .iter()
+                .map(|f| format!("{}/{}: {}", f.suite, f.id, f.error))
+                .collect();
+            assert!(failures.is_empty(), "v{expected_version}: {failures:#?}");
+            assert_eq!(report.format_version, expected_version);
+            assert_eq!(report.suites.len(), SUITES.len());
+            assert!(report.vectors > 0);
+        }
+    }
+
+    #[test]
+    fn v2_complete_deny_and_http_cases_roundtrip_kernel_wire_shape() {
+        let cases = load_cases(&default_dir()).expect("v2 vectors load");
+        let mut checked = 0usize;
+        for case in cases.iter().filter(|c| c.suite == "dock-answer") {
+            let line = str_input(case, "line").expect("line");
+            let expect_verdict = case.expect["verdict"].as_str().expect("verdict");
+            if case.id.starts_with("deny-complete-")
+                || case.id.starts_with("http-complete-")
+                || case.id.starts_with("http-minimal-")
+            {
+                let parsed: DockFrameResponse = serde_json::from_str(line.trim())
+                    .expect("complete v2 case must parse as DockFrameResponse");
+                let rewired = serde_json::to_string(&parsed).expect("kernel wire serialize");
+                assert_eq!(
+                    DockFrameResponse::verdict_of_line(&rewired),
+                    parsed.verdict(),
+                    "roundtrip verdict drift on {}",
+                    case.id
+                );
+                let got_str = serde_json::to_value(parsed.verdict()).unwrap();
+                assert_eq!(got_str.as_str(), Some(expect_verdict), "{}", case.id);
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 6,
+            "expected complete deny and http cases in v2, got {checked}"
+        );
     }
 
     #[test]
@@ -1117,10 +1185,25 @@ mod tests {
         );
         std::fs::write(
             dir.path().join("x.json"),
-            r#"{"format":"aep-conformance-vectors","format_version":2,"normative":"rust","suite":"mesh-mode","cases":[]}"#,
+            r#"{"format":"aep-conformance-vectors","format_version":3,"normative":"rust","suite":"mesh-mode","cases":[]}"#,
         )
         .expect("write");
-        let err = load_cases(dir.path()).expect_err("version 2 is not read");
+        let err = load_cases(dir.path()).expect_err("version 3 is not read");
+        assert!(err.contains("format_version"), "{err}");
+
+        // Mixed format versions in one folder must be refused.
+        let mixed = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            mixed.path().join("a.json"),
+            r#"{"format":"aep-conformance-vectors","format_version":1,"normative":"rust","suite":"mesh-mode","cases":[{"id":"a","input":{},"expect":{}}]}"#,
+        )
+        .expect("write");
+        std::fs::write(
+            mixed.path().join("b.json"),
+            r#"{"format":"aep-conformance-vectors","format_version":2,"normative":"rust","suite":"dock-socket","cases":[{"id":"b","input":{},"expect":{}}]}"#,
+        )
+        .expect("write");
+        let err = load_cases(mixed.path()).expect_err("mixed versions must fail");
         assert!(err.contains("format_version"), "{err}");
     }
 

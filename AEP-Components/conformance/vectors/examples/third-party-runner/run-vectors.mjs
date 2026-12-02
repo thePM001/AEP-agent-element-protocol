@@ -30,8 +30,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const FORMAT = "aep-conformance-vectors";
-const FORMAT_VERSION = 1;
-const DEFAULT_VECTORS = resolve(dirname(fileURLToPath(import.meta.url)), "../../v1");
+const FORMAT_VERSION = 2;
+const SUPPORTED_FORMAT_VERSIONS = new Set([1, 2]);
+const DEFAULT_VECTORS = resolve(dirname(fileURLToPath(import.meta.url)), "../../v2");
 
 const DOCK_SUFFIXES = new Map([
   ["inference_engine", "inference"],
@@ -105,33 +106,9 @@ export function dockRequest(input) {
 
 // dock-answer ---------------------------------------------------------------
 
-const ANSWER_FIELDS = [
-  ["event_id", isInt],
-  ["digest", isString],
-  ["error", isString],
-  ["pending", isBool],
-  ["pong", isBool],
-  ["http_queued", isBool],
-  ["deny", isObject],
-];
-
-export function dockAnswer(input) {
-  let ans;
-  try {
-    ans = JSON.parse(input.line);
-  } catch {
-    return { verdict: "malformed" };
-  }
-  if (!isObject(ans) || !isBool(ans.ok)) return { verdict: "malformed" };
-  for (const [key, check] of ANSWER_FIELDS) {
-    if (!optional(ans, key, check)) return { verdict: "malformed" };
-  }
-  if (ans.pending === true) return { verdict: ans.digest ? "pending" : "refused" };
-  if (ans.ok && ans.event_id !== undefined && ans.event_id !== null) return { verdict: "admitted" };
-  return { verdict: "refused" };
-}
-
-// dock-deny -----------------------------------------------------------------
+const isU16 = (v) => isInt(v) && v >= 0 && v <= 65535;
+const isHeaderPair = (p) =>
+  Array.isArray(p) && p.length === 2 && isString(p[0]) && isString(p[1]);
 
 function isClosedWall(w) {
   return isObject(w) && isString(w.id) && isString(w.reason) && isString(w.class);
@@ -159,6 +136,53 @@ function isDenyReport(d) {
     isBool(d.reseal_required)
   );
 }
+
+function isDockHttp(h) {
+  if (!isObject(h) || !isU16(h.status)) return false;
+  if (Object.hasOwn(h, "status_text") && !isString(h.status_text)) return false;
+  if (
+    Object.hasOwn(h, "headers") &&
+    (!Array.isArray(h.headers) || !h.headers.every(isHeaderPair))
+  ) {
+    return false;
+  }
+  if (Object.hasOwn(h, "body_b64") && !isString(h.body_b64)) return false;
+  return true;
+}
+
+const ANSWER_FIELDS = [
+  ["event_id", isInt],
+  ["digest", isString],
+  ["error", isString],
+  ["pending", isBool],
+  ["pong", isBool],
+  ["http_queued", isBool],
+  ["deny", isDenyReport],
+  ["http", isDockHttp],
+];
+
+export function dockAnswer(input) {
+  let ans;
+  try {
+    ans = JSON.parse(input.line);
+  } catch {
+    return { verdict: "malformed" };
+  }
+  if (!isObject(ans) || !isBool(ans.ok)) return { verdict: "malformed" };
+  for (const [key, check] of ANSWER_FIELDS) {
+    if (!optional(ans, key, check)) return { verdict: "malformed" };
+  }
+  if (ans.deny !== undefined && ans.deny !== null) return { verdict: "refused" };
+  if (ans.pending === true) {
+    return {
+      verdict: isString(ans.digest) && ans.digest.trim().length > 0 ? "pending" : "refused",
+    };
+  }
+  if (ans.ok && ans.event_id !== undefined && ans.event_id !== null) return { verdict: "admitted" };
+  return { verdict: "refused" };
+}
+
+// dock-deny -----------------------------------------------------------------
 
 export function dockDeny(input) {
   let ans;
@@ -204,7 +228,7 @@ const IMPLEMENTED = new Map([
 
 // runner --------------------------------------------------------------------
 
-export function load(dir) {
+export function loadWithVersion(dir) {
   let names;
   try {
     names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
@@ -213,6 +237,7 @@ export function load(dir) {
   }
   if (!names.length) throw new VectorError(`no vector files in ${dir}`);
   const suites = new Map();
+  let version = null;
   for (const name of names) {
     const path = join(dir, name);
     let doc;
@@ -221,9 +246,17 @@ export function load(dir) {
     } catch (err) {
       throw new VectorError(`${path}: ${err.message}`);
     }
-    if (doc.format !== FORMAT || doc.format_version !== FORMAT_VERSION) {
-      throw new VectorError(`${path}: not ${FORMAT} version ${FORMAT_VERSION}`);
+    if (doc.format !== FORMAT || !SUPPORTED_FORMAT_VERSIONS.has(doc.format_version)) {
+      throw new VectorError(
+        `${path}: not ${FORMAT} version ${[...SUPPORTED_FORMAT_VERSIONS].join(" or ")}`,
+      );
     }
+    if (version !== null && doc.format_version !== version) {
+      throw new VectorError(
+        `${path}: format_version ${doc.format_version} does not match folder version ${version}`,
+      );
+    }
+    version = doc.format_version;
     if (!isString(doc.suite) || !Array.isArray(doc.cases) || !doc.cases.length) {
       throw new VectorError(`${path}: no suite or no cases`);
     }
@@ -238,7 +271,11 @@ export function load(dir) {
     }
     suites.set(doc.suite, doc.cases);
   }
-  return suites;
+  return { formatVersion: version ?? FORMAT_VERSION, suites };
+}
+
+export function load(dir) {
+  return loadWithVersion(dir).suites;
 }
 
 export function mismatch(expect, got) {
@@ -257,15 +294,16 @@ export function mismatch(expect, got) {
 }
 
 export function run(dir, required = []) {
+  const { formatVersion, suites } = loadWithVersion(dir);
   const report = {
     format: FORMAT,
-    format_version: FORMAT_VERSION,
+    format_version: formatVersion,
     implementation: "example-third-party-node",
     vectors_dir: dir,
     suites: {},
     failures: [],
   };
-  for (const [suite, cases] of [...load(dir)].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [suite, cases] of [...suites].sort(([a], [b]) => a.localeCompare(b))) {
     const impl = IMPLEMENTED.get(suite);
     if (!impl) {
       report.suites[suite] = { cases: cases.length, implemented: false };

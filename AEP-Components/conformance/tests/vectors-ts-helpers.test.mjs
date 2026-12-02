@@ -9,13 +9,27 @@ import {
   epscomLintWriting,
   epscomValidateWriting,
 } from "../../lattice-channels/lib/lattice-transport.mjs";
-import { latticeLogBin, loadVectorSuites } from "./support/paths.mjs";
+import { latticeLogBin, loadVectorSuites, VECTORS_V1_DIR } from "./support/paths.mjs";
 
 const SUITES = loadVectorSuites();
+const V1_SUITES = loadVectorSuites(VECTORS_V1_DIR);
 const BASE = "/aep-socket-base";
 
 describe("vectors typescript helpers", () => {
   it("vectors format version 1 carries the suites these helpers run", () => {
+    expect(Object.keys(V1_SUITES)).toEqual(
+      expect.arrayContaining([
+        "dock-socket",
+        "dock-request",
+        "dock-answer",
+        "dock-deny",
+        "mesh-mode",
+        "writing",
+      ]),
+    );
+  });
+
+  it("vectors format version 2 carries the suites these helpers run", () => {
     expect(Object.keys(SUITES)).toEqual(
       expect.arrayContaining([
         "dock-socket",

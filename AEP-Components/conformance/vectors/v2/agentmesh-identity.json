@@ -1,0 +1,121 @@
+{
+ "format": "aep-conformance-vectors",
+ "format_version": 2,
+ "aep_version": "2.9.0",
+ "normative": "rust",
+ "suite": "agentmesh-identity",
+ "checks": [
+  "CC-03"
+ ],
+ "description": "Cross-language golden conformance vectors for AgentMesh SPIFFE URI validation, W3C did:aep canonical signing payloads and revocation serial normalization shared by Rust (aep-agentmesh, aep-conformance) and TypeScript (@aep/identity).",
+ "cases": [
+  {
+   "id": "spiffe-valid-agent",
+   "input": {
+    "kind": "spiffe",
+    "uri": "spiffe://aep.protocol.local/agent/AG-00001"
+   },
+   "expect": {
+    "valid": true,
+    "trust_domain": "aep.protocol.local",
+    "kind": "agent",
+    "name": "AG-00001"
+   }
+  },
+  {
+   "id": "spiffe-valid-dock",
+   "input": {
+    "kind": "spiffe",
+    "uri": "spiffe://aep.protocol.local/dock/aep-dock-server"
+   },
+   "expect": {
+    "valid": true,
+    "trust_domain": "aep.protocol.local",
+    "kind": "dock",
+    "name": "aep-dock-server"
+   }
+  },
+  {
+   "id": "spiffe-invalid-scheme",
+   "input": {
+    "kind": "spiffe",
+    "uri": "https://aep.protocol.local/agent/AG-00001"
+   },
+   "expect": {
+    "valid": false
+   }
+  },
+  {
+   "id": "spiffe-invalid-segment",
+   "input": {
+    "kind": "spiffe",
+    "uri": "spiffe://aep.protocol.local/admin/AG-00001"
+   },
+   "expect": {
+    "valid": false
+   }
+  },
+  {
+   "id": "spiffe-extra-slash",
+   "input": {
+    "kind": "spiffe",
+    "uri": "spiffe://aep.protocol.local/agent/AG-00001/extra"
+   },
+   "expect": {
+    "valid": false
+   }
+  },
+  {
+   "id": "did-canonical-v1",
+   "input": {
+    "kind": "did_canonical",
+    "document": {
+     "@context": [
+      "https://www.w3.org/ns/did/v1"
+     ],
+     "id": "did:aep:AG-GOLDEN-1",
+     "controller": "did:aep:AG-GOLDEN-1",
+     "also_known_as": [
+      "spiffe://aep.protocol.local/agent/AG-GOLDEN-1"
+     ],
+     "verification_key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+     "verification_method": [
+      {
+       "id": "did:aep:AG-GOLDEN-1#key-1",
+       "type": "Ed25519VerificationKey2020",
+       "controller": "did:aep:AG-GOLDEN-1",
+       "public_key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+      }
+     ],
+     "authentication": [
+      "did:aep:AG-GOLDEN-1#key-1"
+     ],
+     "assertion_method": [
+      "did:aep:AG-GOLDEN-1#key-1"
+     ],
+     "capabilities": [
+      "dock.frame",
+      "lattice.channel"
+     ],
+     "service_endpoints": [],
+     "created_at_unix": 1750000000,
+     "updated_at_unix": 1750000000,
+     "revoked": false
+    }
+   },
+   "expect": {
+    "canonical_json": "{\"@context\":[\"https://www.w3.org/ns/did/v1\"],\"also_known_as\":[\"spiffe://aep.protocol.local/agent/AG-GOLDEN-1\"],\"assertion_method\":[\"did:aep:AG-GOLDEN-1#key-1\"],\"authentication\":[\"did:aep:AG-GOLDEN-1#key-1\"],\"capabilities\":[\"dock.frame\",\"lattice.channel\"],\"controller\":\"did:aep:AG-GOLDEN-1\",\"created_at_unix\":1750000000,\"id\":\"did:aep:AG-GOLDEN-1\",\"revoked\":false,\"service_endpoints\":[],\"updated_at_unix\":1750000000,\"verification_key_hex\":\"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\",\"verification_method\":[{\"controller\":\"did:aep:AG-GOLDEN-1\",\"id\":\"did:aep:AG-GOLDEN-1#key-1\",\"public_key_hex\":\"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\",\"type\":\"Ed25519VerificationKey2020\"}]}"
+   }
+  },
+  {
+   "id": "revocation-serial-normalize",
+   "input": {
+    "kind": "revocation_serial",
+    "raw_serial": "0x0A:1B:2C:3D"
+   },
+   "expect": {
+    "normalized": "0a1b2c3d"
+   }
+  }
+ ]
+}

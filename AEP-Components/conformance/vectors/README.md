@@ -8,12 +8,12 @@ The Base Node kernel in `AEP-Base-Node/AEP-Crate` and the crates it uses decide 
 
 ## Versioning
 
-The folder name is the format version. `v1` holds format version 1 and every file in it says so:
+The folder name is the format version. `v2` holds format version 2 and `v1` remains until the release after next. Every file names its format version:
 
 ```json
 {
   "format": "aep-conformance-vectors",
-  "format_version": 1,
+  "format_version": 2,
   "aep_version": "2.9.0",
   "normative": "rust",
   "suite": "dock-answer",
@@ -23,9 +23,9 @@ The folder name is the format version. `v1` holds format version 1 and every fil
 }
 ```
 
-Cases may be added to a suite within a format version. A change to the meaning of an input or an answer is a new format version in a new folder and the old folder remains until the release after next. A runner must refuse a file whose `format` or `format_version` it does not know.
+Cases may be added to a suite within a format version. A change to the meaning of an input or an answer is a new format version in a new folder and the old folder remains until the release after next. A runner must refuse a file whose `format` or `format_version` it does not know and must refuse folders that mix format versions.
 
-## Suites of format version 1
+## Suites of format version 2 (and legacy version 1)
 
 | Suite | Input | Answer | Checks |
 |-------|-------|--------|--------|
@@ -39,7 +39,7 @@ The rules behind each suite:
 
 - **dock-socket.** The four docks are `inference_engine`, `validation_engine`, `future_features` and `regulation_module` with the socket names `inference`, `validation`, `future` and `regulation`. Ids are exact: no case folding and no trimming. Trimming text from a configuration file is a matter for the client and is not part of the wire.
 - **dock-request.** A dock accepts only a sealed LatticeChannelFrame. A plain ping, a plain event, a plain register_lrp, a collect for a digest the dock does not hold and any line that is not one of these request shapes are refused. A refusal never records an event. Sealed frames need live keys and are covered by the kernel checks, not by vectors.
-- **dock-answer.** An answer is a JSON object with field names matched exactly. `ok` is required and is a boolean. `event_id` is an integer, `digest` and `error` are strings and `pending`, `pong` and `http_queued` are booleans, each optional and each allowed to be null. A line that breaks any of this is malformed. A pending answer with a non empty digest is pending and one without a digest is refused. Otherwise only `ok` true with an `event_id` is admitted. Version 1 does not pin the inner shape of `deny` or `http`.
+- **dock-answer.** An answer is a JSON object with field names matched exactly. `ok` is required and is a boolean. `event_id` is an integer, `digest` and `error` are strings and `pending`, `pong` and `http_queued` are booleans, each optional and each allowed to be null. Format version 2 also pins the inner shapes of `deny` (`error` string, `closed` array of `{id, reason, class}` objects, `closed_set_key` string, `repairs` array of `{wall_id, field, kind, fix}` objects and `reseal_required` boolean) and `http` (`status` integer in 0 to 65535 plus optional `status_text` string, `headers` array of `[name, value]` string pairs and `body_b64` string). A line that breaks any of this is malformed. Any answer carrying a valid `deny` report is refused. A pending answer with a non empty digest is pending and one without a digest is refused. Otherwise only `ok` true with an `event_id` is admitted. Format version 1 did not pin the inner shape of `deny` or `http`.
 - **mesh-mode.** Internet up is `internet` whatever the peers. Internet down with at least one active peer is `potomitan`. Internet down with no peer is `offline` and only that mode is unreachable.
 - **writing.** Line numbers start at 1. The fix runs line by line and the fixed text joins the lines with a line feed, so a trailing line feed is not kept. The rule ids are those of `AEP-Policy-System/reference/writing.gap`.
 
@@ -55,13 +55,13 @@ The Go CAW and the TypeScript helpers run the suites for the parts of the protoc
 
 ## Writing your own runner
 
-Read every `*.json` file in `v1`, check `format` and `format_version`, run each case of the suites you implement through your implementation and compare your answer with `expect`. Every key in `expect` must match your answer exactly, except `error_prefix`, which must match the start of your `error`. Report each suite you do not implement instead of passing it.
+Read every `*.json` file in `v2` (or `v1` for legacy callers), check `format` and `format_version`, run each case of the suites you implement through your implementation and compare your answer with `expect`. Every key in `expect` must match your answer exactly, except `error_prefix`, which must match the start of your `error`. Report each suite you do not implement instead of passing it.
 
-The example runner shows the whole loop in one file that needs Node 18 or later and nothing else. It imports nothing from this repository and carries its own implementation of four suites:
+The example runner shows the whole loop in one file that needs Node 18 or later and nothing else. It imports nothing from this repository and carries its own implementation of five suites:
 
 ```bash
 node AEP-Components/conformance/vectors/examples/third-party-runner/run-vectors.mjs \
-  --require dock-socket,dock-request,dock-answer,mesh-mode
+  --require dock-socket,dock-request,dock-answer,dock-deny,mesh-mode
 ```
 
 It exits 0 when every suite it implements passes and every required suite ran. A passing vector run does not replace the conformance runner: a compliance claim still needs a passing `run.sh` report as described in `AEP-Components/conformance/registry/REGISTRY.md`.

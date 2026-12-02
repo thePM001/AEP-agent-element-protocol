@@ -130,11 +130,15 @@ fi
   --reporter=default --reporter=json --outputFile.json="$REPORTS/vitest-report.json"
 echo
 
-echo "-- Vectors against the Rust kernel (normative) --"
+echo "-- Vectors against the Rust kernel (normative v2 + v1) --"
+"$BIN/aep-conformance" vectors "$CONF/vectors/v2" > "$REPORTS/vectors-rust-v2.json"
 "$BIN/aep-conformance" vectors "$CONF/vectors/v1" > "$REPORTS/vectors-rust.json"
 echo
 
-echo "-- Vectors through the example third-party runner (no Rust) --"
+echo "-- Vectors through the example third-party runner (no Rust, v2 + v1) --"
+node "$CONF/vectors/examples/third-party-runner/run-vectors.mjs" \
+  --vectors "$CONF/vectors/v2" \
+  --require dock-socket,dock-request,dock-answer,dock-deny,mesh-mode
 node "$CONF/vectors/examples/third-party-runner/run-vectors.mjs" \
   --vectors "$CONF/vectors/v1" \
   --require dock-socket,dock-request,dock-answer,dock-deny,mesh-mode

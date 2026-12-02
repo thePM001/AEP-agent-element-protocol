@@ -1,0 +1,454 @@
+{
+ "format": "aep-conformance-vectors",
+ "format_version": 2,
+ "aep_version": "2.9.0",
+ "normative": "rust",
+ "suite": "dock-answer",
+ "checks": [
+  "CC-07"
+ ],
+ "description": "One answer line read back from a dock. Format version 2 pins the inner shapes of deny (DenyReport: error, closed, closed_set_key, repairs, reseal_required) and http (DockHttp: status u16, optional status_text string, optional headers array of string pairs, optional body_b64 string) in addition to the top-level fields. Any answer carrying a valid deny report is refused even when ok is true or pending is true; any malformed deny or http payload makes the line malformed.",
+ "cases": [
+  {
+   "id": "admitted",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":7,\"digest\":\"ab12\"}"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "admitted-without-digest",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":1}"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "ok-without-event-id",
+   "input": {
+    "line": "{\"ok\":true,\"digest\":\"ab12\"}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "ok-with-null-event-id",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":null}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "pending",
+   "input": {
+    "line": "{\"ok\":false,\"digest\":\"ab12\",\"pending\":true}"
+   },
+   "expect": {
+    "verdict": "pending"
+   }
+  },
+  {
+   "id": "pending-without-digest",
+   "input": {
+    "line": "{\"ok\":false,\"pending\":true}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "pending-empty-digest",
+   "input": {
+    "line": "{\"ok\":false,\"digest\":\"\",\"pending\":true}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "pending-false",
+   "input": {
+    "line": "{\"ok\":false,\"digest\":\"ab12\",\"pending\":false}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "refused-with-error",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"plain ping rejected: LatticeChannelFrame required\"}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "unknown-fields-ignored",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":3,\"note\":\"x\"}"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "not-json",
+   "input": {
+    "line": "OK"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "array",
+   "input": {
+    "line": "[true]"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "ok-missing",
+   "input": {
+    "line": "{}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "ok-as-string",
+   "input": {
+    "line": "{\"ok\":\"true\",\"event_id\":1}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "event-id-as-string",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":\"1\"}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "pending-as-string",
+   "input": {
+    "line": "{\"ok\":false,\"digest\":\"ab12\",\"pending\":\"true\"}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "ok-null",
+   "input": {
+    "line": "{\"ok\":null,\"event_id\":1}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "field-names-are-case-sensitive",
+   "input": {
+    "line": "{\"OK\":true,\"Event_ID\":1}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "digest-not-string",
+   "input": {
+    "line": "{\"ok\":false,\"digest\":5,\"pending\":true}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "event-id-fraction",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":1.5}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "surrounding-whitespace",
+   "input": {
+    "line": "  {\"ok\":true,\"event_id\":2}\n"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "pong-not-bool",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":1,\"pong\":\"yes\"}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-complete-single-wall",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"admit denied\",\"deny\":{\"error\":\"admit denied\",\"closed\":[{\"id\":\"gap:agent_permission\",\"reason\":\"this agent does not have permission for this action\",\"class\":\"capability\"}],\"closed_set_key\":\"gap:agent_permission\",\"repairs\":[{\"wall_id\":\"gap:agent_permission\",\"field\":\"agent_id\",\"kind\":\"grant\",\"fix\":\"add agent_permission\"}],\"reseal_required\":true}}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "deny-complete-collect-all-multiple-walls",
+   "input": {
+    "line": "{\"ok\":false,\"digest\":\"de01\",\"error\":\"two walls closed\",\"deny\":{\"error\":\"two walls closed\",\"closed\":[{\"id\":\"temporal:future_skew\",\"reason\":\"future skew\",\"class\":\"temporal\"},{\"id\":\"writing:no_oxford_comma\",\"reason\":\"oxford comma\",\"class\":\"writing\"}],\"closed_set_key\":\"temporal:future_skew|writing:no_oxford_comma\",\"repairs\":[],\"reseal_required\":true}}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "deny-complete-overrides-ok-and-event-id",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":9,\"deny\":{\"error\":\"denied\",\"closed\":[{\"id\":\"kem.open\",\"reason\":\"bad tag\",\"class\":\"security\"}],\"closed_set_key\":\"kem.open\",\"repairs\":[],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "deny-complete-overrides-pending",
+   "input": {
+    "line": "{\"ok\":false,\"digest\":\"ab12\",\"pending\":true,\"deny\":{\"error\":\"rate limited\",\"closed\":[{\"id\":\"rate.limit\",\"reason\":\"limit reached\",\"class\":\"temporal\"}],\"closed_set_key\":\"rate.limit\",\"repairs\":[],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "refused"
+   }
+  },
+  {
+   "id": "deny-null-treated-as-absent",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":4,\"deny\":null}"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "deny-closed-only-missing-required-fields",
+   "input": {
+    "line": "{\"ok\":false,\"deny\":{\"closed\":[]}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-missing-error",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"closed\":[],\"closed_set_key\":\"k\",\"repairs\":[],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-missing-closed-set-key",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"repairs\":[],\"reseal_required\":true}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-missing-repairs",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"closed_set_key\":\"k\",\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-missing-reseal-required",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"closed_set_key\":\"k\",\"repairs\":[]}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-closed-not-array",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":\"bad\",\"closed_set_key\":\"k\",\"repairs\":[],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-closed-wall-missing-class",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[{\"id\":\"w\",\"reason\":\"r\"}],\"closed_set_key\":\"w\",\"repairs\":[],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-repair-missing-fix",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"closed_set_key\":\"k\",\"repairs\":[{\"wall_id\":\"w\",\"field\":\"f\",\"kind\":\"k\"}],\"reseal_required\":false}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-reseal-required-not-bool",
+   "input": {
+    "line": "{\"ok\":false,\"error\":\"denied\",\"deny\":{\"error\":\"denied\",\"closed\":[],\"closed_set_key\":\"k\",\"repairs\":[],\"reseal_required\":\"yes\"}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "deny-not-object",
+   "input": {
+    "line": "{\"ok\":false,\"deny\":\"denied\"}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-complete-admitted",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"digest\":\"cd34\",\"http\":{\"status\":200,\"status_text\":\"OK\",\"headers\":[[\"content-type\",\"application/json\"]],\"body_b64\":\"e30=\"}}"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "http-minimal-status-only",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":12,\"http\":{\"status\":204}}"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "http-null-treated-as-absent",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":13,\"http\":null}"
+   },
+   "expect": {
+    "verdict": "admitted"
+   }
+  },
+  {
+   "id": "http-not-object",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":\"200 OK\"}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-missing-status",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status_text\":\"OK\",\"headers\":[],\"body_b64\":\"\"}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-status-string",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status\":\"200\"}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-status-negative",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status\":-1}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-status-overflow-u16",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status\":70000}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-status-text-null",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status\":200,\"status_text\":null}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-headers-not-pairs",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status\":200,\"headers\":[\"content-type\"]}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-headers-object-not-array",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status\":200,\"headers\":{\"content-type\":\"text/plain\"}}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  },
+  {
+   "id": "http-body-b64-not-string",
+   "input": {
+    "line": "{\"ok\":true,\"event_id\":11,\"http\":{\"status\":200,\"body_b64\":123}}"
+   },
+   "expect": {
+    "verdict": "malformed"
+   }
+  }
+ ]
+}

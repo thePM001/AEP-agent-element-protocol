@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 export const COMPONENTS = join(REPO_ROOT, "AEP-Components");
-export const VECTORS_DIR = join(COMPONENTS, "conformance/vectors/v1");
+export const VECTORS_V1_DIR = join(COMPONENTS, "conformance/vectors/v1");
+export const VECTORS_DIR = join(COMPONENTS, "conformance/vectors/v2");
 
 function releaseDir() {
   return join(process.env.CARGO_TARGET_DIR || join(REPO_ROOT, "rust/target"), "release");
@@ -53,14 +54,22 @@ export function provisionedPublicHex(dir, agentId) {
   return m[1];
 }
 
-/** Every vector suite of format version 1, keyed by suite name. */
+/** Every vector suite of format version 1 or 2, keyed by suite name. */
 export function loadVectorSuites(dir = VECTORS_DIR) {
   const suites = {};
+  let version = null;
   for (const name of readdirSync(dir).filter((n) => n.endsWith(".json")).sort()) {
     const doc = JSON.parse(readFileSync(join(dir, name), "utf8"));
-    if (doc.format !== "aep-conformance-vectors" || doc.format_version !== 1) {
-      throw new Error(`${name}: not aep-conformance-vectors version 1`);
+    if (
+      doc.format !== "aep-conformance-vectors" ||
+      (doc.format_version !== 1 && doc.format_version !== 2)
+    ) {
+      throw new Error(`${name}: not aep-conformance-vectors version 1 or 2`);
     }
+    if (version !== null && doc.format_version !== version) {
+      throw new Error(`${name}: format_version ${doc.format_version} does not match ${version}`);
+    }
+    version = doc.format_version;
     if (doc.normative !== "rust") throw new Error(`${name}: normative is not rust`);
     if (suites[doc.suite]) throw new Error(`${name}: suite ${doc.suite} declared twice`);
     if (!Array.isArray(doc.cases) || !doc.cases.length) throw new Error(`${name}: no cases`);
