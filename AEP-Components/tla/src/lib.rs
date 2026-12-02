@@ -1049,12 +1049,18 @@ pub fn run(args: Vec<String>) -> i32 {
         denied = true;
     }
     if models.is_empty() && gaps.is_empty() && missing.is_empty() {
+        let decision = if cfg.profile == Profile::Strict {
+            denied = true;
+            "deny"
+        } else {
+            "allow"
+        };
         if !report_plain(
             &cfg,
             &mut summary,
             "-",
             "aep-tla-verify",
-            "allow",
+            decision,
             "no-files",
             "-",
         ) {
@@ -1216,6 +1222,27 @@ mod tests {
         assert_eq!(
             sibling_cfg_path(Path::new("specs/Demo.tla.md")),
             PathBuf::from("specs/Demo.cfg")
+        );
+    }
+
+    #[test]
+    fn aep_sec_020_strict_profile_denies_empty_directory() {
+        let empty =
+            std::env::temp_dir().join(format!("aep-tla-empty-strict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&empty);
+        fs::create_dir_all(&empty).expect("create empty dir");
+        let audit = empty.join("audit.rec");
+        let code = run(vec![
+            String::from("--profile"),
+            String::from("strict"),
+            String::from("--audit-path"),
+            audit.display().to_string(),
+            empty.display().to_string(),
+        ]);
+        let _ = fs::remove_dir_all(&empty);
+        assert_eq!(
+            code, 1,
+            "strict profile must refuse empty directory with exit code 1"
         );
     }
 }

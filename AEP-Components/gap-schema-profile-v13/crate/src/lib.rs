@@ -148,8 +148,10 @@ fn permission_from_value(v: &Value, out: &mut AgentPermission, ok: &mut bool) {
                 out.agent_id = String::from(agent_id);
                 out.action = String::from(action);
                 *ok = true;
-                return;
             }
+            // Malformed slash permissions (e.g. "/write", "agent/", "/") are refused
+            // and never fall through to a wildcard "*" grant (AEP-SEC-020 WP3).
+            return;
         }
         out.agent_id = String::from("*");
         out.action = String::from(s);
@@ -369,9 +371,20 @@ pub fn compile_guard_wall(doc: &Value, wall: &mut AdmitWall) {
     );
 }
 
+/// Maximum nesting depth permitted when converting YAML nodes to JSON.
+pub const MAX_YAML_DEPTH: usize = 64;
+
 /// Convert one YAML node to the JSON instruction value. Mapping keys must be strings.
 pub fn yaml_to_json(node: &Yaml, out: &mut Value, err: &mut String) {
     err.clear();
+    yaml_to_json_depth(node, 0, out, err);
+}
+
+fn yaml_to_json_depth(node: &Yaml, depth: usize, out: &mut Value, err: &mut String) {
+    if depth > MAX_YAML_DEPTH {
+        err.push_str("YAML nesting depth exceeds maximum");
+        return;
+    }
     match node {
         Yaml::Null => *out = Value::Null,
         Yaml::Boolean(b) => *out = Value::Bool(*b),
@@ -389,7 +402,7 @@ pub fn yaml_to_json(node: &Yaml, out: &mut Value, err: &mut String) {
             let mut arr = Vec::with_capacity(items.len());
             for item in items {
                 let mut v = Value::Null;
-                yaml_to_json(item, &mut v, err);
+                yaml_to_json_depth(item, depth + 1, &mut v, err);
                 if !err.is_empty() {
                     return;
                 }
@@ -408,7 +421,7 @@ pub fn yaml_to_json(node: &Yaml, out: &mut Value, err: &mut String) {
                     }
                 };
                 let mut x = Value::Null;
-                yaml_to_json(v, &mut x, err);
+                yaml_to_json_depth(v, depth + 1, &mut x, err);
                 if !err.is_empty() {
                     return;
                 }
@@ -499,6 +512,59 @@ pub fn parse_gap_source(src: &str, out: &mut Value, err: &mut String) {
     one_document(docs, out, err);
 }
 
+/// Validate required top-level GAP v1.3 fields defined by [`SCHEMA_V13_JSON`]
+/// so empty objects (`{}`) or incomplete profiles are refused at Admit (AEP-SEC-020 WP3).
+pub fn validate_schema_v13(doc: &Value, err: &mut String) {
+    err.clear();
+    let Some(obj) = doc.as_object() else {
+        err.push_str("GAP v1.3 document must be a JSON object");
+        return;
+    };
+    let schema: Value = match serde_json::from_str(SCHEMA_V13_JSON) {
+        Ok(v) => v,
+        Err(e) => {
+            err.push_str("embedded SCHEMA_V13_JSON invalid: ");
+            err.push_str(&e.to_string());
+            return;
+        }
+    };
+    if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
+        for req in required {
+            if let Some(key) = req.as_str() {
+                if !obj.contains_key(key) {
+                    err.push_str("GAP v1.3 schema missing required field: ");
+                    err.push_str(key);
+                    return;
+                }
+            }
+        }
+    }
+    let addr = obj.get("address").and_then(|v| v.as_object());
+    let domain_ok = addr
+        .and_then(|a| a.get("domain"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    let id_ok = addr
+        .and_then(|a| a.get("id"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    if !domain_ok || !id_ok {
+        err.push_str("GAP v1.3 schema requires non-empty address.domain and address.id");
+        return;
+    }
+    let weight_ok = obj
+        .get("weight")
+        .and_then(|v| v.as_f64())
+        .is_some_and(|w| w.is_finite() && (0.0..=1.0).contains(&w));
+    if !weight_ok {
+        err.push_str("GAP v1.3 schema requires weight in 0.0..=1.0");
+        return;
+    }
+    if !obj.get("metadata").is_some_and(|v| v.is_object()) {
+        err.push_str("GAP v1.3 schema requires metadata object");
+    }
+}
+
 pub fn live_admit_gap_profile(
     source: &str,
     req: &LiveAdmitRequest,
@@ -506,8 +572,15 @@ pub fn live_admit_gap_profile(
     err: &mut String,
 ) {
     err.clear();
+    out.allow = false;
+    out.closed.clear();
+    out.open.clear();
     let mut doc = Value::Null;
     parse_gap_source(source, &mut doc, err);
+    if !err.is_empty() {
+        return;
+    }
+    validate_schema_v13(&doc, err);
     if !err.is_empty() {
         return;
     }
@@ -850,5 +923,49 @@ mod tests {
         let mut load = false;
         enabled_is_load_time(&mut load);
         assert!(load);
+    }
+
+    #[test]
+    fn aep_sec_020_schema_v13_malformed_slash_and_yaml_depth_enforced() {
+        // 1. Empty object {} must be rejected against SCHEMA_V13_JSON.
+        let req = LiveAdmitRequest {
+            agent_id: String::from("agent-a"),
+            action: String::from("write"),
+            wrap: String::new(),
+            action_path: String::new(),
+        };
+        let mut result = AdmitResult::new(Vec::new(), Vec::new());
+        let mut err = String::new();
+        live_admit_gap_profile("{}", &req, &mut result, &mut err);
+        assert!(
+            !err.is_empty(),
+            "empty object must fail schema v1.3 validation"
+        );
+        assert!(!result.allow);
+
+        // 2. Malformed slash permissions must never fall through to wildcard "*".
+        let bad_perm_src = "address:\n  domain: com.example.live\n  id: bad-slash\npattern: p\naction:\n  type: template\n  content: c\nweight: 1.0\ncomposition:\n  type: atomic\nmetadata:\n  provenance: system.seed\n  version: 1.0.0\n  stability: experimental\n  agent_permission:\n    - '/write'\n    - 'agent-a/'\n    - '/'\n";
+        let mut doc = Value::Null;
+        parse_gap_source(bad_perm_src, &mut doc, &mut err);
+        assert_eq!(err.as_str(), "");
+        let mut records = Vec::new();
+        permissions_from_doc(&doc, &mut records);
+        assert!(
+            records.is_empty(),
+            "malformed slash permissions must not produce wildcard records: {records:?}"
+        );
+
+        // 3. Deeply nested YAML exceeding MAX_YAML_DEPTH must fail cleanly.
+        let deep = format!(
+            "{}1{}",
+            "[".repeat(MAX_YAML_DEPTH + 4),
+            "]".repeat(MAX_YAML_DEPTH + 4)
+        );
+        let mut docs = Vec::new();
+        read_gap_documents(&deep, &mut docs, &mut err);
+        assert!(
+            err.contains("depth"),
+            "deeply nested YAML must fail with depth error, got: {err}"
+        );
     }
 }

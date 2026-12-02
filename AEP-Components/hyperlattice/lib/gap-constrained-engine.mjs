@@ -12,6 +12,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseGapFile } from "../../../AEP-Components/gap/lib/gap-compile.mjs";
 import { checkUrl, egressPolicyFromEnv } from "../../../AEP-Components/egress-address/lib/egress-address.mjs";
+import { latticeGatedFetch } from "../../../AEP-Components/lattice-channels/lib/lattice-gated-fetch.js";
 import {
   COMPOSER_CCA_GAP_POLICIES_DIR,
 } from "./paths.mjs";
@@ -82,29 +83,39 @@ export function loadCcaGapPolicies(repoRoot, env = process.env) {
   return policies;
 }
 
-export async function gapEngineHealth(env = process.env) {
+export async function gapEngineHealth(env = process.env, opts = {}) {
   const base = resolveGapEngineUrl(env);
   if (base === null) return skippedEngineResult();
   const targetUrl = `${base}/api/v1/health`;
   checkUrl(targetUrl, egressPolicyFromEnv(env));
-  const res = await fetch(targetUrl, { redirect: "error", signal: AbortSignal.timeout(5000) });
+  const transport = typeof opts?.fetchImpl === "function" ? opts.fetchImpl : latticeGatedFetch;
+  const res = await transport(
+    targetUrl,
+    { redirect: "error", signal: AbortSignal.timeout(5000) },
+    { gateway: "gap-engine", action: "gap:health", timeoutMs: 5000 },
+  );
   if (res.ok === false) throw new Error(`GAP engine health failed (${res.status})`);
   const body = await res.json();
   return { ...body, configured: true, skipped: false, engine: base };
 }
 
-export async function validateGapDocument(document, env = process.env) {
+export async function validateGapDocument(document, env = process.env, opts = {}) {
   const base = resolveGapEngineUrl(env);
   if (base === null) return skippedEngineResult();
   const targetUrl = `${base}/api/v1/validate`;
   checkUrl(targetUrl, egressPolicyFromEnv(env));
-  const res = await fetch(targetUrl, {
-    method: "POST",
-    redirect: "error",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ document }),
-    signal: AbortSignal.timeout(15000),
-  });
+  const transport = typeof opts?.fetchImpl === "function" ? opts.fetchImpl : latticeGatedFetch;
+  const res = await transport(
+    targetUrl,
+    {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ document }),
+      signal: AbortSignal.timeout(15000),
+    },
+    { gateway: "gap-engine", action: "gap:validate", timeoutMs: 15000 },
+  );
   const body = await res.json();
   if (res.ok === false) {
     throw new Error(body.error ?? `GAP validate failed (${res.status})`);
@@ -112,7 +123,7 @@ export async function validateGapDocument(document, env = process.env) {
   return body;
 }
 
-export async function validateCcaGapPolicies(repoRoot, env = process.env) {
+export async function validateCcaGapPolicies(repoRoot, env = process.env, opts = {}) {
   const policies = loadCcaGapPolicies(repoRoot, env);
   const base = resolveGapEngineUrl(env);
   if (base === null) {
@@ -134,7 +145,7 @@ export async function validateCcaGapPolicies(repoRoot, env = process.env) {
   for (const policy of policies) {
     if (policy.instruction) {
       try {
-        const v = await validateGapDocument(policy.instruction, env);
+        const v = await validateGapDocument(policy.instruction, env, opts);
         results.push({ file: policy.file, address: policy.address, ...v });
       } catch (err) {
         results.push({ file: policy.file, ok: false, error: err.message });

@@ -29,10 +29,9 @@ pub fn provision_caw_kernel_dock_identity(
     data_dir: &Path,
 ) -> Result<(), crate::BaseNodeError> {
     {
-        let mut store = match runtime.keys.agent_sign_keys.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let mut store = runtime.keys.agent_sign_keys.lock().map_err(|_| {
+            crate::BaseNodeError::Io(String::from("agent_sign_keys mutex poisoned"))
+        })?;
         store.provision(CAW_KERNEL_DOCK_AGENT)?;
         store.flush()?;
     }
@@ -57,10 +56,11 @@ pub fn provision_caw_kernel_dock_identity(
         .map_err(|e| crate::BaseNodeError::Io(format!("caw-kernel-dock manifest encode: {e}")))?;
     std::fs::write(&path, text)
         .map_err(|e| crate::BaseNodeError::Io(format!("caw-kernel-dock manifest write: {e}")))?;
-    let mut manifests = match runtime.admit.manifests.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
+    let mut manifests = runtime
+        .admit
+        .manifests
+        .lock()
+        .map_err(|_| crate::BaseNodeError::Io(String::from("manifests mutex poisoned")))?;
     manifests.reload();
     Ok(())
 }
@@ -117,5 +117,29 @@ mod tests {
         .expect("second runtime");
         provision_caw_kernel_dock_identity(&second, dir.path()).expect("second boot");
         assert_eq!(first_key, public_hex(&second));
+    }
+
+    #[test]
+    fn aep_sec_020_provision_denies_on_poisoned_mutexes() {
+        let _guard = crate::dock_keys::KEYS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, runtime) = fixture_runtime();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _lock = runtime.keys.agent_sign_keys.lock().unwrap();
+            panic!("poison agent_sign_keys");
+        }));
+        let err = provision_caw_kernel_dock_identity(&runtime, dir.path())
+            .expect_err("poisoned agent_sign_keys mutex must DENY");
+        assert!(err.to_string().contains("poisoned"), "{err}");
+
+        let (dir2, runtime2) = fixture_runtime();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _lock = runtime2.admit.manifests.lock().unwrap();
+            panic!("poison manifests");
+        }));
+        let err2 = provision_caw_kernel_dock_identity(&runtime2, dir2.path())
+            .expect_err("poisoned manifests mutex must DENY");
+        assert!(err2.to_string().contains("poisoned"), "{err2}");
     }
 }

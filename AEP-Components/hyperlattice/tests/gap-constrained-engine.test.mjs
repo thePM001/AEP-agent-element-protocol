@@ -172,15 +172,18 @@ describe("gapEngineHealth and validateGapDocument", () => {
 
   it("calls AEP_GAP_ENGINE_URL health when configured", async () => {
     const seen = [];
-    useFetch(async (url) => {
+    const fetchImpl = async (url) => {
       seen.push(String(url));
       return { ok: true, json: async () => ({ status: "ok" }) };
-    });
-    const health = await gapEngineHealth({
-      AEP_GAP_ENGINE_URL: "http://10.0.0.8:9",
-      AEP_LATTICE_ALLOW_PRIVATE: "1",
-      UCB_GAP_ENGINE_URL: LOOPBACK,
-    });
+    };
+    const health = await gapEngineHealth(
+      {
+        AEP_GAP_ENGINE_URL: "http://10.0.0.8:9",
+        AEP_LATTICE_ALLOW_PRIVATE: "1",
+        UCB_GAP_ENGINE_URL: LOOPBACK,
+      },
+      { fetchImpl },
+    );
     assert.equal(seen.length, 1);
     assert.equal(seen[0], "http://10.0.0.8:9/api/v1/health");
     assert.equal(health.configured, true);
@@ -189,10 +192,27 @@ describe("gapEngineHealth and validateGapDocument", () => {
     expect(health.status).toBe("ok");
   });
 
-  it("throws with the status when health answers non ok", async () => {
-    useFetch(async () => ({ ok: false, status: 503, json: async () => ({}) }));
+  it("routes default transport through latticeGatedFetch without raw global fetch (AEP-SEC-020 WP3)", async () => {
+    assert.equal(SRC.includes("latticeGatedFetch"), true);
+    assert.equal(SRC.includes("await fetch("), false);
     await expect(
-      gapEngineHealth({ AEP_GAP_ENGINE_URL: "http://10.0.0.8:9", AEP_LATTICE_ALLOW_PRIVATE: "1" }),
+      gapEngineHealth({ AEP_GAP_ENGINE_URL: "http://169.254.169.254" }),
+    ).rejects.toThrow();
+    await expect(
+      validateGapDocument(
+        { address: { id: "a" } },
+        { AEP_GAP_ENGINE_URL: "https://gap.example" },
+      ),
+    ).rejects.toThrow(/inference_engine dock|lattice/i);
+  });
+
+  it("throws with the status when health answers non ok", async () => {
+    const fetchImpl = async () => ({ ok: false, status: 503, json: async () => ({}) });
+    await expect(
+      gapEngineHealth(
+        { AEP_GAP_ENGINE_URL: "http://10.0.0.8:9", AEP_LATTICE_ALLOW_PRIVATE: "1" },
+        { fetchImpl },
+      ),
     ).rejects.toThrow(
       "GAP engine health failed (503)",
     );
@@ -200,11 +220,15 @@ describe("gapEngineHealth and validateGapDocument", () => {
 
   it("posts the document to the validate endpoint and returns the body", async () => {
     const calls = [];
-    useFetch(async (url, init) => {
+    const fetchImpl = async (url, init) => {
       calls.push({ url: String(url), init });
       return { ok: true, status: 200, json: async () => ({ ok: true, issues: [] }) };
-    });
-    const body = await validateGapDocument({ address: { id: "a" } }, { AEP_GAP_ENGINE_URL: "http://gap/" });
+    };
+    const body = await validateGapDocument(
+      { address: { id: "a" } },
+      { AEP_GAP_ENGINE_URL: "http://gap/" },
+      { fetchImpl },
+    );
     expect(body).toEqual({ ok: true, issues: [] });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("http://gap/api/v1/validate");
@@ -214,19 +238,23 @@ describe("gapEngineHealth and validateGapDocument", () => {
   });
 
   it("throws the engine error message when validate answers non ok", async () => {
-    useFetch(async () => ({
+    const fetchImpl = async () => ({
       ok: false,
       status: 422,
       json: async () => ({ error: "schema mismatch at pattern" }),
-    }));
-    await expect(validateGapDocument({}, { AEP_GAP_ENGINE_URL: "http://gap" })).rejects.toThrow(
+    });
+    await expect(
+      validateGapDocument({}, { AEP_GAP_ENGINE_URL: "http://gap" }, { fetchImpl }),
+    ).rejects.toThrow(
       "schema mismatch at pattern",
     );
   });
 
   it("falls back to the status in the validate error when the body has no error", async () => {
-    useFetch(async () => ({ ok: false, status: 500, json: async () => ({}) }));
-    await expect(validateGapDocument({}, { AEP_GAP_ENGINE_URL: "http://gap" })).rejects.toThrow(
+    const fetchImpl = async () => ({ ok: false, status: 500, json: async () => ({}) });
+    await expect(
+      validateGapDocument({}, { AEP_GAP_ENGINE_URL: "http://gap" }, { fetchImpl }),
+    ).rejects.toThrow(
       "GAP validate failed (500)",
     );
   });
@@ -257,15 +285,19 @@ describe("validateCcaGapPolicies", () => {
     writePolicy("cca-composer-protocol.gap", PROTOCOL_GAP);
     writePolicy("cca-hyperlattice.gap", NO_ADDRESS_GAP);
     const posted = [];
-    useFetch(async (_url, init) => {
+    const fetchImpl = async (_url, init) => {
       const doc = JSON.parse(init.body).document;
       posted.push(doc.address.id);
       if (doc.address.id === "cca-composer-protocol.v1") {
         return { ok: false, status: 422, json: async () => ({ error: "bad protocol" }) };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
-    });
-    const result = await validateCcaGapPolicies(root, { AEP_GAP_ENGINE_URL: "http://gap" });
+    };
+    const result = await validateCcaGapPolicies(
+      root,
+      { AEP_GAP_ENGINE_URL: "http://gap" },
+      { fetchImpl },
+    );
     expect(posted).toEqual(["cca-writing-chat.v1", "cca-composer-protocol.v1"]);
     expect(result.configured).toBe(true);
     expect(result.skipped).toBe(false);
@@ -284,8 +316,12 @@ describe("validateCcaGapPolicies", () => {
 
   it("is ok when every policy validates", async () => {
     writePolicy("cca-writing-chat.gap", WRITING_CHAT_GAP);
-    useFetch(async () => ({ ok: true, status: 200, json: async () => ({ valid: true }) }));
-    const result = await validateCcaGapPolicies(root, { AEP_GAP_ENGINE_URL: "http://gap" });
+    const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ valid: true }) });
+    const result = await validateCcaGapPolicies(
+      root,
+      { AEP_GAP_ENGINE_URL: "http://gap" },
+      { fetchImpl },
+    );
     expect(result.ok).toBe(true);
     expect(result.policies[0].valid).toBe(true);
   });
