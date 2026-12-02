@@ -65,14 +65,54 @@ pub fn resolve_inference_config(data_dir: &Path) -> Result<InferenceConfig, Stri
     Ok(cfg)
 }
 
-pub fn resolve_api_key(inference: &InferenceConfig, data_dir: &Path) -> Option<String> {
-    let env_key = inference.api_key_env.as_deref()?;
+/// Allowlist for inference API key environment variable names (AEP29-UCB-002).
+/// Prevents inference config from exfiltrating internal kernel keys such as
+/// `AEP_DOCK_SEAL_KEY`, `AEP_ML_DSA_*` or `UCB_API_KEY`.
+pub fn inference_api_key_env_allowed(env_key: &str) -> bool {
+    let key = env_key.trim();
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    if matches!(
+        key,
+        "ANTHROPIC_API_KEY"
+            | "OPENROUTER_API_KEY"
+            | "OPENAI_API_KEY"
+            | "AEP_INFERENCE_API_KEY"
+            | "AEP_SETUP_LLM_API_KEY"
+    ) {
+        return true;
+    }
+    crate::egress::auth_token_env_allowed(key)
+}
+
+/// Resolve the configured inference API key after verifying `api_key_env` against
+/// [`inference_api_key_env_allowed`]. Refuses disallowed env names loudly (DENY on miss).
+pub fn resolve_api_key_checked(
+    inference: &InferenceConfig,
+    data_dir: &Path,
+) -> Result<Option<String>, String> {
+    let Some(env_key) = inference
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    if !inference_api_key_env_allowed(env_key) {
+        return Err(format!("inference api_key_env not allowlisted: {env_key}"));
+    }
     if let Ok(v) = std::env::var(env_key) {
         if !v.is_empty() {
-            return Some(v);
+            return Ok(Some(v));
         }
     }
-    read_inference_secrets(data_dir).get(env_key).cloned()
+    Ok(read_inference_secrets(data_dir).get(env_key).cloned())
+}
+
+pub fn resolve_api_key(inference: &InferenceConfig, data_dir: &Path) -> Option<String> {
+    resolve_api_key_checked(inference, data_dir).ok().flatten()
 }
 
 fn load_saved_config(data_dir: &Path) -> Option<SavedInference> {
@@ -146,5 +186,43 @@ fn provider_defaults(provider: &str) -> (&'static str, &'static str, Option<&'st
             Some("AEP_INFERENCE_API_KEY"),
         ),
         _ => ("local", "http://127.0.0.1:8080/v1", None),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inference_api_key_env_allowlist_blocks_internal_kernel_secrets() {
+        assert!(inference_api_key_env_allowed("ANTHROPIC_API_KEY"));
+        assert!(inference_api_key_env_allowed("OPENROUTER_API_KEY"));
+        assert!(inference_api_key_env_allowed("OPENAI_API_KEY"));
+        assert!(inference_api_key_env_allowed("AEP_INFERENCE_API_KEY"));
+        assert!(inference_api_key_env_allowed("UCB_EGRESS_LLM_TOKEN"));
+
+        for blocked in [
+            "AEP_DOCK_SEAL_KEY",
+            "AEP_ML_DSA_SECRET_HEX",
+            "AEP_LATTICE_TLS_KEY",
+            "UCB_API_KEY",
+            "PATH",
+            "HOME",
+            "../etc/passwd",
+            "",
+        ] {
+            assert!(!inference_api_key_env_allowed(blocked), "{blocked}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let bad = InferenceConfig {
+            provider: "custom".into(),
+            model: "m".into(),
+            base_url: "https://1.1.1.1/v1".into(),
+            api_key_env: Some("AEP_DOCK_SEAL_KEY".into()),
+        };
+        let err = resolve_api_key_checked(&bad, dir.path()).unwrap_err();
+        assert!(err.contains("not allowlisted"), "{err}");
     }
 }

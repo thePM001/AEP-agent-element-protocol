@@ -12,6 +12,7 @@ pub mod config;
 pub mod delegate;
 pub mod egress;
 pub mod gap_manifest;
+pub mod grader;
 pub mod http;
 pub mod identity;
 pub mod inference;
@@ -21,6 +22,7 @@ pub mod lattice;
 pub mod manifest;
 pub mod mcp;
 pub mod sandbox;
+pub mod schema;
 pub mod store;
 #[cfg(all(test, unix))]
 #[allow(clippy::expect_used, clippy::unwrap_used)] // fixture code: a failed expect is a failed test

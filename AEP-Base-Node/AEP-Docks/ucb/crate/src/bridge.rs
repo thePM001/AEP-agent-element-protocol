@@ -53,6 +53,8 @@ pub struct UcbRuntime {
     pub validate_slots: Arc<Semaphore>,
     /// Program that runs each ingest check in its own confined process.
     pub validator: ValidatorProcess,
+    /// Rolling security grader and circuit breaker for delegated external models (AEP29-UCB-002).
+    pub grader: crate::grader::ProposerGrader,
     /// The last health snapshot. Requests read it; only the refresh task writes it.
     pub health: RwLock<Value>,
 }
@@ -79,6 +81,7 @@ impl UcbRuntime {
             signers,
             validate_slots: Arc::new(Semaphore::new(VALIDATE_SLOT_LIMIT)),
             validator: ValidatorProcess::beside_current_exe(),
+            grader: crate::grader::ProposerGrader::default(),
             health,
         })
     }
