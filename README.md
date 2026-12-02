@@ -381,16 +381,24 @@ flowchart TB
 
 ## 09 / Evidence Ledger
 
-**What it is:** The Evidence Ledger is the audit trail a frontend or a gateway writes for a session. Each entry includes the hash of the entry before it, so a later change to any entry breaks the chain.
+**What it is:** Evidence Ledger is a Coupled Double-Helix Dual-DAG audit and attestation layer. Strand A (`EntryDAG`) records multi-parent causal evidence vertices hashed canonically across all fields, while Strand B (`VerificationDAG`) records independent verification rungs with RFC 6962 roots, append-only consistency proofs, native ML-DSA-65/Ed25519 witness signatures and read-only Base Node anchors. Forward rungs seal Strand A frontiers and backward rungs embed `anchor_verif_id` inside subsequent Strand A headers over a 5-axis product-poset coordinate lattice.
 
 ```mermaid
 flowchart LR
-  E1[Entry 1] --> E2[Entry 2 with the hash of entry 1]
-  E2 --> E3[Entry 3 with the hash of entry 2]
-  E1 --> ROOT[Merkle root]
-  E2 --> ROOT
-  E3 --> ROOT
-  ROOT --> PB[Proof bundle for a third party]
+  subgraph STRAND_A["Strand A: EntryDAG (G_E)"]
+    E1["Entry 1 (causal_depth=1)"] --> E2A["Entry 2a (agent-a)"]
+    E1 --> E2B["Entry 2b (agent-b)"]
+    E2A --> E3["Entry 3 (join, turn=2)"]
+    E2B --> E3
+  end
+  subgraph STRAND_B["Strand B: VerificationDAG (G_V)"]
+    V1["Rung 1: RFC 6962 Root + ML-DSA-65"] --> V2["Rung 2: Consistency Proof + Ed25519 + Base Node Anchor"]
+  end
+  E2A -->|Forward rung| V1
+  E2B -->|Forward rung| V1
+  V1 -->|Backward anchor_verif_id| E3
+  E3 -->|Forward rung| V2
+  V2 --> PB["Signed ProofBundle + OTLP Spans"]
 ```
 
 **What ships in 2.9:** Zero-unsafe pure-Rust workspace crate and CLI `aep-evidence-ledger` plus TypeScript parity implementing a Coupled Double-Helix Dual-DAG (`EntryDAG` braided with `VerificationDAG` over 5-axis product-poset coordinates), RFC 6962 domain-separated Merkle inclusion and append-only consistency proofs, native ML-DSA-65 and Ed25519 witness attestations, read-only Base Node SQLite `lattice_log` anchoring, durable rollback, persistent offline 2-parent merge, verified TSA receipts, hardened `ProofBundle` and SSRF-checked OTLP telemetry export, cross-language golden conformance vectors, Rust `proptest` algebraic proofs, TLC-verified TLA+ safety model and Layer 16 `end-to-end-run` verification. The runtime ledger of the kernel remains the SQLite lattice log of the Base Node (01).
