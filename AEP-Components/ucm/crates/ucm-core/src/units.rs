@@ -22,18 +22,22 @@ pub fn dim_add(a: &Dim, b: &Dim) -> Result<Dim> {
     Ok(out)
 }
 
-pub fn dim_neg(a: &Dim) -> Dim {
+pub fn dim_neg(a: &Dim) -> Result<Dim> {
     let mut out = [0i8; 7];
     for i in 0..7 {
-        out[i] = -a[i];
+        out[i] = a[i]
+            .checked_neg()
+            .ok_or_else(|| UcmError::Unit("dimension exponent overflow".into()))?;
     }
-    out
+    Ok(out)
 }
 
 pub fn dim_scale(a: &Dim, n: i64) -> Result<Dim> {
     let mut out = [0i8; 7];
     for i in 0..7 {
-        let v = (a[i] as i64) * n;
+        let v = (a[i] as i64)
+            .checked_mul(n)
+            .ok_or_else(|| UcmError::Unit("dimension exponent overflow".into()))?;
         out[i] =
             i8::try_from(v).map_err(|_| UcmError::Unit("dimension exponent overflow".into()))?;
     }
@@ -56,7 +60,7 @@ pub fn dim_render(d: &Dim) -> String {
             den.push(if e == -1 {
                 BASE_SYMBOLS[i].to_string()
             } else {
-                format!("{}^{}", BASE_SYMBOLS[i], -e)
+                format!("{}^{}", BASE_SYMBOLS[i], -(e as i16))
             });
         }
     }
@@ -539,7 +543,7 @@ fn parse_factor(part: &str) -> Result<Unit> {
         ),
         None => (part, 1),
     };
-    if exp == 0 || exp.abs() > 12 {
+    if exp == 0 || !(-12..=12).contains(&exp) {
         return Err(UcmError::Unit(format!("exponent out of range in {part}")));
     }
     let u = parse_atom(sym)?;
@@ -589,7 +593,7 @@ pub fn parse_unit(s: &str) -> Result<Unit> {
     }
     Ok(Unit {
         factor: n.factor / dn.factor,
-        dim: dim_add(&n.dim, &dim_neg(&dn.dim))?,
+        dim: dim_add(&n.dim, &dim_neg(&dn.dim)?)?,
     })
 }
 

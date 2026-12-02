@@ -4,6 +4,7 @@
 use crate::engine::{ApiResult, Engine};
 use serde_json::{json, Value as J};
 use std::sync::Arc;
+use tokio::sync::OwnedSemaphorePermit;
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -28,7 +29,9 @@ fn tools() -> J {
             "inputSchema": { "type": "object", "required": ["program"], "properties": {
                 "program": { "type": "string", "description": "UCM-IR text, for example: input p: money[EUR];\\nround(p * 1.081, 2, \"half_even\")" },
                 "inputs": { "type": "object", "description": "Input values as strings, for example {\"p\": \"19.90 EUR\"}" },
-                "library_formula": { "type": "string", "description": "Id of the library formula when the program is that formula unchanged" }
+                "library_formula": { "type": "string", "description": "Id of the library formula when the program is that formula unchanged" },
+                "session_id": { "type": "string", "description": "Optional session identifier bound into the signed receipt" },
+                "manifest_digest": { "type": "string", "description": "Optional task manifest digest bound into the signed receipt" }
             }}
         },
         {
@@ -68,21 +71,38 @@ fn tool_result(r: ApiResult) -> J {
     }
 }
 
-async fn blocking(engine: &Arc<Engine>, args: J, f: fn(&Engine, &J) -> ApiResult) -> ApiResult {
+async fn blocking(
+    engine: &Arc<Engine>,
+    args: J,
+    f: fn(&Engine, &J) -> ApiResult,
+    permit: Option<OwnedSemaphorePermit>,
+) -> ApiResult {
     let e = engine.clone();
-    tokio::task::spawn_blocking(move || f(&e, &args))
-        .await
-        .unwrap_or_else(|_| {
-            Err(crate::engine::ApiError::new(
-                "internal",
-                "evaluation thread failed",
-                500,
-            ))
-        })
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f(&e, &args)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(crate::engine::ApiError::new(
+            "internal",
+            "evaluation thread failed",
+            500,
+        ))
+    })
 }
 
 /// Handle one JSON-RPC message. Returns None for notifications.
 pub async fn handle(engine: &Arc<Engine>, msg: &J) -> Option<J> {
+    handle_with_permit(engine, msg, None).await
+}
+
+/// Handle one JSON-RPC message, moving an optional concurrency permit into any blocking call.
+pub async fn handle_with_permit(
+    engine: &Arc<Engine>,
+    msg: &J,
+    permit: Option<OwnedSemaphorePermit>,
+) -> Option<J> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let Some(id) = id else {
@@ -124,9 +144,9 @@ pub async fn handle(engine: &Arc<Engine>, msg: &J) -> Option<J> {
             }
             let r = match name {
                 "ucm_lookup" => engine.lookup(&args).await,
-                "ucm_eval" => blocking(engine, args, Engine::evaluate).await,
-                "ucm_verify" => blocking(engine, args, Engine::verify).await,
-                "ucm_explain" => blocking(engine, args, Engine::explain).await,
+                "ucm_eval" => blocking(engine, args, Engine::evaluate, permit).await,
+                "ucm_verify" => blocking(engine, args, Engine::verify, permit).await,
+                "ucm_explain" => blocking(engine, args, Engine::explain, permit).await,
                 other => return Some(rpc_error(&id, -32602, &format!("unknown tool {other}"))),
             };
             reply(&id, tool_result(r))

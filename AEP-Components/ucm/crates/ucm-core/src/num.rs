@@ -212,7 +212,7 @@ pub fn parse_decimal(s: &str) -> Result<Decimal> {
         Some(i) => (&t[..i], t[i + 1..].parse::<i64>().map_err(|_| bad())?),
         None => (t, 0i64),
     };
-    if exp.abs() > MAX_SCALE as i64 {
+    if !(-(MAX_SCALE as i64)..=MAX_SCALE as i64).contains(&exp) {
         return Err(bad());
     }
     let (neg, body) = match mant.strip_prefix('-') {
@@ -260,6 +260,11 @@ pub fn render_rat(r: &Rat) -> String {
 
 /// Exact decimal text when the rational terminates in base 10.
 pub fn terminating_decimal(r: &Rat) -> Option<String> {
+    terminating_decimal_at_scale(r, 0)
+}
+
+/// Exact decimal text with at least `min_scale` fractional digits when the rational terminates in base 10.
+pub fn terminating_decimal_at_scale(r: &Rat, min_scale: u32) -> Option<String> {
     let mut d = r.denom().clone();
     let mut twos = 0u32;
     let mut fives = 0u32;
@@ -276,7 +281,7 @@ pub fn terminating_decimal(r: &Rat) -> Option<String> {
     if !d.is_one() {
         return None;
     }
-    let scale = twos.max(fives);
+    let scale = twos.max(fives).max(min_scale);
     if scale > MAX_SCALE {
         return None;
     }

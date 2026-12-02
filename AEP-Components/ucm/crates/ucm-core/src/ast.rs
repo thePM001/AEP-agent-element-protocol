@@ -113,6 +113,25 @@ pub const PROGRAM_SCHEMA: &str = "ucm-program-v1";
 /// hostile input; evaluation of an accepted program fits a 2 MiB thread stack.
 pub const MAX_DEPTH: usize = 64;
 
+/// Count bracket nesting depth in a declared input type such as "vector[vector[int]]".
+pub fn type_nesting_depth(ty: &str) -> usize {
+    let mut depth = 0usize;
+    let mut peak = 0usize;
+    for ch in ty.chars() {
+        match ch {
+            '[' => {
+                depth += 1;
+                peak = peak.max(depth);
+            }
+            ']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    peak
+}
+
 impl Expr {
     pub fn to_json(&self) -> J {
         match self {
@@ -403,6 +422,29 @@ impl Expr {
             Expr::Lit(_) | Expr::Var(_) => {}
         }
     }
+
+    /// Whether this expression exceeds `limit` AST nesting levels (matching `from_json_depth`).
+    pub fn exceeds_depth(&self, limit: usize) -> bool {
+        fn walk(e: &Expr, depth: usize, limit: usize) -> bool {
+            if depth > limit {
+                return true;
+            }
+            match e {
+                Expr::Lit(_) | Expr::Var(_) => false,
+                Expr::Op(_, a) | Expr::Call(_, a) | Expr::Vec(a) => {
+                    a.iter().any(|x| walk(x, depth + 1, limit))
+                }
+                Expr::If(c, a, b) => {
+                    walk(c, depth + 1, limit)
+                        || walk(a, depth + 1, limit)
+                        || walk(b, depth + 1, limit)
+                }
+                Expr::Let(_, v, body) => walk(v, depth + 1, limit) || walk(body, depth + 1, limit),
+                Expr::Lambda(_, body) | Expr::Float(body) => walk(body, depth + 1, limit),
+            }
+        }
+        walk(self, 0, limit)
+    }
 }
 
 impl Program {
@@ -447,6 +489,9 @@ impl Program {
                     .get("type")
                     .and_then(|x| x.as_str())
                     .ok_or_else(|| UcmError::Form("input type".into()))?;
+                if type_nesting_depth(ty) > MAX_DEPTH {
+                    return Err(UcmError::Form("input type nesting too deep".into()));
+                }
                 inputs.push(InputDecl {
                     name: name.into(),
                     ty: ty.into(),
@@ -458,6 +503,95 @@ impl Program {
                 .ok_or_else(|| UcmError::Form("missing body".into()))?,
         )?;
         Ok(Program { inputs, body })
+    }
+
+    /// Whether the program computes its result through at least one operator or function call
+    /// over at least one declared input. Rejects bare literals, constant expressions and pure
+    /// input passthroughs.
+    pub fn has_input_operation(&self) -> bool {
+        if self.inputs.is_empty() {
+            return false;
+        }
+        fn inspect(e: &Expr, tainted: &[String]) -> (bool, bool) {
+            match e {
+                Expr::Lit(_) => (false, false),
+                Expr::Var(v) => (tainted.iter().any(|t| t == v), false),
+                Expr::Op(_, args) => {
+                    let mut dep = false;
+                    let mut op = false;
+                    for a in args {
+                        let (d, o) = inspect(a, tainted);
+                        dep |= d;
+                        op |= o;
+                    }
+                    (dep, op || dep)
+                }
+                Expr::Call(name, args) => {
+                    let mut dep = false;
+                    let mut op = false;
+                    let first_dep = args.first().map(|a| inspect(a, tainted).0).unwrap_or(false);
+                    for a in args {
+                        let (d, o) = match a {
+                            Expr::Lambda(ps, body) => {
+                                let mut next: Vec<String> = tainted
+                                    .iter()
+                                    .filter(|t| !ps.iter().any(|p| p == *t))
+                                    .cloned()
+                                    .collect();
+                                if first_dep
+                                    && crate::builtins::HIGHER_ORDER.contains(&name.as_str())
+                                {
+                                    next.extend(ps.iter().cloned());
+                                }
+                                inspect(body, &next)
+                            }
+                            other => inspect(other, tainted),
+                        };
+                        dep |= d;
+                        op |= o;
+                    }
+                    (dep, op || dep)
+                }
+                Expr::If(c, a, b) => {
+                    let (dc, oc) = inspect(c, tainted);
+                    let (da, oa) = inspect(a, tainted);
+                    let (db, ob) = inspect(b, tainted);
+                    (dc || da || db, oc || oa || ob)
+                }
+                Expr::Let(n, v, body) => {
+                    let (dv, ov) = inspect(v, tainted);
+                    let mut next: Vec<String> =
+                        tainted.iter().filter(|t| *t != n).cloned().collect();
+                    if dv {
+                        next.push(n.clone());
+                    }
+                    let (db, ob) = inspect(body, &next);
+                    (db, ov || ob)
+                }
+                Expr::Lambda(ps, body) => {
+                    let next: Vec<String> = tainted
+                        .iter()
+                        .filter(|t| !ps.iter().any(|p| p == *t))
+                        .cloned()
+                        .collect();
+                    inspect(body, &next)
+                }
+                Expr::Vec(items) => {
+                    let mut dep = false;
+                    let mut op = false;
+                    for a in items {
+                        let (d, o) = inspect(a, tainted);
+                        dep |= d;
+                        op |= o;
+                    }
+                    (dep, op)
+                }
+                Expr::Float(inner) => inspect(inner, tainted),
+            }
+        }
+        let tainted: Vec<String> = self.inputs.iter().map(|i| i.name.clone()).collect();
+        let (dep, op) = inspect(&self.body, &tainted);
+        dep && op
     }
 
     pub fn to_text(&self) -> String {

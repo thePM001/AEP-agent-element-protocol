@@ -180,6 +180,14 @@
       "type": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
     },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "manifest_digest": {
+      "type": "string",
+      "minLength": 1
+    },
     "receipt_id": {
       "type": "string",
       "pattern": "^ucmr_[0-9a-f]{32}$"

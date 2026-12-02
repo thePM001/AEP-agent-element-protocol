@@ -88,6 +88,15 @@ impl Budget {
         }
     }
 
+    pub fn check_time(&self) -> Result<()> {
+        if self.started.elapsed() > self.deadline {
+            return Err(UcmError::BudgetExceeded {
+                what: format!("wall time above {} ms", self.limits.millis),
+            });
+        }
+        Ok(())
+    }
+
     pub fn step(&mut self) -> Result<()> {
         self.steps += 1;
         if self.steps > self.limits.steps {
@@ -95,10 +104,8 @@ impl Budget {
                 what: format!("steps above {}", self.limits.steps),
             });
         }
-        if self.steps.is_multiple_of(1024) && self.started.elapsed() > self.deadline {
-            return Err(UcmError::BudgetExceeded {
-                what: format!("wall time above {} ms", self.limits.millis),
-            });
+        if self.steps.is_multiple_of(64) {
+            self.check_time()?;
         }
         Ok(())
     }
@@ -111,12 +118,7 @@ impl Budget {
                 what: format!("steps above {}", self.limits.steps),
             });
         }
-        if self.started.elapsed() > self.deadline {
-            return Err(UcmError::BudgetExceeded {
-                what: format!("wall time above {} ms", self.limits.millis),
-            });
-        }
-        Ok(())
+        self.check_time()
     }
 
     pub fn bits(&mut self, b: u64) -> Result<()> {

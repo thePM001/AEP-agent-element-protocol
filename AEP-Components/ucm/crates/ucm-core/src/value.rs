@@ -1,18 +1,22 @@
 //! Runtime values, static types and the JSON result form.
 
 use crate::error::{Result, UcmError};
-use crate::num::{parse_decimal, parse_rat, render_rat, terminating_decimal, Decimal, Rat};
+use crate::num::{
+    parse_decimal, parse_rat, render_rat, terminating_decimal, terminating_decimal_at_scale,
+    Decimal, Rat,
+};
 use crate::units::{dim_render, parse_unit, Dim, DIMLESS};
 use jiff::civil::Date;
 use num_bigint::BigInt;
 use serde_json::{json, Value as J};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Value {
     Int(BigInt),
     Rat(Rat),
     Dec(Decimal),
-    Money(Rat, String),
+    /// Money amount: exact rational, ISO 4217 currency code and optional rounded display scale.
+    Money(Rat, String, Option<u32>),
     Qty(Rat, Dim),
     Interval(Rat, Rat),
     Float(f64),
@@ -22,6 +26,26 @@ pub enum Value {
     Instant(Rat),
     Text(String),
     Vec(Vec<Value>),
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Rat(a), Value::Rat(b)) => a == b,
+            (Value::Dec(a), Value::Dec(b)) => a == b,
+            (Value::Money(a, c1, _), Value::Money(b, c2, _)) => a == b && c1 == c2,
+            (Value::Qty(a, d1), Value::Qty(b, d2)) => a == b && d1 == d2,
+            (Value::Interval(a1, b1), Value::Interval(a2, b2)) => a1 == a2 && b1 == b2,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Date(a), Value::Date(b)) => a == b,
+            (Value::Instant(a), Value::Instant(b)) => a == b,
+            (Value::Text(a), Value::Text(b)) => a == b,
+            (Value::Vec(a), Value::Vec(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// Static types. Money carries its currency when the program fixes it.
@@ -72,6 +96,13 @@ impl Ty {
 
     /// Parse a declared input type such as `money[USD]`, `quantity[m/s^2]` or `vector[rational]`.
     pub fn parse(s: &str) -> Result<Ty> {
+        Self::parse_depth(s, 0)
+    }
+
+    fn parse_depth(s: &str, depth: usize) -> Result<Ty> {
+        if depth > crate::ast::MAX_DEPTH {
+            return Err(UcmError::Type("input type nesting too deep".into()));
+        }
         let t = s.trim();
         let inner =
             |p: &str| -> Option<&str> { t.strip_prefix(p).and_then(|r| r.strip_suffix(']')) };
@@ -82,7 +113,7 @@ impl Ty {
             return Ok(crate::ops::qty_ty(parse_unit(u)?.dim));
         }
         if let Some(e) = inner("vector[") {
-            return Ok(Ty::Vector(Box::new(Ty::parse(e)?)));
+            return Ok(Ty::Vector(Box::new(Self::parse_depth(e, depth + 1)?)));
         }
         Ok(match t {
             "int" => Ty::Int,
@@ -129,7 +160,7 @@ impl Value {
             Value::Int(_) => Ty::Int,
             Value::Rat(_) => Ty::Rational,
             Value::Dec(_) => Ty::Decimal,
-            Value::Money(_, c) => Ty::Money(Some(c.clone())),
+            Value::Money(_, c, _) => Ty::Money(Some(c.clone())),
             Value::Qty(_, d) => {
                 if *d == DIMLESS {
                     Ty::Rational
@@ -172,9 +203,13 @@ impl Value {
                 o
             }
             Value::Dec(d) => json!({ "type": "decimal", "value": d.render() }),
-            Value::Money(r, c) => {
+            Value::Money(r, c, scale) => {
                 let mut o = json!({ "type": "money", "currency": c, "value": render_rat(r) });
-                if let Some(d) = terminating_decimal(r) {
+                let dec = match scale {
+                    Some(s) => terminating_decimal_at_scale(r, *s),
+                    None => terminating_decimal(r),
+                };
+                if let Some(d) = dec {
                     o["decimal"] = J::String(d);
                 }
                 o
@@ -202,7 +237,7 @@ impl Value {
         use crate::num::rat_bits;
         match self {
             Value::Int(i) => i.bits(),
-            Value::Rat(r) | Value::Money(r, _) | Value::Qty(r, _) | Value::Instant(r) => {
+            Value::Rat(r) | Value::Money(r, _, _) | Value::Qty(r, _) | Value::Instant(r) => {
                 rat_bits(r)
             }
             Value::Dec(d) => d.unscaled.bits() + (d.scale as u64) * 4,
@@ -263,7 +298,7 @@ pub fn parse_input(ty: &Ty, v: &J) -> Result<Value> {
                     )));
                 }
             }
-            Value::Money(parse_rat(amt)?, c)
+            Value::Money(parse_rat(amt)?, c, None)
         }
         Ty::Quantity(dim) => {
             let (num, unit) = s

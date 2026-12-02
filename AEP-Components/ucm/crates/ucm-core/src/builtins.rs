@@ -190,9 +190,12 @@ type Rebuild = Box<dyn Fn(Rat) -> Value>;
 /// Split a numeric-like value into a rational and a constructor that rebuilds the same kind.
 fn scalar_parts(v: &Value) -> Result<(Rat, Rebuild)> {
     Ok(match v {
-        Value::Money(r, c) => {
+        Value::Money(r, c, _) => {
             let c = c.clone();
-            (r.clone(), Box::new(move |x| Value::Money(x, c.clone())))
+            (
+                r.clone(),
+                Box::new(move |x| Value::Money(x, c.clone(), None)),
+            )
         }
         Value::Qty(r, d) => {
             let d = *d;
@@ -232,19 +235,35 @@ fn sorted_rats(items: &[Value]) -> Result<(Vec<Rat>, Rebuild)> {
     Ok((rs, mk))
 }
 
-fn mean_rats(rs: &[Rat]) -> Rat {
+fn mean_rats(ctx: &mut Ctx, rs: &[Rat]) -> Result<Rat> {
     let n = Rat::from_integer(BigInt::from(rs.len()));
-    rs.iter().fold(Rat::zero(), |a, b| a + b) / n
+    let mut acc = Rat::zero();
+    for (idx, b) in rs.iter().enumerate() {
+        if (idx & 63) == 0 {
+            ctx.budget.check_time()?;
+        }
+        acc += b;
+        ctx.budget.bits(crate::num::rat_bits(&acc))?;
+    }
+    Ok(acc / n)
 }
 
-fn variance(items: &[Value], sample: bool) -> Result<Rat> {
+fn variance(ctx: &mut Ctx, items: &[Value], sample: bool) -> Result<Rat> {
     let (rs, _) = sorted_rats(items)?;
     let n = rs.len();
     if n == 0 || (sample && n < 2) {
         return domain_err("not enough values for a variance");
     }
-    let m = mean_rats(&rs);
-    let ss = rs.iter().fold(Rat::zero(), |a, x| a + (x - &m) * (x - &m));
+    let m = mean_rats(ctx, &rs)?;
+    let mut ss = Rat::zero();
+    for (idx, x) in rs.iter().enumerate() {
+        if (idx & 63) == 0 {
+            ctx.budget.check_time()?;
+        }
+        let d = x - &m;
+        ss += &d * &d;
+        ctx.budget.bits(crate::num::rat_bits(&ss))?;
+    }
     Ok(ss / Rat::from_integer(BigInt::from(if sample { n - 1 } else { n })))
 }
 
@@ -260,10 +279,10 @@ fn var_ty(name: &str, a: &[Ty]) -> Result<Ty> {
     }
 }
 
-fn var_wrap(items: &[Value], r: Rat) -> Value {
+fn var_wrap(items: &[Value], r: Rat) -> Result<Value> {
     match items.first() {
-        Some(Value::Qty(_, d)) => qty(r, crate::units::dim_scale(d, 2).unwrap_or(DIMLESS)),
-        _ => Value::Rat(r),
+        Some(Value::Qty(_, d)) => Ok(qty(r, crate::units::dim_scale(d, 2)?)),
+        _ => Ok(Value::Rat(r)),
     }
 }
 
@@ -324,8 +343,9 @@ fn eliminate(
         if r >= rows {
             break;
         }
-        ctx.budget
-            .charge((rows * m.first().map(|x| x.len()).unwrap_or(0)) as u64)?;
+        let width = m.first().map(|x| x.len()).unwrap_or(0);
+        let work = (rows as u64).saturating_mul(width as u64);
+        ctx.budget.charge(work)?;
         let Some(p) = (r..rows).find(|&i| !m[i][c].is_zero()) else {
             det = Rat::zero();
             continue;
@@ -340,11 +360,13 @@ fn eliminate(
             *x = &*x / &pv;
         }
         for i in 0..rows {
+            ctx.budget.check_time()?;
             if i != r && !m[i][c].is_zero() {
                 let factor = m[i][c].clone();
                 let pivot_row = m[r].clone();
                 for (x, p) in m[i].iter_mut().zip(&pivot_row) {
                     *x = &*x - &factor * p;
+                    ctx.budget.bits(crate::num::rat_bits(x))?;
                 }
             }
         }
@@ -420,7 +442,11 @@ fn miller_rabin(n: &BigInt) -> Result<bool> {
 
 fn round_value(v: &Value, scale: u32, mode: RoundMode) -> Result<Value> {
     Ok(match v {
-        Value::Money(r, c) => Value::Money(round_to_scale(r, scale, mode)?.to_rat(), c.clone()),
+        Value::Money(r, c, _) => Value::Money(
+            round_to_scale(r, scale, mode)?.to_rat(),
+            c.clone(),
+            Some(scale),
+        ),
         other => Value::Dec(round_to_scale(&rat(other)?, scale, mode)?),
     })
 }
@@ -470,7 +496,7 @@ pub static BUILTINS: &[Builtin] = &[
         name: "abs", category: "number", signature: "abs(x) -> same kind", doc: "Absolute value of a number, money amount or quantity.",
         aliases: &["absolute value", "magnitude"], example: "abs(-3/4)", float_only: false,
         ty: |c, a| { arity("abs", a, 1)?; match &a[0] { t if t.is_exact_num() || matches!(t, Ty::Money(_) | Ty::Quantity(_)) => Ok(t.clone()), Ty::Float if c.float_mode => Ok(Ty::Float), t => type_err(format!("abs needs a number, got {}", t.name())) } },
-        run: |_, a| Ok(match &a[0] { Value::Int(i) => Value::Int(i.abs()), Value::Rat(r) => Value::Rat(r.abs()), Value::Dec(d) => Value::Dec(Decimal { unscaled: d.unscaled.abs(), scale: d.scale }), Value::Money(r, c) => Value::Money(r.abs(), c.clone()), Value::Qty(r, d) => Value::Qty(r.abs(), *d), Value::Float(x) => Value::Float(x.abs()), _ => return type_err("abs needs a number") }),
+        run: |_, a| Ok(match &a[0] { Value::Int(i) => Value::Int(i.abs()), Value::Rat(r) => Value::Rat(r.abs()), Value::Dec(d) => Value::Dec(Decimal { unscaled: d.unscaled.abs(), scale: d.scale }), Value::Money(r, c, s) => Value::Money(r.abs(), c.clone(), *s), Value::Qty(r, d) => Value::Qty(r.abs(), *d), Value::Float(x) => Value::Float(x.abs()), _ => return type_err("abs needs a number") }),
     },
     Builtin {
         name: "sign", category: "number", signature: "sign(x) -> int", doc: "Sign of an exact number: -1, 0 or 1.",
@@ -621,25 +647,25 @@ pub static BUILTINS: &[Builtin] = &[
         name: "money", category: "money", signature: "money(amount, \"CUR\") -> money[CUR]", doc: "Money amount in an ISO 4217 currency. The amount is exact.",
         aliases: &["currency amount", "price", "cash"], example: "money(\"12.50\", \"CHF\")", float_only: false,
         ty: |_, a| { arity("money", a, 2)?; if !(a[0].is_exact_num() || matches!(a[0], Ty::Text(_))) { return type_err("money needs an exact amount or amount text"); } let c = want_text("money", &a[1])?; Ok(Ty::Money(c.map(|x| check_currency(&x)).transpose()?)) },
-        run: |_, a| { let amt = match &a[0] { Value::Text(t) => crate::num::parse_rat(t)?, other => rat(other)? }; Ok(Value::Money(amt, check_currency(&text(&a[1])?)?)) },
+        run: |_, a| { let amt = match &a[0] { Value::Text(t) => crate::num::parse_rat(t)?, other => rat(other)? }; Ok(Value::Money(amt, check_currency(&text(&a[1])?)?, None)) },
     },
     Builtin {
         name: "amount", category: "money", signature: "amount(m) -> rational", doc: "Exact amount of a money value without its currency.",
         aliases: &["value of money", "strip currency"], example: "amount(money(\"3.10\", \"EUR\"))", float_only: false,
         ty: |_, a| { arity("amount", a, 1)?; match a[0] { Ty::Money(_) => Ok(Ty::Rational), _ => type_err("amount needs money") } },
-        run: |_, a| match &a[0] { Value::Money(r, _) => Ok(Value::Rat(r.clone())), _ => type_err("amount needs money") },
+        run: |_, a| match &a[0] { Value::Money(r, _, _) => Ok(Value::Rat(r.clone())), _ => type_err("amount needs money") },
     },
     Builtin {
         name: "currency", category: "money", signature: "currency(m) -> text", doc: "ISO 4217 code of a money value.",
         aliases: &["currency code"], example: "currency(money(1, \"JPY\"))", float_only: false,
         ty: |_, a| { arity("currency", a, 1)?; match &a[0] { Ty::Money(c) => Ok(Ty::Text(c.clone())), _ => type_err("currency needs money") } },
-        run: |_, a| match &a[0] { Value::Money(_, c) => Ok(Value::Text(c.clone())), _ => type_err("currency needs money") },
+        run: |_, a| match &a[0] { Value::Money(_, c, _) => Ok(Value::Text(c.clone())), _ => type_err("currency needs money") },
     },
     Builtin {
         name: "convert", category: "money", signature: "convert(m, \"CUR\", rate) -> money[CUR]", doc: "Convert money with a rate the caller supplies, in target units per source unit. UCM never fetches rates.",
         aliases: &["exchange rate", "currency conversion", "fx conversion"], example: "convert(money(100, \"USD\"), \"EUR\", 0.92)", float_only: false,
         ty: |_, a| { arity("convert", a, 3)?; if !matches!(a[0], Ty::Money(_)) { return type_err("convert needs money"); } want_exact("convert", &a[2])?; let c = want_text("convert", &a[1])?; Ok(Ty::Money(c.map(|x| check_currency(&x)).transpose()?)) },
-        run: |_, a| { let r = rat(&a[2])?; if !r.is_positive() { return domain_err("rate must be positive"); } match &a[0] { Value::Money(m, _) => Ok(Value::Money(m * r, check_currency(&text(&a[1])?)?)), _ => type_err("convert needs money") } },
+        run: |_, a| { let r = rat(&a[2])?; if !r.is_positive() { return domain_err("rate must be positive"); } match &a[0] { Value::Money(m, _, _) => Ok(Value::Money(m * r, check_currency(&text(&a[1])?)?, None)), _ => type_err("convert needs money") } },
     },
     Builtin {
         name: "allocate", category: "money", signature: "allocate(m, parts_or_weights, scale) -> vector[money]",
@@ -739,25 +765,81 @@ pub static BUILTINS: &[Builtin] = &[
         name: "range", category: "vector", signature: "range(a, b) -> vector[int]", doc: "Integers a, a+1, ..., b-1.",
         aliases: &["sequence", "integers from to"], example: "range(0, 5)", float_only: false,
         ty: |_, a| { arity("range", a, 2)?; want_int("range", &a[0])?; want_int("range", &a[1])?; Ok(Ty::Vector(Box::new(Ty::Int))) },
-        run: |c, a| { let (x, y) = (small(&a[0], "start")?, small(&a[1], "end")?); let n = (y - x).max(0) as u64; c.budget.len(n)?; c.budget.charge(n)?; Ok(Value::Vec((x..y).map(|i| Value::Int(BigInt::from(i))).collect())) },
+        run: |c, a| {
+            let (x, y) = (small(&a[0], "start")?, small(&a[1], "end")?);
+            let diff = (y as i128) - (x as i128);
+            let n = if diff <= 0 { 0u64 } else { u64::try_from(diff).unwrap_or(u64::MAX) };
+            c.budget.len(n)?;
+            c.budget.charge(n)?;
+            let cap = usize::try_from(n).map_err(|_| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            let mut out = Vec::with_capacity(cap);
+            for (idx, i) in (x..y).enumerate() {
+                if (idx & 63) == 0 {
+                    c.budget.check_time()?;
+                }
+                out.push(Value::Int(BigInt::from(i)));
+            }
+            Ok(Value::Vec(out))
+        },
     },
     Builtin {
         name: "concat", category: "vector", signature: "concat(a, b) -> vector", doc: "Items of a followed by items of b.",
         aliases: &["append", "join vectors"], example: "concat([1], [2, 3])", float_only: false,
         ty: |_, a| { arity("concat", a, 2)?; let (x, y) = (elem("concat", &a[0])?, elem("concat", &a[1])?); Ok(Ty::Vector(Box::new(crate::check::join(&x, &y)?))) },
-        run: |c, a| { let mut v = vecv(&a[0])?.clone(); v.extend(vecv(&a[1])?.iter().cloned()); c.budget.len(v.len() as u64)?; Ok(Value::Vec(v)) },
+        run: |c, a| {
+            let xs = vecv(&a[0])?;
+            let ys = vecv(&a[1])?;
+            let total = (xs.len() as u64)
+                .checked_add(ys.len() as u64)
+                .ok_or_else(|| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            c.budget.len(total)?;
+            c.budget.charge(total)?;
+            let cap = usize::try_from(total).map_err(|_| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            let mut v = Vec::with_capacity(cap);
+            v.extend(xs.iter().cloned());
+            v.extend(ys.iter().cloned());
+            Ok(Value::Vec(v))
+        },
     },
     Builtin {
         name: "reverse", category: "vector", signature: "reverse(v) -> vector", doc: "Items in reverse order.",
         aliases: &["flip"], example: "reverse([1, 2, 3])", float_only: false,
         ty: |_, a| { arity("reverse", a, 1)?; elem("reverse", &a[0])?; Ok(a[0].clone()) },
-        run: |_, a| { let mut v = vecv(&a[0])?.clone(); v.reverse(); Ok(Value::Vec(v)) },
+        run: |c, a| { let src = vecv(&a[0])?; c.budget.charge(src.len() as u64)?; let mut v = src.clone(); v.reverse(); Ok(Value::Vec(v)) },
     },
     Builtin {
         name: "sort", category: "vector", signature: "sort(v) -> vector", doc: "Items in ascending order.",
         aliases: &["order", "ascending"], example: "sort([3, 1, 2])", float_only: false,
         ty: |_, a| { arity("sort", a, 1)?; elem("sort", &a[0])?; Ok(a[0].clone()) },
-        run: |c, a| { let mut v = vecv(&a[0])?.clone(); let n = v.len() as u64; c.budget.charge(n.saturating_mul(64 - n.leading_zeros() as u64 + 1))?; let mut err = None; v.sort_by(|x, y| compare(x, y).unwrap_or_else(|e| { err = Some(e); Ordering::Equal })); if let Some(e) = err { return Err(e); } Ok(Value::Vec(v)) },
+        run: |c, a| {
+            let src = vecv(&a[0])?;
+            let n = src.len() as u64;
+            c.budget.charge(n.saturating_mul(64 - n.leading_zeros() as u64 + 1))?;
+            let mut v = src.clone();
+            let mut err: Option<UcmError> = None;
+            let mut cmps = 0u64;
+            let budget = &*c.budget;
+            v.sort_by(|x, y| {
+                if err.is_some() {
+                    return Ordering::Equal;
+                }
+                cmps += 1;
+                if (cmps & 63) == 0 {
+                    if let Err(e) = budget.check_time() {
+                        err = Some(e);
+                        return Ordering::Equal;
+                    }
+                }
+                compare(x, y).unwrap_or_else(|e| {
+                    err = Some(e);
+                    Ordering::Equal
+                })
+            });
+            if let Some(e) = err {
+                return Err(e);
+            }
+            Ok(Value::Vec(v))
+        },
     },
     Builtin {
         name: "sum", category: "statistics", signature: "sum(v) -> number, money or quantity", doc: "Exact sum of the items. The sum of an empty vector is 0.",
@@ -775,37 +857,37 @@ pub static BUILTINS: &[Builtin] = &[
         name: "mean", category: "statistics", signature: "mean(v) -> rational, money or quantity", doc: "Exact arithmetic mean.",
         aliases: &["average", "arithmetic mean", "avg"], example: "mean([1, 2, 4])", float_only: false,
         ty: |_, a| { arity("mean", a, 1)?; meanable("mean", &elem("mean", &a[0])?) },
-        run: |c, a| { let items = vecv(&a[0])?; if items.is_empty() { return domain_err("mean of an empty vector"); } c.budget.charge(items.len() as u64)?; let (rs, mk) = sorted_rats(items)?; Ok(mk(mean_rats(&rs))) },
+        run: |c, a| { let items = vecv(&a[0])?; if items.is_empty() { return domain_err("mean of an empty vector"); } c.budget.charge(items.len() as u64)?; let (rs, mk) = sorted_rats(items)?; Ok(mk(mean_rats(c, &rs)?)) },
     },
     Builtin {
         name: "median", category: "statistics", signature: "median(v) -> rational, money or quantity", doc: "Exact median; the mean of the two middle items when the count is even.",
         aliases: &["middle value", "50th percentile"], example: "median([5, 1, 4, 2])", float_only: false,
         ty: |_, a| { arity("median", a, 1)?; meanable("median", &elem("median", &a[0])?) },
-        run: |c, a| { let items = vecv(&a[0])?; if items.is_empty() { return domain_err("median of an empty vector"); } c.budget.charge(items.len() as u64 * 8)?; let (rs, mk) = sorted_rats(items)?; let n = rs.len(); Ok(mk(if n % 2 == 1 { rs[n / 2].clone() } else { (&rs[n / 2 - 1] + &rs[n / 2]) / Rat::from_integer(BigInt::from(2)) })) },
+        run: |c, a| { let items = vecv(&a[0])?; if items.is_empty() { return domain_err("median of an empty vector"); } c.budget.charge((items.len() as u64).saturating_mul(8))?; let (rs, mk) = sorted_rats(items)?; let n = rs.len(); Ok(mk(if n % 2 == 1 { rs[n / 2].clone() } else { (&rs[n / 2 - 1] + &rs[n / 2]) / Rat::from_integer(BigInt::from(2)) })) },
     },
     Builtin {
         name: "variance", category: "statistics", signature: "variance(v) -> rational", doc: "Exact population variance (divide by n).",
         aliases: &["population variance"], example: "variance([2, 4, 4, 4, 5, 5, 7, 9])", float_only: false,
         ty: |_, a| { arity("variance", a, 1)?; var_ty("variance", a) },
-        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge(items.len() as u64 * 4)?; Ok(var_wrap(items, variance(items, false)?)) },
+        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, false)?; var_wrap(items, r) },
     },
     Builtin {
         name: "variance_sample", category: "statistics", signature: "variance_sample(v) -> rational", doc: "Exact sample variance (divide by n - 1).",
         aliases: &["sample variance", "unbiased variance"], example: "variance_sample([1, 2, 3, 4])", float_only: false,
         ty: |_, a| { arity("variance_sample", a, 1)?; var_ty("variance_sample", a) },
-        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge(items.len() as u64 * 4)?; Ok(var_wrap(items, variance(items, true)?)) },
+        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, true)?; var_wrap(items, r) },
     },
     Builtin {
         name: "stddev", category: "statistics", signature: "stddev(v, scale, mode) -> decimal", doc: "Population standard deviation of exact numbers, rounded to scale places with an explicit mode.",
         aliases: &["standard deviation", "population standard deviation", "sigma"], example: "stddev([2, 4, 4, 4, 5, 5, 7, 9], 6, \"half_even\")", float_only: false,
         ty: |_, a| { arity("stddev", a, 3)?; let e = elem("stddev", &a[0])?; if !(e.is_exact_num() || e == Ty::Empty) { return type_err("stddev needs exact numbers"); } want_int("stddev", &a[1])?; want_mode("stddev", &a[2])?; Ok(Ty::Decimal) },
-        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge(items.len() as u64 * 4)?; Ok(Value::Dec(sqrt_round(&variance(items, false)?, scale_arg(&a[1])?, mode_arg(&a[2])?)?)) },
+        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, false)?; Ok(Value::Dec(sqrt_round(&r, scale_arg(&a[1])?, mode_arg(&a[2])?)?)) },
     },
     Builtin {
         name: "stddev_sample", category: "statistics", signature: "stddev_sample(v, scale, mode) -> decimal", doc: "Sample standard deviation of exact numbers, rounded to scale places with an explicit mode.",
         aliases: &["sample standard deviation"], example: "stddev_sample([1, 2, 3, 4], 6, \"half_even\")", float_only: false,
         ty: |_, a| { arity("stddev_sample", a, 3)?; let e = elem("stddev_sample", &a[0])?; if !(e.is_exact_num() || e == Ty::Empty) { return type_err("stddev_sample needs exact numbers"); } want_int("stddev_sample", &a[1])?; want_mode("stddev_sample", &a[2])?; Ok(Ty::Decimal) },
-        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge(items.len() as u64 * 4)?; Ok(Value::Dec(sqrt_round(&variance(items, true)?, scale_arg(&a[1])?, mode_arg(&a[2])?)?)) },
+        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, true)?; Ok(Value::Dec(sqrt_round(&r, scale_arg(&a[1])?, mode_arg(&a[2])?)?)) },
     },
     Builtin {
         name: "percentile", category: "statistics", signature: "percentile(v, p, \"nearest_rank\" | \"linear\") -> rational",
@@ -818,25 +900,111 @@ pub static BUILTINS: &[Builtin] = &[
         name: "dot", category: "linear algebra", signature: "dot(a, b) -> rational", doc: "Exact dot product of two equal length vectors.",
         aliases: &["scalar product", "inner product", "sumproduct"], example: "dot([1, 2], [3, 4])", float_only: false,
         ty: |_, a| { arity("dot", a, 2)?; let (x, y) = (elem("dot", &a[0])?, elem("dot", &a[1])?); if (x.is_exact_num() || x == Ty::Empty) && (y.is_exact_num() || y == Ty::Empty) { Ok(Ty::Rational) } else { type_err("dot needs exact number vectors") } },
-        run: |c, a| { let (x, y) = (vecv(&a[0])?, vecv(&a[1])?); if x.len() != y.len() { return domain_err("dot needs equal lengths"); } c.budget.charge(x.len() as u64)?; let mut acc = Rat::zero(); for (p, q) in x.iter().zip(y) { acc += rat(p)? * rat(q)?; } c.budget.bits(crate::num::rat_bits(&acc))?; Ok(Value::Rat(acc)) },
+        run: |c, a| {
+            let (x, y) = (vecv(&a[0])?, vecv(&a[1])?);
+            if x.len() != y.len() { return domain_err("dot needs equal lengths"); }
+            c.budget.charge(x.len() as u64)?;
+            let mut acc = Rat::zero();
+            for (idx, (p, q)) in x.iter().zip(y).enumerate() {
+                if (idx & 63) == 0 {
+                    c.budget.check_time()?;
+                }
+                acc += rat(p)? * rat(q)?;
+                c.budget.bits(crate::num::rat_bits(&acc))?;
+            }
+            Ok(Value::Rat(acc))
+        },
     },
     Builtin {
         name: "identity", category: "linear algebra", signature: "identity(n) -> matrix", doc: "n by n identity matrix.",
         aliases: &["unit matrix"], example: "identity(3)", float_only: false,
         ty: |_, a| { arity("identity", a, 1)?; want_int("identity", &a[0])?; Ok(Ty::Vector(Box::new(Ty::Vector(Box::new(Ty::Rational))))) },
-        run: |c, a| { let n = small(&a[0], "n")?; if n < 0 { return domain_err("negative size"); } c.budget.len((n * n) as u64)?; Ok(from_matrix((0..n).map(|i| (0..n).map(|j| if i == j { Rat::one() } else { Rat::zero() }).collect()).collect())) },
+        run: |c, a| {
+            let n = small(&a[0], "n")?;
+            if n < 0 { return domain_err("negative size"); }
+            let nu = n as u64;
+            let cells = nu
+                .checked_mul(nu)
+                .ok_or_else(|| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            c.budget.len(nu)?;
+            c.budget.len(cells)?;
+            c.budget.charge(cells)?;
+            let n_usize = usize::try_from(nu).map_err(|_| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            let mut rows = Vec::with_capacity(n_usize);
+            for i in 0..n_usize {
+                c.budget.check_time()?;
+                let mut row = Vec::with_capacity(n_usize);
+                for j in 0..n_usize {
+                    if (j & 63) == 0 {
+                        c.budget.check_time()?;
+                    }
+                    row.push(if i == j { Rat::one() } else { Rat::zero() });
+                }
+                rows.push(row);
+            }
+            Ok(from_matrix(rows))
+        },
     },
     Builtin {
         name: "transpose", category: "linear algebra", signature: "transpose(m) -> matrix", doc: "Matrix transpose.",
         aliases: &["flip matrix"], example: "transpose([[1, 2], [3, 4]])", float_only: false,
         ty: |_, a| { arity("transpose", a, 1)?; matrix_ty("transpose", &a[0])?; Ok(Ty::Vector(Box::new(Ty::Vector(Box::new(Ty::Rational))))) },
-        run: |_, a| { let m = to_matrix(&a[0])?; let w = m.first().map(|r| r.len()).unwrap_or(0); Ok(from_matrix((0..w).map(|j| m.iter().map(|r| r[j].clone()).collect()).collect())) },
+        run: |c, a| {
+            let m = to_matrix(&a[0])?;
+            let w = m.first().map(|r| r.len()).unwrap_or(0);
+            let cells = (m.len() as u64)
+                .checked_mul(w as u64)
+                .ok_or_else(|| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            c.budget.len(cells)?;
+            c.budget.charge(cells)?;
+            let mut out = Vec::with_capacity(w);
+            for j in 0..w {
+                c.budget.check_time()?;
+                let mut row = Vec::with_capacity(m.len());
+                for r in &m {
+                    row.push(r[j].clone());
+                }
+                out.push(row);
+            }
+            Ok(from_matrix(out))
+        },
     },
     Builtin {
         name: "matmul", category: "linear algebra", signature: "matmul(a, b) -> matrix", doc: "Exact matrix product.",
         aliases: &["matrix multiplication", "matrix product"], example: "matmul([[1, 2], [3, 4]], [[5], [6]])", float_only: false,
         ty: |_, a| { arity("matmul", a, 2)?; matrix_ty("matmul", &a[0])?; matrix_ty("matmul", &a[1])?; Ok(Ty::Vector(Box::new(Ty::Vector(Box::new(Ty::Rational))))) },
-        run: |c, a| { let (x, y) = (to_matrix(&a[0])?, to_matrix(&a[1])?); let inner = x.first().map(|r| r.len()).unwrap_or(0); if inner != y.len() { return domain_err("matmul shapes do not fit"); } let w = y.first().map(|r| r.len()).unwrap_or(0); c.budget.charge((x.len() * w * inner) as u64)?; let out: Vec<Vec<Rat>> = x.iter().map(|r| (0..w).map(|j| r.iter().zip(&y).fold(Rat::zero(), |s, (p, row)| s + p * &row[j])).collect()).collect(); for r in &out { for v in r { c.budget.bits(crate::num::rat_bits(v))?; } } Ok(from_matrix(out)) },
+        run: |c, a| {
+            let (x, y) = (to_matrix(&a[0])?, to_matrix(&a[1])?);
+            let inner = x.first().map(|r| r.len()).unwrap_or(0);
+            if inner != y.len() { return domain_err("matmul shapes do not fit"); }
+            let w = y.first().map(|r| r.len()).unwrap_or(0);
+            let out_cells = (x.len() as u64)
+                .checked_mul(w as u64)
+                .ok_or_else(|| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            c.budget.len(out_cells)?;
+            let work = out_cells
+                .checked_mul(inner as u64)
+                .ok_or_else(|| UcmError::BudgetExceeded { what: format!("steps above {}", c.budget.limits.steps) })?;
+            c.budget.charge(work)?;
+            let mut out = Vec::with_capacity(x.len());
+            for r in &x {
+                c.budget.check_time()?;
+                let mut row_out = Vec::with_capacity(w);
+                for j in 0..w {
+                    let mut s = Rat::zero();
+                    for (k, (p, row)) in r.iter().zip(&y).enumerate() {
+                        if (k & 63) == 0 {
+                            c.budget.check_time()?;
+                        }
+                        s += p * &row[j];
+                        c.budget.bits(crate::num::rat_bits(&s))?;
+                    }
+                    row_out.push(s);
+                }
+                out.push(row_out);
+            }
+            Ok(from_matrix(out))
+        },
     },
     Builtin {
         name: "det", category: "linear algebra", signature: "det(m) -> rational", doc: "Exact determinant of a square matrix.",
@@ -854,7 +1022,18 @@ pub static BUILTINS: &[Builtin] = &[
         name: "inverse", category: "linear algebra", signature: "inverse(m) -> matrix", doc: "Exact inverse of a square matrix. A singular matrix is a domain error.",
         aliases: &["matrix inverse", "invert matrix"], example: "inverse([[2, 1], [1, 1]])", float_only: false,
         ty: |_, a| { arity("inverse", a, 1)?; matrix_ty("inverse", &a[0])?; Ok(Ty::Vector(Box::new(Ty::Vector(Box::new(Ty::Rational))))) },
-        run: |c, a| { let m = to_matrix(&a[0])?; let n = square(&m)?; let aug: Vec<Vec<Rat>> = m.into_iter().enumerate().map(|(i, mut r)| { r.extend((0..n).map(|j| if i == j { Rat::one() } else { Rat::zero() })); r }).collect(); let (red, rk, _) = eliminate(c, aug, n)?; if rk < n { return domain_err("matrix is singular"); } Ok(from_matrix(red.into_iter().map(|r| r[n..].to_vec()).collect())) },
+        run: |c, a| {
+            let m = to_matrix(&a[0])?;
+            let n = square(&m)?;
+            let aug_cells = (n as u64)
+                .checked_mul((n as u64).saturating_mul(2))
+                .ok_or_else(|| UcmError::BudgetExceeded { what: format!("vector length above {}", c.budget.limits.len) })?;
+            c.budget.len(aug_cells)?;
+            let aug: Vec<Vec<Rat>> = m.into_iter().enumerate().map(|(i, mut r)| { r.extend((0..n).map(|j| if i == j { Rat::one() } else { Rat::zero() })); r }).collect();
+            let (red, rk, _) = eliminate(c, aug, n)?;
+            if rk < n { return domain_err("matrix is singular"); }
+            Ok(from_matrix(red.into_iter().map(|r| r[n..].to_vec()).collect()))
+        },
     },
     Builtin {
         name: "solve", category: "linear algebra", signature: "solve(a, b) -> vector[rational]", doc: "Exact solution x of a * x = b for a square non singular matrix a.",
@@ -1030,13 +1209,17 @@ fn percentile(c: &mut Ctx, a: &[Value]) -> Result<Value> {
                 .ceil()
                 .to_integer()
                 .to_usize()
-                .unwrap_or(1)
+                .ok_or_else(|| UcmError::Domain("percentile rank out of range".into()))?
                 .max(1);
             Ok(Value::Rat(rs[k.min(n) - 1].clone()))
         }
         "linear" => {
             let h = p / hundred * Rat::from_integer(BigInt::from(n - 1));
-            let lo = h.floor().to_integer().to_usize().unwrap_or(0);
+            let lo = h
+                .floor()
+                .to_integer()
+                .to_usize()
+                .ok_or_else(|| UcmError::Domain("percentile rank out of range".into()))?;
             let frac = &h - Rat::from_integer(BigInt::from(lo));
             let hi = (lo + 1).min(n - 1);
             Ok(Value::Rat(&rs[lo] + frac * (&rs[hi] - &rs[lo])))
@@ -1047,7 +1230,7 @@ fn percentile(c: &mut Ctx, a: &[Value]) -> Result<Value> {
 
 fn allocate(c: &mut Ctx, a: &[Value]) -> Result<Value> {
     let (total, cur) = match &a[0] {
-        Value::Money(r, c) => (r.clone(), c.clone()),
+        Value::Money(r, cur, _) => (r.clone(), cur.clone()),
         _ => return type_err("allocate needs money"),
     };
     let scale = scale_arg(&a[2])?;
@@ -1059,33 +1242,56 @@ fn allocate(c: &mut Ctx, a: &[Value]) -> Result<Value> {
     let units = units.to_integer();
     let weights: Vec<Rat> = match &a[1] {
         Value::Int(n) => {
-            let n = n
-                .to_usize()
-                .ok_or_else(|| UcmError::Domain("part count out of range".into()))?;
-            vec![Rat::one(); n]
+            if n.is_negative() || n.is_zero() {
+                return domain_err("allocate needs at least one non-negative weight");
+            }
+            let count_u64 = n.to_u64().ok_or_else(|| UcmError::BudgetExceeded {
+                what: format!("vector length above {}", c.budget.limits.len),
+            })?;
+            c.budget.len(count_u64)?;
+            c.budget.charge(count_u64.saturating_mul(4))?;
+            let count = usize::try_from(count_u64).map_err(|_| UcmError::BudgetExceeded {
+                what: format!("vector length above {}", c.budget.limits.len),
+            })?;
+            vec![Rat::one(); count]
         }
-        Value::Vec(w) => w.iter().map(rat).collect::<Result<Vec<_>>>()?,
+        Value::Vec(w) => {
+            let count_u64 = w.len() as u64;
+            c.budget.len(count_u64)?;
+            c.budget.charge(count_u64.saturating_mul(4))?;
+            w.iter().map(rat).collect::<Result<Vec<_>>>()?
+        }
         _ => return type_err("allocate needs a part count or weights"),
     };
     if weights.is_empty() || weights.iter().any(|w| w.is_negative()) {
         return domain_err("allocate needs at least one non-negative weight");
     }
-    c.budget.len(weights.len() as u64)?;
-    c.budget.charge(weights.len() as u64 * 4)?;
-    let wsum = weights.iter().fold(Rat::zero(), |s, w| s + w);
+    let mut wsum = Rat::zero();
+    for (idx, w) in weights.iter().enumerate() {
+        if (idx & 63) == 0 {
+            c.budget.check_time()?;
+        }
+        wsum += w;
+    }
     if wsum.is_zero() {
         return domain_err("weights add up to zero");
     }
-    let shares: Vec<Rat> = weights
-        .iter()
-        .map(|w| Rat::from_integer(units.clone()) * w / &wsum)
-        .collect();
-    let mut base: Vec<BigInt> = shares
-        .iter()
-        .map(|s| round_rat_to_int(s, RoundMode::Floor))
-        .collect();
-    let assigned = base.iter().fold(BigInt::zero(), |s, b| s + b);
-    let mut left = (&units - assigned).to_usize().unwrap_or(0);
+    let mut shares = Vec::with_capacity(weights.len());
+    let mut base = Vec::with_capacity(weights.len());
+    let mut assigned = BigInt::zero();
+    for (idx, w) in weights.iter().enumerate() {
+        if (idx & 63) == 0 {
+            c.budget.check_time()?;
+        }
+        let s = Rat::from_integer(units.clone()) * w / &wsum;
+        let b = round_rat_to_int(&s, RoundMode::Floor);
+        assigned += &b;
+        shares.push(s);
+        base.push(b);
+    }
+    let mut left = (&units - assigned)
+        .to_usize()
+        .ok_or_else(|| UcmError::Domain("allocation remainder out of range".into()))?;
     let mut order: Vec<usize> = (0..shares.len()).collect();
     order.sort_by(|&i, &j| {
         let ri = &shares[i] - Rat::from_integer(base[i].clone());
@@ -1101,7 +1307,7 @@ fn allocate(c: &mut Ctx, a: &[Value]) -> Result<Value> {
     }
     Ok(Value::Vec(
         base.into_iter()
-            .map(|b| Value::Money(Rat::from_integer(b) * &unit, cur.clone()))
+            .map(|b| Value::Money(Rat::from_integer(b) * &unit, cur.clone(), Some(scale)))
             .collect(),
     ))
 }

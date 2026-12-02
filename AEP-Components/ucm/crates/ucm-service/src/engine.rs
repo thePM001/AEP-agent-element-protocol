@@ -5,7 +5,8 @@ use crate::store::Store;
 use aep_ucm_core::{evaluate, explain, load_program, Library, Limits, Program};
 use aep_ucm_lookup::Index;
 use aep_ucm_receipt::{
-    issue, verify_replay, verify_signature, NodeKey, ProgramSource, ReceiptError,
+    issue_bound, verify_replay_with_ceiling, verify_signature, ActionBinding, NodeKey,
+    ProgramSource, ReceiptError,
 };
 use serde_json::{json, Value as J};
 use std::path::PathBuf;
@@ -222,8 +223,20 @@ impl Engine {
             }
             None => ProgramSource::Agent,
         };
+        let binding = ActionBinding {
+            session_id: req
+                .get("session_id")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string()),
+            manifest_digest: req
+                .get("manifest_digest")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string()),
+        };
         let outcome = evaluate(&p, &inputs, limits, &self.lib)?;
-        let receipt = issue(&self.key, &p, &inputs, &outcome, &self.lib, source)?;
+        let receipt = issue_bound(
+            &self.key, &p, &inputs, &outcome, &self.lib, source, &binding,
+        )?;
         let ledger = self
             .store
             .put(&receipt, &self.cfg)
@@ -260,7 +273,9 @@ impl Engine {
             .unwrap_or("signature");
         let check = match mode {
             "signature" => verify_signature(&receipt, &self.trusted)?,
-            "replay" => verify_replay(&receipt, &self.trusted, &self.lib)?,
+            "replay" => {
+                verify_replay_with_ceiling(&receipt, &self.trusted, &self.lib, self.cfg.ceiling)?
+            }
             other => {
                 return Err(ApiError::bad(
                     "form_error",

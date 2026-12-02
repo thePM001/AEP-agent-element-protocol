@@ -70,15 +70,19 @@ fn parse(body: &Bytes) -> Result<J, ApiError> {
 }
 
 async fn run_blocking(st: &AppState, req: J, f: fn(&Engine, &J) -> ApiResult) -> ApiResult {
-    let _permit = st
+    let permit = st
         .gate
-        .acquire()
+        .clone()
+        .acquire_owned()
         .await
         .map_err(|_| ApiError::new("busy", "service is shutting down", 503))?;
     let e = st.engine.clone();
-    tokio::task::spawn_blocking(move || f(&e, &req))
-        .await
-        .unwrap_or_else(|_| Err(ApiError::new("internal", "evaluation thread failed", 500)))
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f(&e, &req)
+    })
+    .await
+    .unwrap_or_else(|_| Err(ApiError::new("internal", "evaluation thread failed", 500)))
 }
 
 async fn health(State(st): State<AppState>) -> Json<J> {
@@ -141,11 +145,11 @@ async fn mcp(State(st): State<AppState>, h: HeaderMap, body: Bytes) -> Response 
                 .into_response()
         }
     };
-    let _permit = match st.gate.acquire().await {
+    let permit = match st.gate.clone().acquire_owned().await {
         Ok(p) => p,
         Err(_) => return respond(Err(ApiError::new("busy", "service is shutting down", 503))),
     };
-    match crate::mcp::handle(&st.engine, &msg).await {
+    match crate::mcp::handle_with_permit(&st.engine, &msg, Some(permit)).await {
         Some(a) => (StatusCode::OK, Json(a)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -167,4 +171,79 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/ucm/v1/mcp", post(mcp))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Config;
+    use std::sync::mpsc;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blocking_permit_remains_held_after_request_future_drops() {
+        let dir = std::env::temp_dir().join(format!("ucm-permit-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::from_env();
+        cfg.data_dir = dir.clone();
+        cfg.api_key = None;
+        cfg.lattice_record = false;
+        cfg.max_concurrent = 1;
+        let engine = Engine::open(cfg).expect("open");
+        let gate = Arc::new(Semaphore::new(1));
+        let st = AppState {
+            engine,
+            gate: gate.clone(),
+        };
+
+        static STARTED_TX: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> =
+            std::sync::Mutex::new(None);
+        static RELEASE_RX: std::sync::Mutex<Option<mpsc::Receiver<()>>> =
+            std::sync::Mutex::new(None);
+
+        let (stx, srx) = tokio::sync::oneshot::channel();
+        let (rtx, rrx) = mpsc::channel();
+        *STARTED_TX.lock().expect("lock") = Some(stx);
+        *RELEASE_RX.lock().expect("lock") = Some(rrx);
+
+        fn hold_work(_e: &Engine, _req: &J) -> ApiResult {
+            if let Some(tx) = STARTED_TX.lock().expect("lock").take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = RELEASE_RX.lock().expect("lock").take() {
+                let _ = rx.recv();
+            }
+            Ok(json!({ "ok": true }))
+        }
+
+        let handle = tokio::spawn({
+            let st_clone = st.clone();
+            async move { run_blocking(&st_clone, json!({}), hold_work).await }
+        });
+        // Wait asynchronously until the blocking closure has started running.
+        tokio::time::timeout(std::time::Duration::from_secs(5), srx)
+            .await
+            .expect("blocking task started")
+            .expect("started channel open");
+        // Cancel the request future while the blocking work is still in flight.
+        handle.abort();
+        let _ = handle.await;
+        // Permit must still be held by the in-flight blocking task.
+        assert_eq!(
+            gate.available_permits(),
+            0,
+            "permit released prematurely when request future aborted"
+        );
+        // Release the blocking task and wait for permit return.
+        rtx.send(()).expect("release");
+        let acquired = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            gate.clone().acquire_owned(),
+        )
+        .await
+        .expect("permit returned after blocking work finished")
+        .expect("semaphore open");
+        drop(acquired);
+        assert_eq!(gate.available_permits(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

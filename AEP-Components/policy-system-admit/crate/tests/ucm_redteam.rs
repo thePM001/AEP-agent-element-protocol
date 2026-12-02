@@ -13,7 +13,7 @@ use aep_policy_system_admit::{
     compile_policy_system_walls_from, policy_wall_id, PolicySystemCompileInput,
 };
 use aep_ucm_core::{canon, evaluate, load_program, Library, Limits};
-use aep_ucm_receipt::{issue, NodeKey, ProgramSource};
+use aep_ucm_receipt::{issue, issue_bound, ActionBinding, NodeKey, ProgramSource};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -57,6 +57,19 @@ fn receipt(key: &NodeKey, src: &str, inputs: Value, source: ProgramSource) -> Va
     issue(key, &p, &inputs, &o, &lib, source).expect("issue")
 }
 
+fn receipt_bound(
+    key: &NodeKey,
+    src: &str,
+    inputs: Value,
+    source: ProgramSource,
+    binding: &ActionBinding,
+) -> Value {
+    let lib = Library::builtin().expect("lib");
+    let p = load_program(Some(src), None).expect("program");
+    let o = evaluate(&p, &inputs, Limits::DEFAULT, &lib).expect("run");
+    issue_bound(key, &p, &inputs, &o, &lib, source, binding).expect("issue_bound")
+}
+
 fn action(fields: &[&str], values: Value, receipts: Value) -> Value {
     let mut payload = values;
     payload["ucm"] = json!({ "computed_fields": fields, "receipts": receipts });
@@ -98,8 +111,8 @@ fn red_team_and_unchanged_admit() {
     assert_eq!(good["result"]["decimal"], "64.54");
     let tax = receipt(
         &key,
-        "round(money(\"59.70\", \"EUR\") * 0.081, 2, \"half_even\")",
-        json!({}),
+        "input net: money[EUR];\nround(net * 0.081, 2, \"half_even\")",
+        json!({ "net": "59.70 EUR" }),
         ProgramSource::Agent,
     );
     let stale = receipt(
@@ -409,6 +422,111 @@ fn red_team_and_unchanged_admit() {
         honest.clone(),
         "ucm_receipt_valid",
     ));
+    // VERIF 04: bare literal, constant money and pure input passthrough must all be denied.
+    let one_token = receipt(&key, "64.54", json!({}), ProgramSource::Agent);
+    attacks.push((
+        "one-token literal program",
+        one(one_token, json!("64.54")),
+        "ucm_receipt_valid",
+    ));
+    let const_money = receipt(
+        &key,
+        "money(\"64.54\", \"EUR\")",
+        json!({}),
+        ProgramSource::Agent,
+    );
+    attacks.push((
+        "constant money without input operation",
+        one(const_money, json!("64.54")),
+        "ucm_receipt_valid",
+    ));
+    let passthrough = receipt(
+        &key,
+        "input x: decimal;\nx",
+        json!({ "x": "64.54" }),
+        ProgramSource::Agent,
+    );
+    attacks.push((
+        "input passthrough without operation",
+        one(passthrough, json!("64.54")),
+        "ucm_receipt_valid",
+    ));
+
+    // VERIF 04: session_id and manifest_digest action binding enforcement.
+    let binding = ActionBinding {
+        session_id: Some("sess-invoice-01".into()),
+        manifest_digest: Some("11".repeat(32)),
+    };
+    let bound_good = receipt_bound(
+        &key,
+        total_src,
+        json!({ "p": "19.90 EUR", "n": "3" }),
+        ProgramSource::Agent,
+        &binding,
+    );
+    let mut bound_ok = action(
+        &["/total"],
+        json!({ "total": "64.54" }),
+        json!({ "/total": bound_good.clone() }),
+    );
+    bound_ok["session_id"] = json!("sess-invoice-01");
+    bound_ok["manifest_digest"] = json!("11".repeat(32));
+    assert!(
+        ucm_closed(&bound_ok, "").is_empty(),
+        "bound honest action must pass: {:?}",
+        ucm_closed(&bound_ok, "")
+    );
+
+    let mut wrong_session = bound_ok.clone();
+    wrong_session["session_id"] = json!("sess-invoice-99");
+    attacks.push((
+        "receipt from another session",
+        wrong_session,
+        "ucm_receipt_valid",
+    ));
+    let mut wrong_manifest = bound_ok.clone();
+    wrong_manifest["manifest_digest"] = json!("22".repeat(32));
+    attacks.push((
+        "receipt from another manifest",
+        wrong_manifest,
+        "ucm_receipt_valid",
+    ));
+    let mut unbound_on_bound_action = action(
+        &["/total"],
+        json!({ "total": "64.54" }),
+        json!({ "/total": good.clone() }),
+    );
+    unbound_on_bound_action["session_id"] = json!("sess-invoice-01");
+    unbound_on_bound_action["manifest_digest"] = json!("11".repeat(32));
+    attacks.push((
+        "unbound receipt on bound action",
+        unbound_on_bound_action,
+        "ucm_receipt_valid",
+    ));
+    attacks.push((
+        "bound receipt replayed on unbound action",
+        one(bound_good, json!("64.54")),
+        "ucm_receipt_valid",
+    ));
+
+    // VERIF 06: rounded money ending in trailing zero (64.50) must pass strict.
+    let r6450 = receipt(
+        &key,
+        "input p: money[EUR];\nround(p * 3, 2, \"half_even\")",
+        json!({ "p": "21.50 EUR" }),
+        ProgramSource::Agent,
+    );
+    assert_eq!(r6450["result"]["decimal"], "64.50");
+    let honest_6450 = action(
+        &["/total"],
+        json!({ "total": "64.50" }),
+        json!({ "/total": r6450 }),
+    );
+    assert!(
+        ucm_closed(&honest_6450, "").is_empty(),
+        "rounded money 64.50 must pass strict: {:?}",
+        ucm_closed(&honest_6450, "")
+    );
 
     let mut failures = Vec::new();
     for (name, event, want) in &attacks {
@@ -439,9 +557,28 @@ fn red_team_and_unchanged_admit() {
         "the red team set needs at least 30 cases"
     );
 
-    // Replay mode passes the honest receipt and refuses one whose budget is above the cap.
+    // Replay mode passes the honest receipt, refuses self-signed huge-limit receipt immediately
+    // and refuses a trusted receipt whose budget is above the cap.
     std::env::set_var("AEP_UCM_RECEIPT_VERIFY", "replay");
     assert!(ucm_closed(&honest, "").is_empty());
+    let mut huge_untrusted = stranger.clone();
+    huge_untrusted["budget_limits"] = json!({
+        "steps": "999999999999",
+        "bits": "999999999",
+        "len": "999999999",
+        "millis": "999999999"
+    });
+    let started = std::time::Instant::now();
+    let replay_untrusted_closed = ucm_closed(&one(huge_untrusted, json!("64.54")), "");
+    assert!(
+        replay_untrusted_closed.contains(&policy_wall_id(STEM, "ucm_receipt_valid")),
+        "untrusted huge-limit receipt must close ucm_receipt_valid in replay mode"
+    );
+    assert!(
+        started.elapsed().as_millis() < 500,
+        "untrusted replay refusal took too long: {:?}",
+        started.elapsed()
+    );
     std::env::remove_var("AEP_UCM_RECEIPT_VERIFY");
 
     // Warn reports but closes nothing.

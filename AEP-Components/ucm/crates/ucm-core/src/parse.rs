@@ -280,6 +280,9 @@ impl<'a> Parser<'a> {
                 if ty.is_empty() {
                     return self.err("missing input type");
                 }
+                if crate::ast::type_nesting_depth(&ty) > MAX_DEPTH {
+                    return self.err("input type nesting too deep");
+                }
                 self.bump();
                 if inputs.iter().any(|i: &InputDecl| i.name == name) {
                     return self.err(format!("input {name} declared twice"));
@@ -291,6 +294,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let name = self.ident()?;
                 self.expect_sym("=")?;
+                self.enter()?;
                 let v = self.expr()?;
                 self.expect_sym(";")?;
                 lets.push((name, v));
@@ -299,6 +303,7 @@ impl<'a> Parser<'a> {
             break;
         }
         let mut body = self.expr()?;
+        self.depth -= lets.len();
         if self.is_sym(";") {
             self.bump();
         }
@@ -307,6 +312,9 @@ impl<'a> Parser<'a> {
         }
         while let Some((n, v)) = lets.pop() {
             body = Expr::Let(n, Box::new(v), Box::new(body));
+        }
+        if body.exceeds_depth(MAX_DEPTH) {
+            return self.err("program nesting too deep");
         }
         Ok(Program { inputs, body })
     }
@@ -330,21 +338,29 @@ impl<'a> Parser<'a> {
 
     fn or(&mut self) -> Result<Expr> {
         let mut l = self.and()?;
+        let mut chain = 0usize;
         while self.is_kw("or") {
             self.bump();
+            self.enter()?;
+            chain += 1;
             let r = self.and()?;
             l = Expr::Op(Op::Or, vec![l, r]);
         }
+        self.depth -= chain;
         Ok(l)
     }
 
     fn and(&mut self) -> Result<Expr> {
         let mut l = self.not()?;
+        let mut chain = 0usize;
         while self.is_kw("and") {
             self.bump();
+            self.enter()?;
+            chain += 1;
             let r = self.not()?;
             l = Expr::Op(Op::And, vec![l, r]);
         }
+        self.depth -= chain;
         Ok(l)
     }
 
@@ -371,7 +387,9 @@ impl<'a> Parser<'a> {
             _ => return Ok(l),
         };
         self.bump();
+        self.enter()?;
         let r = self.add()?;
+        self.depth -= 1;
         if matches!(self.peek(), Tok::Sym("==" | "!=" | "<" | "<=" | ">" | ">=")) {
             return self.err("comparisons do not chain, use and");
         }
@@ -380,15 +398,19 @@ impl<'a> Parser<'a> {
 
     fn add(&mut self) -> Result<Expr> {
         let mut l = self.mul()?;
+        let mut chain = 0usize;
         loop {
             let op = if self.is_sym("+") {
                 Op::Add
             } else if self.is_sym("-") {
                 Op::Sub
             } else {
+                self.depth -= chain;
                 return Ok(l);
             };
             self.bump();
+            self.enter()?;
+            chain += 1;
             let r = self.mul()?;
             l = Expr::Op(op, vec![l, r]);
         }
@@ -396,15 +418,19 @@ impl<'a> Parser<'a> {
 
     fn mul(&mut self) -> Result<Expr> {
         let mut l = self.unary()?;
+        let mut chain = 0usize;
         loop {
             let op = if self.is_sym("*") {
                 Op::Mul
             } else if self.is_sym("/") {
                 Op::Div
             } else {
+                self.depth -= chain;
                 return Ok(l);
             };
             self.bump();
+            self.enter()?;
+            chain += 1;
             let r = self.unary()?;
             l = Expr::Op(op, vec![l, r]);
         }
@@ -557,7 +583,9 @@ impl<'a> Parser<'a> {
             Tok::Ident(w) if w == "float" => {
                 self.bump();
                 self.expect_sym("{")?;
+                self.enter()?;
                 let e = self.expr()?;
+                self.depth -= 1;
                 self.expect_sym("}")?;
                 Ok(Expr::Float(Box::new(e)))
             }

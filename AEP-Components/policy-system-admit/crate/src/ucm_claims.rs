@@ -9,8 +9,8 @@
 //! finding on stderr and closes nothing; strict closes the wall. Admit decides exactly as
 //! before for every action whose event names no computed field.
 
-use aep_ucm_core::Library;
-use aep_ucm_receipt::{verify_replay, verify_signature, ReceiptError};
+use aep_ucm_core::{Library, Limits, Program};
+use aep_ucm_receipt::{verify_replay_with_ceiling, verify_signature, ReceiptError};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -286,6 +286,33 @@ pub fn text_view(event: &Value) -> std::borrow::Cow<'_, Value> {
     std::borrow::Cow::Owned(out)
 }
 
+fn non_empty_str(v: Option<&Value>) -> Option<&str> {
+    v.and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn action_session_id<'a>(event: &'a Value, holder: &'a Value) -> Option<&'a str> {
+    non_empty_str(holder.pointer("/ucm/session_id"))
+        .or_else(|| non_empty_str(event.get("session_id")))
+        .or_else(|| non_empty_str(holder.get("session_id")))
+}
+
+fn action_manifest_digest<'a>(event: &'a Value, holder: &'a Value) -> Option<&'a str> {
+    non_empty_str(holder.pointer("/ucm/manifest_digest"))
+        .or_else(|| non_empty_str(event.get("manifest_digest")))
+        .or_else(|| non_empty_str(event.get("task_manifest_digest")))
+        .or_else(|| non_empty_str(holder.get("manifest_digest")))
+}
+
+fn receipt_has_input_operation(receipt: &Value) -> bool {
+    receipt
+        .get("program")
+        .and_then(|p| Program::from_json(p).ok())
+        .map(|p| p.has_input_operation())
+        .unwrap_or(false)
+}
+
 pub fn findings(event: &Value, wrap: &str) -> Vec<Finding> {
     let Some(holder) = container(event) else {
         return Vec::new();
@@ -304,6 +331,8 @@ pub fn findings(event: &Value, wrap: &str) -> Vec<Finding> {
         return Vec::new();
     }
     let trusted = trusted_keys();
+    let expected_session = action_session_id(event, holder);
+    let expected_manifest = action_manifest_digest(event, holder);
     let replay = std::env::var("AEP_UCM_RECEIPT_VERIFY")
         .map(|v| v.trim() == "replay")
         .unwrap_or(false);
@@ -313,6 +342,12 @@ pub fn findings(event: &Value, wrap: &str) -> Vec<Finding> {
                 .any(|w| !w.trim().is_empty() && w.trim() == wrap)
         })
         .unwrap_or(false);
+    let replay_cap = Limits {
+        steps: REPLAY_MAX_STEPS,
+        bits: Limits::CEILING.bits,
+        len: Limits::CEILING.len,
+        millis: Limits::DEFAULT.millis,
+    };
     let mut out = Vec::new();
     for ptr in fields {
         let Some(value) = holder.pointer(&ptr) else {
@@ -326,21 +361,27 @@ pub fn findings(event: &Value, wrap: &str) -> Vec<Finding> {
         let check = if replay {
             match library() {
                 Some(lib) => {
-                    // Cap the replay so one action cannot hold Admit for long.
-                    if let Some(steps) = receipt
+                    // Check signer trust before any step cap or replay evaluation.
+                    let pub_hex = receipt.get("public_key").and_then(|x| x.as_str());
+                    let is_trusted_key = pub_hex.is_some_and(|pk| {
+                        trusted.iter().any(|k| k.trim().eq_ignore_ascii_case(pk))
+                    });
+                    if receipt.is_object() && pub_hex.is_some() && !is_trusted_key {
+                        Err(ReceiptError::Untrusted)
+                    } else if receipt
                         .pointer("/budget_limits/steps")
                         .and_then(|x| x.as_str())
                         .and_then(|x| x.parse::<u64>().ok())
+                        .is_some_and(|steps| steps > REPLAY_MAX_STEPS)
                     {
-                        if steps > REPLAY_MAX_STEPS {
-                            out.push(Finding::Invalid(
-                                ptr,
-                                "replay budget above the Admit cap".into(),
-                            ));
-                            continue;
-                        }
+                        out.push(Finding::Invalid(
+                            ptr,
+                            "replay budget above the Admit cap".into(),
+                        ));
+                        continue;
+                    } else {
+                        verify_replay_with_ceiling(receipt, &trusted, lib, replay_cap)
                     }
-                    verify_replay(receipt, &trusted, lib)
                 }
                 None => Err(ReceiptError::Replay("library unavailable".into())),
             }
@@ -365,10 +406,29 @@ pub fn findings(event: &Value, wrap: &str) -> Vec<Finding> {
         if library_only && receipt.get("program_source").and_then(|x| x.as_str()) != Some("library")
         {
             out.push(Finding::Invalid(
-                ptr,
+                ptr.clone(),
                 "wrap requires a library program".into(),
             ));
-            continue;
+        }
+        let receipt_session = non_empty_str(receipt.get("session_id"));
+        if expected_session != receipt_session {
+            out.push(Finding::Invalid(
+                ptr.clone(),
+                "receipt_session_mismatch".into(),
+            ));
+        }
+        let receipt_manifest = non_empty_str(receipt.get("manifest_digest"));
+        if expected_manifest != receipt_manifest {
+            out.push(Finding::Invalid(
+                ptr.clone(),
+                "receipt_manifest_mismatch".into(),
+            ));
+        }
+        if !receipt_has_input_operation(receipt) {
+            out.push(Finding::Invalid(
+                ptr.clone(),
+                "receipt_trivial_program".into(),
+            ));
         }
         if !value_matches(value, &receipt["result"]) {
             out.push(Finding::Mismatch(ptr));

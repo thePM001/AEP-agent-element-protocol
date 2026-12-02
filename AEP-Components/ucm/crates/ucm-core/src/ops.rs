@@ -158,9 +158,9 @@ pub fn op_ty(op: Op, a: &[Ty], float_mode: bool, pow_lit: Option<i64>) -> Result
                     money_cur(p, q)?;
                     Ok(Rational)
                 }
-                (Quantity(p), Quantity(q)) => Ok(qty_ty(dim_add(p, &dim_neg(q))?)),
+                (Quantity(p), Quantity(q)) => Ok(qty_ty(dim_add(p, &dim_neg(q)?)?)),
                 (Quantity(p), n) if n.is_exact_num() => Ok(Quantity(*p)),
-                (n, Quantity(q)) if n.is_exact_num() => Ok(Quantity(dim_neg(q))),
+                (n, Quantity(q)) if n.is_exact_num() => Ok(Quantity(dim_neg(q)?)),
                 (Interval, Interval) => Ok(Interval),
                 (Interval, n) | (n, Interval) if n.is_exact_num() => Ok(Interval),
                 _ => type_err(format!("cannot divide {} by {}", x.name(), y.name())),
@@ -233,10 +233,24 @@ fn exact_combine(
     })
 }
 
+fn req_rat(v: &Value) -> Result<Rat> {
+    v.as_rat()
+        .ok_or_else(|| UcmError::Type("expected an exact number".into()))
+}
+
 fn interval_mul(a: (&Rat, &Rat), b: (&Rat, &Rat)) -> (Rat, Rat) {
-    let ps = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
-    let lo = ps.iter().min().cloned().unwrap_or_default();
-    let hi = ps.iter().max().cloned().unwrap_or_default();
+    let p0 = a.0 * b.0;
+    let rest = [a.0 * b.1, a.1 * b.0, a.1 * b.1];
+    let mut lo = p0.clone();
+    let mut hi = p0;
+    for p in rest {
+        if p < lo {
+            lo = p.clone();
+        }
+        if p > hi {
+            hi = p;
+        }
+    }
     (lo, hi)
 }
 
@@ -264,7 +278,7 @@ pub fn compare(x: &Value, y: &Value) -> Result<Ordering> {
         (Float(a), Float(b)) => a
             .partial_cmp(b)
             .ok_or_else(|| UcmError::Domain("nan does not compare".into()))?,
-        (Money(a, c), Money(b, d)) => {
+        (Money(a, c, _), Money(b, d, _)) => {
             if c != d {
                 return type_err(format!("money in {c} and {d} do not compare"));
             }
@@ -310,7 +324,7 @@ pub fn apply(
                     unscaled: -&d.unscaled,
                     scale: d.scale,
                 }),
-                Money(r, c) => Money(-r, c.clone()),
+                Money(r, c, s) => Money(-r, c.clone(), *s),
                 Qty(r, d) => Qty(-r, *d),
                 Interval(a, b) => Interval(-b, -a),
                 _ => return type_err("cannot negate"),
@@ -354,11 +368,11 @@ pub fn apply(
                 return Ok(v);
             }
             match (x, y) {
-                (Money(a, c), Money(b, d)) => {
+                (Money(a, c, _), Money(b, d, _)) => {
                     if c != d {
                         return type_err(format!("money in {c} and {d} do not mix, use convert"));
                     }
-                    Ok(Money(ro(a, b), c.clone()))
+                    Ok(Money(ro(a, b), c.clone(), None))
                 }
                 (Qty(a, p), Qty(b, q)) if p == q => Ok(qty(ro(a, b), *p)),
                 (Interval(..), _) | (_, Interval(..)) => {
@@ -401,12 +415,12 @@ pub fn apply(
                 return Ok(v);
             }
             match (x, y) {
-                (Money(a, c), n) | (n, Money(a, c)) if n.as_rat().is_some() => {
-                    Ok(Money(a * n.as_rat().unwrap_or_default(), c.clone()))
+                (Money(a, c, _), n) | (n, Money(a, c, _)) if n.as_rat().is_some() => {
+                    Ok(Money(a * req_rat(n)?, c.clone(), None))
                 }
                 (Qty(a, p), Qty(b, q)) => Ok(qty(a * b, dim_add(p, q)?)),
                 (Qty(a, p), n) | (n, Qty(a, p)) if n.as_rat().is_some() => {
-                    Ok(Qty(a * n.as_rat().unwrap_or_default(), *p))
+                    Ok(Qty(a * req_rat(n)?, *p))
                 }
                 (Interval(..), _) | (_, Interval(..)) => match (as_interval(x), as_interval(y)) {
                     (Some(a), Some(b)) => {
@@ -435,12 +449,12 @@ pub fn apply(
                 return Ok(Rat(a / b));
             }
             match (x, y) {
-                (Money(a, c), n) if n.as_rat().is_some() => {
-                    let b = n.as_rat().unwrap_or_default();
+                (Money(a, c, _), n) if n.as_rat().is_some() => {
+                    let b = req_rat(n)?;
                     nz(&b)?;
-                    Ok(Money(a / b, c.clone()))
+                    Ok(Money(a / b, c.clone(), None))
                 }
-                (Money(a, c), Money(b, d)) => {
+                (Money(a, c, _), Money(b, d, _)) => {
                     if c != d {
                         return type_err(format!("money in {c} and {d} do not mix"));
                     }
@@ -449,16 +463,16 @@ pub fn apply(
                 }
                 (Qty(a, p), Qty(b, q)) => {
                     nz(b)?;
-                    Ok(qty(a / b, dim_add(p, &dim_neg(q))?))
+                    Ok(qty(a / b, dim_add(p, &dim_neg(q)?)?))
                 }
                 (Qty(a, p), n) if n.as_rat().is_some() => {
-                    let b = n.as_rat().unwrap_or_default();
+                    let b = req_rat(n)?;
                     nz(&b)?;
                     Ok(Qty(a / b, *p))
                 }
                 (n, Qty(b, q)) if n.as_rat().is_some() => {
                     nz(b)?;
-                    Ok(Qty(n.as_rat().unwrap_or_default() / b, dim_neg(q)))
+                    Ok(Qty(req_rat(n)? / b, dim_neg(q)?))
                 }
                 (Interval(..), _) | (_, Interval(..)) => match (as_interval(x), as_interval(y)) {
                     (Some(a), Some(b)) => {
@@ -500,7 +514,7 @@ pub fn apply(
                         }
                     })?,
                 })),
-                Int(_) | Rat(_) | Dec(_) => Ok(Rat(pow_rat(&x.as_rat().unwrap_or_default(), n)?)),
+                Int(_) | Rat(_) | Dec(_) => Ok(Rat(pow_rat(&req_rat(x)?, n)?)),
                 Qty(r, d) => Ok(qty(pow_rat(r, n)?, dim_scale(d, n)?)),
                 Interval(a, b) if n >= 0 => {
                     let (pa, pb) = (pow_rat(a, n)?, pow_rat(b, n)?);

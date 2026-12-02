@@ -198,6 +198,13 @@ fn body_of(r: &Map<String, J>) -> Map<String, J> {
     b
 }
 
+/// Optional action context bound into the signed receipt body.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActionBinding {
+    pub session_id: Option<String>,
+    pub manifest_digest: Option<String>,
+}
+
 /// Build and sign a receipt for an evaluation that already ran.
 pub fn issue(
     key: &NodeKey,
@@ -206,6 +213,27 @@ pub fn issue(
     outcome: &Outcome,
     lib: &Library,
     source: ProgramSource,
+) -> Result<J> {
+    issue_bound(
+        key,
+        program,
+        inputs,
+        outcome,
+        lib,
+        source,
+        &ActionBinding::default(),
+    )
+}
+
+/// Build and sign a receipt bound to an action's session and manifest digest when provided.
+pub fn issue_bound(
+    key: &NodeKey,
+    program: &Program,
+    inputs: &J,
+    outcome: &Outcome,
+    lib: &Library,
+    source: ProgramSource,
+    binding: &ActionBinding,
 ) -> Result<J> {
     let result = outcome.result_json();
     let mut body = Map::new();
@@ -249,6 +277,22 @@ pub fn issue(
                 .to_string(),
         ),
     );
+    if let Some(s) = binding
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body.insert("session_id".into(), J::String(s.to_string()));
+    }
+    if let Some(m) = binding
+        .manifest_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body.insert("manifest_digest".into(), J::String(m.to_string()));
+    }
     let id_digest = canon::digest(&J::Object(body.clone()))?;
     let receipt_id = format!("ucmr_{}", &id_digest[..32]);
     let mut signed = body;
@@ -285,6 +329,14 @@ const FIELDS: [&str; 18] = [
     "signature",
 ];
 
+const OPTIONAL_FIELDS: [&str; 2] = ["session_id", "manifest_digest"];
+
+fn key_is_trusted(public_hex: &str, trusted_keys: &[String]) -> bool {
+    trusted_keys
+        .iter()
+        .any(|k| k.trim().eq_ignore_ascii_case(public_hex))
+}
+
 /// What a signature check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureCheck {
@@ -305,8 +357,18 @@ pub fn verify_signature(receipt: &J, trusted_keys: &[String]) -> Result<Signatur
         )));
     }
     for k in r.keys() {
-        if !FIELDS.contains(&k.as_str()) {
+        if !FIELDS.contains(&k.as_str()) && !OPTIONAL_FIELDS.contains(&k.as_str()) {
             return Err(ReceiptError::Form(format!("unknown field {k}")));
+        }
+    }
+    for opt in OPTIONAL_FIELDS {
+        if let Some(v) = r.get(opt) {
+            let s = v
+                .as_str()
+                .ok_or_else(|| ReceiptError::Form(format!("field {opt} must be a string")))?;
+            if s.trim().is_empty() {
+                return Err(ReceiptError::Form(format!("field {opt} must not be empty")));
+            }
         }
     }
     let receipt_id = field(r, "receipt_id")?.to_string();
@@ -358,9 +420,7 @@ pub fn verify_signature(receipt: &J, trusted_keys: &[String]) -> Result<Signatur
     let msg = canon::canonical(&J::Object(signed))?;
     mldsa65_verify_detached(msg.as_bytes(), &sig, &public)
         .map_err(|_| ReceiptError::BadSignature)?;
-    let trusted = trusted_keys
-        .iter()
-        .any(|k| k.trim().eq_ignore_ascii_case(public_hex));
+    let trusted = key_is_trusted(public_hex, trusted_keys);
     Ok(SignatureCheck {
         receipt_id,
         node_id: field(r, "node_id")?.to_string(),
@@ -383,17 +443,35 @@ fn limits_from(v: &J) -> Result<Limits> {
     })
 }
 
-/// Check the signature, then run the program again on this engine and compare result digests.
-/// The replay refuses when this engine build differs from the one that issued the receipt.
+/// Check signer trust and signature, then run the program again under `Limits::CEILING` and
+/// compare result digests. Untrusted signers are refused before any program parse or replay.
 pub fn verify_replay(
     receipt: &J,
     trusted_keys: &[String],
     lib: &Library,
 ) -> Result<SignatureCheck> {
-    let check = verify_signature(receipt, trusted_keys)?;
+    verify_replay_with_ceiling(receipt, trusted_keys, lib, Limits::CEILING)
+}
+
+/// Like `verify_replay`, clamping every replay budget field to `ceiling` (and `Limits::CEILING`).
+pub fn verify_replay_with_ceiling(
+    receipt: &J,
+    trusted_keys: &[String],
+    lib: &Library,
+    ceiling: Limits,
+) -> Result<SignatureCheck> {
     let r = receipt
         .as_object()
         .ok_or_else(|| ReceiptError::Form("receipt must be an object".into()))?;
+    let public_hex = field(r, "public_key")?;
+    // Refuse untrusted signers before parsing the program, checking the signature or running replay.
+    if !key_is_trusted(public_hex, trusted_keys) {
+        return Err(ReceiptError::Untrusted);
+    }
+    let check = verify_signature(receipt, trusted_keys)?;
+    if !check.trusted {
+        return Err(ReceiptError::Untrusted);
+    }
     let build = field(r, "engine_build")?;
     if build != aep_ucm_core::engine_build() {
         return Err(ReceiptError::Replay(format!(
@@ -414,10 +492,20 @@ pub fn verify_replay(
         ));
     }
     let program = Program::from_json(&r["program"])?;
-    // Wall time may differ between hosts, so the replay keeps the step, bit and length limits
-    // and allows the ceiling for time.
-    let mut limits = limits_from(&r["budget_limits"])?;
-    limits.millis = Limits::CEILING.millis;
+    // Clamp every replay limit to the operator ceiling (and engine ceiling).
+    let raw = limits_from(&r["budget_limits"])?;
+    let cap = Limits {
+        steps: ceiling.steps.min(Limits::CEILING.steps),
+        bits: ceiling.bits.min(Limits::CEILING.bits),
+        len: ceiling.len.min(Limits::CEILING.len),
+        millis: ceiling.millis.min(Limits::CEILING.millis),
+    };
+    let limits = Limits {
+        steps: raw.steps.min(cap.steps),
+        bits: raw.bits.min(cap.bits),
+        len: raw.len.min(cap.len),
+        millis: cap.millis,
+    };
     let outcome = evaluate(&program, &r["inputs"], limits, lib)
         .map_err(|e| ReceiptError::Replay(e.to_string()))?;
     if canon::digest(&outcome.result_json())? != field(r, "result_digest")? {
@@ -559,5 +647,117 @@ mod tests {
         let legacy_receipt = J::Object(legacy_signed);
         let check = verify_signature(&legacy_receipt, &trusted).expect("pre-swap sig verifies");
         assert!(check.trusted);
+    }
+
+    #[test]
+    fn verif02_untrusted_replay_refused_before_evaluation_and_limits_clamped() {
+        let lib = Library::builtin().expect("lib");
+        let trusted_key = NodeKey::generate();
+        let attacker = NodeKey::generate();
+        let trusted = vec![trusted_key.public_hex.clone()];
+
+        // Build a self-signed receipt with a huge budget_limits and an expensive program.
+        let p = load_program(Some("input n: int;\nsum(range(0, n))"), None).expect("p");
+        let small_inputs = json!({ "n": "5" });
+        let o = evaluate(&p, &small_inputs, Limits::DEFAULT, &lib).expect("run");
+        let mut forged =
+            issue(&attacker, &p, &small_inputs, &o, &lib, ProgramSource::Agent).expect("issue");
+        // Resign as attacker with huge limits and huge input n = 10_000_000.
+        let mut body = body_of(forged.as_object().expect("obj"));
+        body.insert("inputs".into(), json!({ "n": "10000000" }));
+        body.insert(
+            "input_digest".into(),
+            J::String(input_digest(&json!({ "n": "10000000" })).expect("id")),
+        );
+        body.insert(
+            "budget_limits".into(),
+            json!({
+                "steps": "999999999999",
+                "bits": "999999999",
+                "len": "999999999",
+                "millis": "999999999"
+            }),
+        );
+        let id_digest = canon::digest(&J::Object(body.clone())).expect("id");
+        body.insert(
+            "receipt_id".into(),
+            J::String(format!("ucmr_{}", &id_digest[..32])),
+        );
+        let sig = attacker
+            .sign(
+                canon::canonical(&J::Object(body.clone()))
+                    .expect("c")
+                    .as_bytes(),
+            )
+            .expect("sign");
+        body.insert("signature".into(), J::String(sig));
+        forged = J::Object(body);
+
+        let started = std::time::Instant::now();
+        let err = verify_replay(&forged, &trusted, &lib).expect_err("untrusted must fail");
+        assert!(
+            matches!(err, ReceiptError::Untrusted),
+            "expected Untrusted, got {err:?}"
+        );
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "untrusted receipt took too long: {:?}",
+            started.elapsed()
+        );
+
+        // A trusted receipt with limits above the operator ceiling is clamped to the ceiling.
+        let p_ok = load_program(Some("input n: int;\nsum(range(0, n))"), None).expect("p");
+        let inputs_50 = json!({ "n": "50" });
+        let o50 = evaluate(&p_ok, &inputs_50, Limits::DEFAULT, &lib).expect("run");
+        let r50 = issue(
+            &trusted_key,
+            &p_ok,
+            &inputs_50,
+            &o50,
+            &lib,
+            ProgramSource::Agent,
+        )
+        .expect("issue");
+        let tight = Limits {
+            steps: 5,
+            bits: 65_536,
+            len: 10,
+            millis: 2_000,
+        };
+        let clamped_err = verify_replay_with_ceiling(&r50, &trusted, &lib, tight)
+            .expect_err("tight operator ceiling must clamp replay");
+        assert!(
+            matches!(clamped_err, ReceiptError::Replay(_)),
+            "expected replay budget failure under tight ceiling, got {clamped_err:?}"
+        );
+    }
+
+    #[test]
+    fn verif04_bound_receipt_signs_session_and_manifest_digest() {
+        let lib = Library::builtin().expect("lib");
+        let key = NodeKey::generate();
+        let trusted = vec![key.public_hex.clone()];
+        let p = load_program(
+            Some("input p: money[EUR];\nround(p * 3, 2, \"half_even\")"),
+            None,
+        )
+        .expect("p");
+        let inputs = json!({ "p": "21.50 EUR" });
+        let o = evaluate(&p, &inputs, Limits::DEFAULT, &lib).expect("run");
+        let binding = ActionBinding {
+            session_id: Some("sess-crv090-01".into()),
+            manifest_digest: Some("aa".repeat(32)),
+        };
+        let r = issue_bound(&key, &p, &inputs, &o, &lib, ProgramSource::Agent, &binding)
+            .expect("issue_bound");
+        assert_eq!(r["session_id"], "sess-crv090-01");
+        assert_eq!(r["manifest_digest"], "aa".repeat(32));
+        assert_eq!(r["result"]["decimal"], "64.50");
+        assert!(verify_signature(&r, &trusted).expect("sig").trusted);
+        verify_replay(&r, &trusted, &lib).expect("replay");
+
+        let mut tampered = r.clone();
+        tampered["session_id"] = J::String("sess-other".into());
+        assert!(verify_signature(&tampered, &trusted).is_err());
     }
 }
