@@ -512,7 +512,7 @@ runtime_reflection:
 | **Path** | `runtime_reflection.include_invisible` |
 | **Type** | `boolean` |
 | **Default** | `false` |
-| **Description** | When `true`, reflection events include elements marked as invisible/private in the registry. When `false`, these elements are excluded from reflection broadcasts. |
+| **Description** | When `true`, reflection events include elements flagged as invisible/private in the registry. When `false`, these elements are excluded from reflection broadcasts. |
 | **Example** | `include_invisible: false` |
 | **NEW** | No |
 
@@ -585,7 +585,7 @@ Each field follows the same schema:
 |-----------|-------|
 | **Path** | `approval_policy.forbidden_pattern_changes` |
 | **Default** | `"require_approval"` |
-| **Description** | Changes that match patterns explicitly marked as forbidden in the registry (e.g., removing a required attribute, setting a protected property to a disallowed value). |
+| **Description** | Changes that match patterns explicitly listed as forbidden in the registry (e.g., removing a required attribute, setting a protected property to a disallowed value). |
 | **Example** | `forbidden_pattern_changes: "require_approval"` |
 | **NEW** | No |
 
@@ -1368,7 +1368,7 @@ perception:
 | **Path** | `perception.profile_erosion_half_life_ms` |
 | **Type** | `integer` (milliseconds) |
 | **Default** | `604800000` (7 days) |
-| **Description** | Half-life for profile decay. Profile entries lose half their weight after this period of inactivity, allowing the profile to "forget" outdated patterns. |
+| **Description** | Half-life for profile erosion. Profile entries lose half their weight after this period of inactivity, allowing the profile to "forget" outdated patterns. |
 | **Example** | `profile_erosion_half_life_ms: 604800000` |
 | **NEW** | No |
 
@@ -1445,16 +1445,17 @@ perception:
 
 ## 20. lattice_memory
 
-Attractor-based similarity memory that stores and retrieves past action/event patterns using LSH (Locality-Sensitive Hashing).
+Discrete non-hyperbolic attractor memory storing judged proposal digests, 256-bit integer SimHash fingerprints, Multi-Index Hashing (MIH) bands, Formal Concept Analysis closures and HLC/TIM causal trajectory labels. Strictly observational: never skips any Admit Gate wall.
 
 ```yaml
 lattice_memory:
- enabled: true
- max_attractors: 2000
- similarity_threshold: 0.95
- index_type: "lsh"
- lsh_tables: 8
- lsh_hash_dimension: 4
+  enabled: true
+  capacity_per_domain: 100000
+  simhash_min_score: 230
+  durable_fsync: false
+  max_segment_records: 50000
+  retain_sealed_segments: 4
+  hlc_authority: true
 ```
 
 ### lattice_memory.enabled
@@ -1464,65 +1465,75 @@ lattice_memory:
 | **Path** | `lattice_memory.enabled` |
 | **Type** | `boolean` |
 | **Default** | `true` |
-| **Description** | Master switch for lattice memory (pattern storage and retrieval). When `true`, past actions/events are stored as attractors for similarity matching. |
+| **Description** | Enables observational recording and trajectory retrieval in Lattice Memory. |
 | **Example** | `enabled: true` |
 | **NEW** | No |
 
-### lattice_memory.max_attractors
+### lattice_memory.capacity_per_domain
 
 | Attribute | Value |
 |-----------|-------|
-| **Path** | `lattice_memory.max_attractors` |
+| **Path** | `lattice_memory.capacity_per_domain` |
 | **Type** | `integer` |
-| **Default** | `2000` |
-| **Description** | Maximum number of attractors retained in the memory store. When exceeded, the oldest/least-frequently-accessed attractors are evicted. |
-| **Example** | `max_attractors: 2000` |
-| **NEW** | No |
+| **Default** | `100000` |
+| **Description** | Maximum attractors retained per domain before deterministic `(support, last_seen_unix, key)` min-heap eviction. |
+| **Example** | `capacity_per_domain: 100000` |
+| **NEW** | Yes |
 
-### lattice_memory.similarity_threshold
-
-| Attribute | Value |
-|-----------|-------|
-| **Path** | `lattice_memory.similarity_threshold` |
-| **Type** | `float` (0.0 - 1.0) |
-| **Default** | `0.95` |
-| **Description** | Cosine-similarity threshold for considering two patterns a match. Higher values require closer matches. |
-| **Example** | `similarity_threshold: 0.95` |
-| **NEW** | No |
-
-### lattice_memory.index_type
+### lattice_memory.simhash_min_score
 
 | Attribute | Value |
 |-----------|-------|
-| **Path** | `lattice_memory.index_type` |
-| **Type** | `string` (enum) |
-| **Valid Values** | `"lsh"`, `"flat"`, `"hnsw"` |
-| **Default** | `"lsh"` |
-| **Description** | Index data structure for similarity search. `lsh` uses Locality-Sensitive Hashing (fast, approximate). `flat` does brute-force search (exact, slower). `hnsw` uses Hierarchical Navigable Small World graphs. |
-| **Example** | `index_type: "lsh"` |
-| **NEW** | No |
+| **Path** | `lattice_memory.simhash_min_score` |
+| **Type** | `integer` (0 - 256) |
+| **Default** | `230` |
+| **Description** | Integer 256-bit SimHash agreement threshold (`256 - hamming_distance`) for attractor merging and hot route hints. |
+| **Example** | `simhash_min_score: 230` |
+| **NEW** | Yes |
 
-### lattice_memory.lsh_tables
+### lattice_memory.durable_fsync
 
 | Attribute | Value |
 |-----------|-------|
-| **Path** | `lattice_memory.lsh_tables` |
+| **Path** | `lattice_memory.durable_fsync` |
+| **Type** | `boolean` |
+| **Default** | `false` |
+| **Description** | Flush every appended frame to disk before returning. When `false`, snapshots and head checkpoints flush deterministically. |
+| **Example** | `durable_fsync: false` |
+| **NEW** | Yes |
+
+### lattice_memory.max_segment_records
+
+| Attribute | Value |
+|-----------|-------|
+| **Path** | `lattice_memory.max_segment_records` |
 | **Type** | `integer` |
-| **Default** | `8` |
-| **Description** | Number of LSH hash tables. More tables increase recall at the cost of memory. Only used when `index_type: "lsh"`. |
-| **Example** | `lsh_tables: 8` |
-| **NEW** | No |
+| **Default** | `50000` |
+| **Description** | Records written per domain segment before sealing an immutable epoch segment and advancing the manifest checkpoint. |
+| **Example** | `max_segment_records: 50000` |
+| **NEW** | Yes |
 
-### lattice_memory.lsh_hash_dimension
+### lattice_memory.retain_sealed_segments
 
 | Attribute | Value |
 |-----------|-------|
-| **Path** | `lattice_memory.lsh_hash_dimension` |
+| **Path** | `lattice_memory.retain_sealed_segments` |
 | **Type** | `integer` |
 | **Default** | `4` |
-| **Description** | Number of hash functions per LSH table (hash key length). Higher values increase selectivity. Only used when `index_type: "lsh"`. |
-| **Example** | `lsh_hash_dimension: 4` |
-| **NEW** | No |
+| **Description** | Number of sealed historical epoch segments retained on disk per domain alongside the live checkpoint snapshot. |
+| **Example** | `retain_sealed_segments: 4` |
+| **NEW** | Yes |
+
+### lattice_memory.hlc_authority
+
+| Attribute | Value |
+|-----------|-------|
+| **Path** | `lattice_memory.hlc_authority` |
+| **Type** | `boolean` |
+| **Default** | `true` |
+| **Description** | Attaches Hybrid Logical Clock (`hlc`), IETF TIM clock confidence (`tim_state`, `tim_conf`) and Lamport Vector Clock (`vc_sha256`) causal stamps to observational dynAEP trajectory records. |
+| **Example** | `hlc_authority: true` |
+| **NEW** | Yes |
 
 ---
 

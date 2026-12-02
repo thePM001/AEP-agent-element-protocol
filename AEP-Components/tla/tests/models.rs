@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 /// Every shipped TLA+ model relative to `AEP-Components/tla`.
-const MODEL_REGISTRY: [(&str, &str); 13] = [
+const MODEL_REGISTRY: [(&str, &str); 14] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
@@ -13,6 +13,7 @@ const MODEL_REGISTRY: [(&str, &str); 13] = [
     ("EdeLifecycle", "specs/EdeLifecycle.tla.md"),
     ("GraphEngine", "specs/GraphEngine.tla.md"),
     ("LastApplied", "LastApplied.tla"),
+    ("LatticeMemorySafety", "specs/LatticeMemorySafety.tla.md"),
     ("PulseQueueBounds", "specs/PulseQueueBounds.tla.md"),
     ("TemporalBounds", "TemporalBounds.tla"),
     ("UcbAirlock", "specs/UcbAirlock.tla.md"),
@@ -194,4 +195,16 @@ fn graph_engine_model_pins_positive_step_and_loop_bounds() {
     assert!(join_quorum >= 1);
     // Reference aep-graph-engine crate directly so workspace coupling is checked at compile time.
     let _ = std::any::type_name::<aep_graph_engine::GraphEngine>();
+}
+
+#[test]
+fn lattice_memory_model_pins_positive_bounds_and_crate_coupling() {
+    let cfg = read(&model_dir().join("specs/LatticeMemorySafety.cfg"));
+    let cap = cfg_constant(&cfg, "Cap");
+    let scopes = cfg_constant(&cfg, "Scopes");
+    let max_seq = cfg_constant(&cfg, "MaxSeq");
+    assert!(cap >= 1 && cap <= aep_lattice_memory::core::DEFAULT_CAPACITY_PER_DOMAIN as i64);
+    assert!(scopes >= 2);
+    assert!(max_seq >= 2);
+    let _ = std::any::type_name::<aep_lattice_memory::LogBackend>();
 }

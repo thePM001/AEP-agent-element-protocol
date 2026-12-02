@@ -144,7 +144,7 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         min_support: usize,
     },
-    /// Emit a Lattice Memory `intent` domain knot payload for an intent phase.
+    /// Emit or persist a Lattice Memory `intent` domain knot payload for an intent phase.
     Knot {
         #[arg(long)]
         data_dir: PathBuf,
@@ -152,6 +152,9 @@ enum Command {
         intent_id: String,
         #[arg(long, default_value = "solidify")]
         phase: String,
+        /// Optional Lattice Memory store folder to record and search `intent` knots directly.
+        #[arg(long)]
+        memory_store: Option<PathBuf>,
     },
 }
 
@@ -517,16 +520,71 @@ fn run(cmd: Command) -> Result<(Value, bool), String> {
             data_dir,
             intent_id,
             phase,
+            memory_store,
         } => {
             assert_safe_id(&intent_id, "intent_id").map_err(|e| e.to_string())?;
             let store = IntentLedgerStore::new(&data_dir);
             let decl = store
                 .load_declaration(&intent_id)
                 .map_err(|e| e.to_string())?;
-            let components: Vec<String> = decl
+            let mut components: Vec<String> = decl
                 .as_ref()
                 .map(|d| d.declared_components.clone())
                 .unwrap_or_default();
+            components.sort();
+            let shape_val = json!({
+                "kind": "intent_knot",
+                "intent_id": intent_id,
+                "statement": decl.as_ref().map(|d| d.statement.as_str()),
+                "components": components,
+            });
+            let memory_receipt = if let Some(mem_dir) = memory_store {
+                use aep_lattice_memory::{
+                    CoreConfig, Fingerprint, LogBackend, MemoryBackend, NewRecord, OpenOptionsLog,
+                    ProposalShape, SimHash,
+                };
+                if let Some(parent) = mem_dir.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let mut backend =
+                    LogBackend::open(&mem_dir, OpenOptionsLog::new(CoreConfig::default()))
+                        .map_err(|e| e.to_string())?;
+                let shape = ProposalShape::from_value(&shape_val);
+                let fp = Fingerprint::SimHash(SimHash::of_shape(&shape));
+                let mut labels = BTreeMap::new();
+                labels.insert(String::from("kind"), String::from("intent_knot"));
+                labels.insert(String::from("phase"), phase.clone());
+                labels.insert(String::from("intent_id"), intent_id.clone());
+                let rec = NewRecord {
+                    entry_id: format!("ik-{phase}-{intent_id}-{}", now_unix()),
+                    domain: String::from("intent"),
+                    element_id: intent_id.clone(),
+                    accepted: true,
+                    recorded_at_unix: now_unix() as i64,
+                    shape_digest: shape.digest(),
+                    fingerprint: fp.clone(),
+                    labels,
+                    body: None,
+                };
+                let receipt = backend.record(&rec).map_err(|e| e.to_string())?;
+                let hits = backend
+                    .search("intent", &fp, 5, 210)
+                    .map_err(|e| e.to_string())?;
+                let fca = backend
+                    .concept_summary("intent", 64, 2)
+                    .map_err(|e| e.to_string())?;
+                Some(json!({
+                    "recorded": true,
+                    "key": receipt.key,
+                    "attractor_key": receipt.attractor_key,
+                    "hash": hex::encode(receipt.hash),
+                    "similar_attractors": hits.len(),
+                    "fca_concepts": fca.concepts.len(),
+                    "fca_implications": fca.implications.len(),
+                }))
+            } else {
+                None
+            };
             Ok((
                 json!({
                     "kind": "intent_knot",
@@ -534,12 +592,8 @@ fn run(cmd: Command) -> Result<(Value, bool), String> {
                     "phase": phase,
                     "intent_id": intent_id,
                     "backends": ["lattice-memory"],
-                    "shape": {
-                        "kind": "intent_knot",
-                        "intent_id": intent_id,
-                        "statement": decl.as_ref().map(|d| d.statement.as_str()),
-                        "components": components,
-                    }
+                    "shape": shape_val,
+                    "memory": memory_receipt,
                 }),
                 true,
             ))

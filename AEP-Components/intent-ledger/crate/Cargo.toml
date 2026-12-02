@@ -16,6 +16,7 @@ name = "aep-intent-ledger"
 path = "src/main.rs"
 
 [dependencies]
+aep-lattice-memory = { path = "../../lattice-memory/crate" }
 base64.workspace = true
 clap.workspace = true
 hex.workspace = true

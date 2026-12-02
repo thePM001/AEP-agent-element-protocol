@@ -310,6 +310,7 @@ name = "aep-dynaep"
 version = "2.9.0"
 dependencies = [
  "aep-kernel-types",
+ "aep-lattice-memory-core",
  "hex",
  "proptest",
  "regex",
@@ -481,6 +482,7 @@ dependencies = [
 name = "aep-intent-ledger"
 version = "2.9.0"
 dependencies = [
+ "aep-lattice-memory",
  "base64",
  "clap",
  "hex",
@@ -690,6 +692,7 @@ dependencies = [
  "aep-base-node-pulse",
  "aep-envelope",
  "aep-graph-engine",
+ "aep-lattice-memory",
  "aep-ucb",
  "aep-ucb-perimeter-v1",
  "serde_json",

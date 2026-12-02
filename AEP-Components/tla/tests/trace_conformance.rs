@@ -384,3 +384,144 @@ fn ucb_airlock_trace_obeys_paper005_invariants_s1_through_s5() {
     assert!(!is_allowed_caller_header("cookie"));
     assert!(is_allowed_caller_header("content-type"));
 }
+
+#[test]
+fn lattice_memory_trace_obeys_safety_invariants() {
+    use aep_lattice_memory::core::{
+        CoreConfig, Fingerprint, FrameContext, MemoKey, MemoPolicyScope, ProposalShape,
+        ShardedExactMemo, SimHash, WallRow,
+    };
+    use aep_lattice_memory::{
+        DomainAnchor, LogBackend, MemoryBackend, MemoryError, NewRecord, OpenOptionsLog,
+    };
+    use std::collections::BTreeMap;
+
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("tempdir");
+    };
+    let store_path = dir.path().join("lm");
+    let opts = OpenOptionsLog::new(CoreConfig {
+        capacity_per_domain: 2,
+        ..CoreConfig::default()
+    });
+    let Ok(mut backend) = LogBackend::open(&store_path, opts) else {
+        panic!("open log backend");
+    };
+
+    let ctx = FrameContext {
+        agent_id: "agent-tla",
+        docking_port: "inference_engine",
+        contract_id: "c-1",
+    };
+
+    // DenyNeverFormsAttractor: a denied record appends to the log without forming any attractor.
+    let deny_ev = serde_json::json!({
+        "action_path": "ucb:ingest",
+        "payload": {"step": "deny-1"}
+    });
+    let deny_shape = ProposalShape::from_event(&deny_ev, &ctx);
+    let deny_sim = SimHash::of_shape(&deny_shape);
+    let deny_rec = NewRecord {
+        entry_id: String::from("e-deny-1"),
+        domain: String::from("admit.inference_engine"),
+        element_id: String::from("agent-tla"),
+        accepted: false,
+        recorded_at_unix: 1_700_000_001,
+        shape_digest: deny_shape.digest(),
+        fingerprint: Fingerprint::SimHash(deny_sim),
+        labels: BTreeMap::from([(String::from("wall"), String::from("gap:agent_permission"))]),
+        body: None,
+    };
+    let Ok(out_deny) = backend.record(&deny_rec) else {
+        panic!("record deny");
+    };
+    assert!(out_deny.attractor_key.is_none());
+    let Ok(counts0) = backend.counts() else {
+        panic!("counts after deny");
+    };
+    assert_eq!(counts0.attractors, 0);
+
+    // AttractorCountBounded: inserting 3 distinct accepted shapes under cap=2 bounds attractors <= 2.
+    let mut last_head_hash = [0u8; 32];
+    let mut last_seq = 0u64;
+    for step in 1..=3u64 {
+        let ev = serde_json::json!({
+            "action_path": format!("ucb:allow-{step}"),
+            "payload": {"distinct_branch": format!("branch-{step}"), "seq": step}
+        });
+        let shape = ProposalShape::from_event(&ev, &ctx);
+        let sim = SimHash::of_shape(&shape);
+        let rec = NewRecord {
+            entry_id: format!("e-allow-{step}"),
+            domain: String::from("admit.inference_engine"),
+            element_id: String::from("agent-tla"),
+            accepted: true,
+            recorded_at_unix: 1_700_000_010 + step as i64,
+            shape_digest: shape.digest(),
+            fingerprint: Fingerprint::SimHash(sim),
+            labels: BTreeMap::new(),
+            body: None,
+        };
+        let Ok(out) = backend.record(&rec) else {
+            panic!("record allow {step}");
+        };
+        assert!(out.attractor_key.is_some());
+        let Ok(st) = backend.counts() else {
+            panic!("counts {step}");
+        };
+        assert!(
+            st.attractors <= 2,
+            "AttractorCountBounded violated: {}",
+            st.attractors
+        );
+        last_head_hash = out.hash;
+        last_seq = out.key as u64;
+    }
+    let anchor = DomainAnchor {
+        domain: String::from("admit.inference_engine"),
+        records: last_seq,
+        head_hash: last_head_hash,
+    };
+    assert!(LogBackend::check_anchor(&store_path, &anchor).is_ok());
+
+    // AnchorPrefixIntegrity: deleting the first frame from .lmlog while keeping the tail frame
+    // must be refused by full-chain check_anchor.
+    drop(backend);
+    let log_file = store_path.join("admit.inference_engine.lmlog");
+    let raw = std::fs::read(&log_file).expect("read lmlog");
+    let first_body_len = u32::from_le_bytes(raw[16..20].try_into().unwrap()) as usize;
+    let first_frame_end = 16 + 4 + first_body_len + 32;
+    let mut tampered = Vec::new();
+    tampered.extend_from_slice(&raw[..16]);
+    tampered.extend_from_slice(&raw[first_frame_end..]);
+    std::fs::write(&log_file, tampered).expect("write prefix-deleted lmlog");
+    assert!(matches!(
+        LogBackend::check_anchor(&store_path, &anchor),
+        Err(MemoryError::Corrupt(_))
+    ));
+
+    // StaleMemoNeverReplayed: rotating GAP policy scope clears cached shards and isolates MemoKey.
+    let scope_1 = MemoPolicyScope::from_walls([0x11; 32], &[String::from("w1")]);
+    let scope_2 = MemoPolicyScope::from_walls([0x22; 32], &[String::from("w1")]);
+    let memo = ShardedExactMemo::with_scope(64, 8192, scope_1);
+    let old_key = MemoKey::of_scoped(
+        "writing",
+        &scope_1.gap_policy_digest,
+        &scope_1.wall_set_digest,
+        b"hello world",
+    );
+    assert!(memo.insert_scoped(
+        "writing",
+        b"hello world",
+        vec![WallRow {
+            id: String::from("w1"),
+            family: String::from("writing"),
+            closed: false,
+            reason: String::new(),
+        }],
+    ));
+    assert!(memo.get(&old_key).is_some());
+    memo.set_policy_scope(scope_2);
+    assert!(memo.get(&old_key).is_none());
+    assert!(memo.get_scoped("writing", b"hello world").is_none());
+}

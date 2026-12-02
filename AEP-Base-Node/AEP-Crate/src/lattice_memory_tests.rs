@@ -900,3 +900,39 @@ fn the_self_test_writes_no_record_to_any_store() {
     assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
     assert_eq!(std::env::current_dir().unwrap(), before);
 }
+
+#[test]
+fn policy_scope_rotation_invalidates_stale_memo_rows_and_vec0_retires() {
+    let memory = VerdictMemory::in_memory().unwrap();
+    let scope_a = MemoPolicyScope::from_walls([0xAA; 32], &[String::from("writing:no_em_dashes")]);
+    let scope_b = MemoPolicyScope::from_walls(
+        [0xBB; 32],
+        &[
+            String::from("writing:no_em_dashes"),
+            String::from("writing:no_oxford_comma"),
+        ],
+    );
+    memory.set_policy_scope(scope_a);
+    let bytes = event("check scoped memo");
+    let trace = PureWallTrace {
+        family: "writing",
+        input: String::from("clean prose"),
+        rows: vec![AdmitWall::open("writing:no_em_dashes")],
+        replayed: false,
+    };
+    memory.note_verdict(&note("e-scope-1", &bytes, true, &[]), Some(trace));
+    assert!(memory.replay("writing", "clean prose").is_some());
+
+    // Rotating to a new GAP bundle / Admit wall set immediately invalidates the old scope.
+    memory.set_policy_scope(scope_b);
+    assert!(memory.replay("writing", "clean prose").is_none());
+
+    // Legacy `lattice_memory_vec0` table is retired alongside `lattice_memory_meta`.
+    let scratch = tempfile::tempdir().unwrap();
+    let db_path = scratch.path().join("aep-action-lattice.db");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("CREATE TABLE lattice_memory_vec0 (id INTEGER PRIMARY KEY);")
+        .unwrap();
+    assert!(retire_old_store(&conn, &db_path));
+    assert!(!retire_old_store(&conn, &db_path));
+}

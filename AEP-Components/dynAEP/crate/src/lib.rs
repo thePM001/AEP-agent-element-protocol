@@ -11,6 +11,7 @@ pub mod causal;
 pub mod clock;
 pub mod constraints;
 pub mod ede;
+pub mod memory_trajectory;
 pub mod mtl;
 pub mod perception;
 pub mod recovery;
@@ -31,6 +32,10 @@ pub use clock::{
 pub use constraints::{
     path_matches_glob, ForbiddenSequence, LatticeConstraint, RateLimitConfig,
     SlidingWindowRateLimiter,
+};
+pub use memory_trajectory::{
+    shape_of_lattice_event, stamp_from_dynaep, DynAepMemoryConfig, DynAepTrajectoryMemory,
+    DYNAEP_TRAJECTORY_DOMAIN,
 };
 pub use mtl::{TemporalHistory, TemporalRule};
 pub use perception::{

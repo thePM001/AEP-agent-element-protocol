@@ -229,16 +229,17 @@ perception:
   rego_policy_path: "./policies/perception-policy.rego"
 
 # ---------------------------------------------------------------------------
-# OPT-007: LATTICE MEMORY (unchanged from v0.4)
+# OPT-007: LATTICE MEMORY (AEP 2.9 discrete SimHash + MIH + segmented log)
 # ---------------------------------------------------------------------------
 
 lattice_memory:
   enabled: true
-  max_attractors: 2000
-  similarity_threshold: 0.95
-  index_type: "lsh"
-  lsh_tables: 8
-  lsh_hash_dimension: 4
+  capacity_per_domain: 100000
+  simhash_min_score: 230
+  durable_fsync: false
+  max_segment_records: 50000
+  retain_sealed_segments: 4
+  hlc_authority: true
 
 # ---------------------------------------------------------------------------
 # TA-3: TEMPORAL AUTHORITY AUDIT

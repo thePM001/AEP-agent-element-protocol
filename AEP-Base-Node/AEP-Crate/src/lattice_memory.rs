@@ -32,7 +32,8 @@
 
 use aep_admit::{AdmitWall, MemoryView, PureWallMemo, PureWallTrace};
 use aep_lattice_memory::core::{
-    hmac_sha256, ExactMemo, MemoKey, WallRow, DEFAULT_MEMO_BYTES, DEFAULT_MEMO_CAPACITY,
+    hmac_sha256, ExactMemo, MemoKey, MemoPolicyScope, WallRow, DEFAULT_MEMO_BYTES,
+    DEFAULT_MEMO_CAPACITY,
 };
 use aep_lattice_memory::{
     is_judged_domain, CoreConfig, DomainAnchor, Fingerprint, FrameContext, InMemoryBackend,
@@ -45,7 +46,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -492,6 +493,7 @@ struct Queued {
 /// The memory of a running node.
 pub struct VerdictMemory {
     memo: Mutex<ExactMemo>,
+    policy_scope: RwLock<Option<MemoPolicyScope>>,
     sender: Mutex<Option<SyncSender<Queued>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     stats: Arc<Stats>,
@@ -683,6 +685,7 @@ impl VerdictMemory {
             .spawn(move || write_loop(backend, receiver, &worker_stats, key, worker_ledger))?;
         Ok(Arc::new(VerdictMemory {
             memo: Mutex::new(ExactMemo::new(DEFAULT_MEMO_CAPACITY, DEFAULT_MEMO_BYTES)),
+            policy_scope: RwLock::new(None),
             sender: Mutex::new(Some(sender)),
             worker: Mutex::new(Some(worker)),
             stats,
@@ -741,26 +744,53 @@ impl VerdictMemory {
         MemoryView { memo: self }
     }
 
+    /// Rotate the active GAP policy / Admit wall-set scope of the pure-wall memo.
+    /// Any memoized rows under an older scope are invalidated immediately (`DENY on miss`).
+    pub fn set_policy_scope(&self, scope: MemoPolicyScope) {
+        if let Ok(mut guard) = self.policy_scope.write() {
+            if guard.as_ref() != Some(&scope) {
+                *guard = Some(scope);
+                if let Ok(mut memo) = self.memo.lock() {
+                    *memo = ExactMemo::new(DEFAULT_MEMO_CAPACITY, DEFAULT_MEMO_BYTES);
+                }
+            }
+        }
+    }
+
+    fn current_memo_key(&self, family: &str, input: &[u8]) -> Option<MemoKey> {
+        let guard = self.policy_scope.read().ok()?;
+        Some(match guard.as_ref() {
+            Some(scope) => MemoKey::of_scoped(
+                family,
+                &scope.gap_policy_digest,
+                &scope.wall_set_digest,
+                input,
+            ),
+            None => MemoKey::of(family, input),
+        })
+    }
+
     /// Take a verdict after it is written: store the computed rows of the pure family
     /// in the memo and hand the note to the writer. This never waits. A full queue
     /// drops the note and counts it.
     pub fn note_verdict(&self, note: &VerdictNote<'_>, trace: Option<PureWallTrace>) {
         if let Some(trace) = trace {
             if !trace.replayed {
-                let key = MemoKey::of(trace.family, trace.input.as_bytes());
-                let rows = trace
-                    .rows
-                    .into_iter()
-                    .map(|wall| WallRow {
-                        id: wall.id,
-                        family: wall.family,
-                        closed: wall.closed,
-                        reason: wall.reason,
-                    })
-                    .collect();
-                if let Ok(mut memo) = self.memo.lock() {
-                    if memo.insert(key, rows) {
-                        self.stats.memo_stored.fetch_add(1, Ordering::Relaxed);
+                if let Some(key) = self.current_memo_key(trace.family, trace.input.as_bytes()) {
+                    let rows = trace
+                        .rows
+                        .into_iter()
+                        .map(|wall| WallRow {
+                            id: wall.id,
+                            family: wall.family,
+                            closed: wall.closed,
+                            reason: wall.reason,
+                        })
+                        .collect();
+                    if let Ok(mut memo) = self.memo.lock() {
+                        if memo.insert(key, rows) {
+                            self.stats.memo_stored.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -907,8 +937,9 @@ impl Drop for VerdictMemory {
 
 impl PureWallMemo for VerdictMemory {
     fn replay(&self, family: &str, input: &str) -> Option<Vec<AdmitWall>> {
+        let key = self.current_memo_key(family, input.as_bytes())?;
         let memo = self.memo.lock().ok()?;
-        let rows = memo.get(&MemoKey::of(family, input.as_bytes()))?;
+        let rows = memo.get(&key)?;
         drop(memo);
         self.stats.memo_replayed.fetch_add(1, Ordering::Relaxed);
         Some(

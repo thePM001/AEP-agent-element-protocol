@@ -132,6 +132,7 @@ pub fn verify_store(data_dir: &Path, ledger: &Connection) -> Result<VerifyReport
 
 /// Name of the table in which the store before this one kept its rows in the ledger file.
 pub(super) const OLD_ROWS_TABLE: &str = "lattice_memory_meta";
+pub(super) const OLD_VEC0_TABLE: &str = "lattice_memory_vec0";
 /// Suffix of the index file the store before this one kept beside the ledger file.
 pub(super) const OLD_INDEX_SUFFIX: &str = ".usearch";
 
@@ -141,14 +142,17 @@ pub(super) const OLD_INDEX_SUFFIX: &str = ".usearch";
 pub fn retire_old_store(ledger: &Connection, lattice_db: &Path) -> bool {
     let had_rows = ledger
         .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [OLD_ROWS_TABLE],
+            "SELECT 1 FROM sqlite_master WHERE name IN (?1, ?2) LIMIT 1",
+            [OLD_ROWS_TABLE, OLD_VEC0_TABLE],
             |_| Ok(()),
         )
         .is_ok();
     let rows_removed = had_rows
         && ledger
-            .execute_batch("DROP TABLE IF EXISTS lattice_memory_meta")
+            .execute_batch(
+                "DROP TABLE IF EXISTS lattice_memory_meta;
+                 DROP TABLE IF EXISTS lattice_memory_vec0;",
+            )
             .is_ok();
     let index_removed = match lattice_db.file_name() {
         Some(name) => {

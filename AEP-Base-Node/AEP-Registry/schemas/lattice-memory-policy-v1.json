@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aep.newlisbon.agency/schemas/lattice-memory-policy-v1.json",
+  "title": "AEP 2.9 Lattice Memory Policy Extension v1",
+  "type": "object",
+  "required": [
+    "enabled",
+    "durable_fsync",
+    "body_prohibited_on_judged_domains",
+    "verdict_bypass_allowed",
+    "memo_policy_scoped",
+    "capacity_per_domain",
+    "simhash_min_score",
+    "lookup_table_domains",
+    "memo_capacity",
+    "memo_max_bytes",
+    "retention",
+    "domain_allowlist"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "enabled": { "type": "boolean" },
+    "durable_fsync": { "type": "boolean" },
+    "body_prohibited_on_judged_domains": { "type": "boolean", "const": true },
+    "verdict_bypass_allowed": { "type": "boolean", "const": false },
+    "memo_policy_scoped": { "type": "boolean", "const": true },
+    "capacity_per_domain": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+    "simhash_min_score": { "type": "integer", "minimum": 0, "maximum": 256 },
+    "lookup_table_domains": { "type": "integer", "minimum": 0, "maximum": 256 },
+    "memo_capacity": { "type": "integer", "minimum": 0, "maximum": 1048576 },
+    "memo_max_bytes": { "type": "integer", "minimum": 0, "maximum": 268435456 },
+    "retention": {
+      "type": "object",
+      "required": [
+        "max_segment_records",
+        "retain_sealed_segments",
+        "require_helix_anchor_before_prune"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "max_segment_records": { "type": "integer", "minimum": 1000 },
+        "retain_sealed_segments": { "type": "integer", "minimum": 1 },
+        "require_helix_anchor_before_prune": { "type": "boolean" }
+      }
+    },
+    "domain_allowlist": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+    }
+  }
+}

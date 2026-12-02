@@ -5,7 +5,7 @@
 use aep_tla_verify::tlc::{self, Outcome};
 use std::path::{Path, PathBuf};
 
-const MODELS: [(&str, &str); 13] = [
+const MODELS: [(&str, &str); 14] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
@@ -14,6 +14,7 @@ const MODELS: [(&str, &str); 13] = [
     ("EdeLifecycle", "specs/EdeLifecycle.tla.md"),
     ("GraphEngine", "specs/GraphEngine.tla.md"),
     ("LastApplied", "LastApplied.tla"),
+    ("LatticeMemorySafety", "specs/LatticeMemorySafety.tla.md"),
     ("PulseQueueBounds", "specs/PulseQueueBounds.tla.md"),
     ("TemporalBounds", "TemporalBounds.tla"),
     ("UcbAirlock", "specs/UcbAirlock.tla.md"),
@@ -368,8 +369,29 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
+        // 29-30: LatticeMemorySafety
+        (
+            "LatticeMemorySafety",
+            "specs/LatticeMemorySafety.tla.md",
+            "LatticeMemoryDenyFormsAttractor",
+            vec![(
+                "LET formAttractor == (pendingVerdict = \"allow\")",
+                "LET formAttractor == (pendingVerdict \\in {\"allow\", \"deny\"})",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "LatticeMemorySafety",
+            "specs/LatticeMemorySafety.tla.md",
+            "LatticeMemoryReplaysStalePolicyMemo",
+            vec![(
+                "LET memoHit == useMemo /\\ memoPresent /\\ (memoScope = activeScope) IN",
+                "LET memoHit == useMemo /\\ memoPresent IN",
+            )],
+            "tlc-safety",
+        ),
     ];
-    assert_eq!(cases.len(), 28);
+    assert_eq!(cases.len(), 30);
     for (base_name, base_rel, mutant_name, edits, reason) in cases {
         assert_eq!(
             mutant(base_name, base_rel, mutant_name, &edits),

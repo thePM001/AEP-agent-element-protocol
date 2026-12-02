@@ -255,8 +255,17 @@ export class LatticeMemoryCheckpointStore implements CheckpointStore {
         throw new Error("checkpoint store: the history answer is no page of records");
       }
       for (const record of page.records) {
-        const body = isRecord(record) ? record.body : undefined;
-        if (isCheckpoint(body)) kept.push(copyCheckpoint(body));
+        if (!isRecord(record)) continue;
+        const labels = isRecord(record.labels) ? record.labels : null;
+        const isDeclaredCheckpoint = labels?.kind === GRAPH_CHECKPOINT_KIND;
+        const body = record.body;
+        if (!isCheckpoint(body)) {
+          if (isDeclaredCheckpoint) {
+            throw new Error("checkpoint store: corrupt or malformed checkpoint record body");
+          }
+          continue;
+        }
+        kept.push(copyCheckpoint(body));
       }
       if (page.next === null || page.next === undefined) {
         validateMonotonicChainedCheckpoints(kept);
@@ -274,19 +283,41 @@ export class LatticeMemoryCheckpointStore implements CheckpointStore {
 export const CHECKPOINT_PAGE_RECORDS = 500;
 
 function validateMonotonicChainedCheckpoints(kept: GraphCheckpoint[]): void {
-  const chained = kept.filter((cp) => cp.stepIndex !== undefined && cp.checkpointDigest !== undefined);
-  if (chained.length === 0) return;
+  const anyChained = kept.some(
+    (cp) =>
+      cp.stepIndex !== undefined ||
+      cp.checkpointDigest !== undefined ||
+      cp.prevCheckpointDigest !== undefined,
+  );
+  if (!anyChained) return;
   let lastStep = 0;
   let prevDigest = GENESIS_CHECKPOINT_DIGEST;
-  for (const cp of chained) {
+  for (let i = 0; i < kept.length; i += 1) {
+    const cp = kept[i]!;
+    if (
+      cp.stepIndex === undefined ||
+      cp.checkpointDigest === undefined ||
+      cp.prevCheckpointDigest === undefined
+    ) {
+      throw new Error(`checkpoint_chain_broken: missing integrity fields at index ${i}`);
+    }
     if (cp.stepIndex !== lastStep + 1) {
-      throw new Error(`checkpoint_chain_broken: expected stepIndex ${lastStep + 1}, got ${cp.stepIndex}`);
+      throw new Error(
+        `checkpoint_chain_broken: expected stepIndex ${lastStep + 1}, got ${cp.stepIndex}`,
+      );
     }
     if (cp.prevCheckpointDigest !== prevDigest) {
-      throw new Error(`checkpoint_chain_broken: prevCheckpointDigest mismatch at step ${cp.stepIndex}`);
+      throw new Error(
+        `checkpoint_chain_broken: prevCheckpointDigest mismatch at step ${cp.stepIndex}`,
+      );
+    }
+    const { checkpointDigest: storedDigest, prevCheckpointDigest: _prev, ...body } = cp;
+    const recomputed = computeCheckpointDigest(prevDigest, body);
+    if (recomputed !== storedDigest) {
+      throw new Error(`checkpoint_tampered: digest mismatch at step ${cp.stepIndex}`);
     }
     lastStep = cp.stepIndex;
-    prevDigest = cp.checkpointDigest!;
+    prevDigest = storedDigest;
   }
 }
 

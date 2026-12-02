@@ -141,6 +141,9 @@ function isStrict() {
  * intent meet in one attractor and a search finds what was recorded.
  */
 export function intentKnotShape({ intentId, statement, components }) {
+  if (typeof intentId !== "string" || intentId.trim().length === 0) {
+    throw new Error("intentKnotShape: intentId is required");
+  }
   return {
     kind: INTENT_KNOT_KIND,
     intent_id: intentId,
@@ -318,6 +321,34 @@ export function historyIntentKnots(intentId, opts = {}) {
     return {
       intent_id: intentId,
       entries: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Extract observational Formal Concept Analysis concepts and attribute implications
+ * across recorded `intent` knots in Lattice Memory.
+ */
+export function conceptsIntentKnots(opts = {}) {
+  const dataDir = expandHome(opts.dataDir ?? defaultPaths().dataDir);
+  const configPath = opts.configPath ?? join(dataDir, "base-node.json");
+  const cli = opts.memoryCliPath ?? resolveMemoryCliPath(configPath);
+  const storePath = opts.memoryStore ?? resolveMemoryStorePath(configPath, dataDir);
+  if (!existsSync(cli)) {
+    return { domain: INTENT_KNOT_DOMAIN, concepts: [], implications: [], error: `${MEMORY_PROGRAM} not found: ${cli}` };
+  }
+  try {
+    return runMemoryCli(cli, storePath, "concepts", {
+      domain: INTENT_KNOT_DOMAIN,
+      limit: opts.limit ?? 128,
+      min_support: opts.minSupport ?? 2,
+    });
+  } catch (err) {
+    return {
+      domain: INTENT_KNOT_DOMAIN,
+      concepts: [],
+      implications: [],
       error: err instanceof Error ? err.message : String(err),
     };
   }

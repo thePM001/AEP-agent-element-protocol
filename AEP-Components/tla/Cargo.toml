@@ -27,6 +27,7 @@ aep-admit = { path = "../admit/crate" }
 aep-base-node-pulse = { path = "../base-node-pulse/crate" }
 aep-envelope = { path = "../envelope/crate" }
 aep-graph-engine = { path = "../graph-engine/crate" }
+aep-lattice-memory = { path = "../lattice-memory/crate" }
 aep-ucb = { path = "../../AEP-Base-Node/AEP-Docks/ucb/crate" }
 aep-ucb-perimeter-v1 = { path = "../../AEP-Base-Node/AEP-Docks/ucb/perimeter-v1" }
 serde_json.workspace = true

@@ -26,11 +26,13 @@ The memory is one folder, `lattice-memory`, in the data folder of the Base Node 
 
 | File | Role |
 |------|------|
-| `store.lmmeta` | The format version and the dimension of operator embeddings |
-| `<domain>.lmlog` | The append-only log of one domain |
+| `store.lmmeta` | The format version and the dimension of operator embeddings (`0o600`) |
+| `<domain>.lmlog` | The active append-only log of one domain |
 | `<domain>.lmsnap` | A snapshot of the attractors of one domain, so a large log opens fast |
+| `<domain>.lmmanifest` | Integrity-checked SHA-256 segment manifest when epoch rotation is enabled |
+| `<domain>.lmseg.<epoch>` | Sealed epoch segment retained up to `--retain-segments` |
 
-The domains of the Base Node are `admit.inference_engine`, `admit.validation_engine`, `admit.future_features` and `admit.regulation_module`, one per docking port. Only the Base Node writes them: the program `aep-lattice-memory` refuses a record for these domains. The Intent Ledger writes to `intent` and the Graph Engine to `graph`. The Base Node does not open those two.
+The domains of the Base Node are `admit.inference_engine` plus `admit.validation_engine` plus `admit.future_features` and `admit.regulation_module`, one per docking port. Only the Base Node writes or searches them: the program `aep-lattice-memory` refuses both `record` and `search` for these domains. The Intent Ledger writes to `intent`, the Graph Engine to `graph` and `dynAEP` trajectory memory to `dynaep`. The Base Node does not open those domains.
 
 Two things of the memory are outside the folder, in the data folder of the node:
 
@@ -100,12 +102,14 @@ What to do then: stop the node, keep a copy of the folder, find out what happene
 - Check a store without the ledger: `aep-lattice-memory --store <folder> verify`. Exit code 1 means the store does not hold together.
 - Read the recorded verdicts of a port: `echo '{"port":"validation_engine"}' | aep-lattice-memory --store <folder> verdicts`. The answer is one page. Send the `next` of a page as `after` to read on.
 - Read counts without a running node: `aep-lattice-memory --store <folder> health`.
-- Write many records from a program of your own: use `record-lines`, one process for all records. A call of `record` opens the store, writes one record and closes.
+- Write many records or serve continuous queries from a program of your own: use `record-lines` or `serve-stdio` (one open store handle, 4 MiB line bound). In TypeScript, use `@aep/lattice-memory` and `LatticeMemoryStdioClient`.
+- Configure online segmented retention: pass `--max-segment-records <n> --retain-segments <k>` (governed by `AEP-Policy-System/reference/lattice-memory.gap`) so sealed `<domain>.lmseg.<epoch>` segments rotate behind `<domain>.lmmanifest` while `verify` and `check_anchor` enforce full-chain integrity.
+- Inspect Formal Concept Analysis closures or seal Double-Helix Evidence Ledger receipts: run `aep-lattice-memory --store <folder> concepts` or `aep-lattice-memory --store <folder> helix-anchor` (dual Ed25519 plus ML-DSA-65 witness signatures).
 - Use operator embeddings: create the store with `--embedding-dim <n>`. An embedding of any other length is refused with an error and is never cut or padded.
-- Coming from the earlier store: the Base Node starts a fresh store. It removes the rows of the earlier store from the ledger file and the index file beside it. The earlier rows are not carried over.
+- Coming from the earlier store: the Base Node starts a fresh store. It removes the rows of the earlier store plus `lattice_memory_vec0` and the index file beside it. The earlier rows are not carried over.
 
 ## What Memory does not do
 
-Memory does not Admit, does not Apply and does not rewrite agent permission. A nearby past allow is evidence for a later reader and is not membership proof for this capsule.
+Memory does not Admit, does not Apply and does not rewrite agent permission. A nearby past allow or FCA implication is evidence for a later reader and is not membership proof for this capsule.
 
-The logs only grow, by about 250 bytes per verdict. No retention setting exists. An operator who needs room stops the node, moves a log file with its snapshot away and starts the node once with `AEP_LATTICE_MEMORY_ACCEPT_STORE=1`.
+When `--max-segment-records` is omitted, logs grow monotonically by about 250 bytes per verdict; enable `--max-segment-records` and `--retain-segments` (with Double-Helix anchoring prior to prune) when bounded disk retention is required without stopping the node.

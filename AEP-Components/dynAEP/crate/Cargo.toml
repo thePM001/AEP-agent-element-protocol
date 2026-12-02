@@ -23,6 +23,7 @@ path = "src/main.rs"
 
 [dependencies]
 aep-kernel-types = { path = "../../kernel-types/crate" }
+aep-lattice-memory-core = { path = "../../lattice-memory/core" }
 hex = { workspace = true }
 regex = { workspace = true }
 rusqlite = { workspace = true }

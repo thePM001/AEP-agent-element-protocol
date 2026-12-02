@@ -96,4 +96,39 @@ describe("Graph Engine checkpoints in Lattice Memory", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("refuses corrupt checkpoint bodies and tampered chained digests", () => {
+    const corruptStore = new LatticeMemoryCheckpointStore({
+      runId: "run-corrupt",
+      program: () => ({
+        records: [{ labels: { kind: "graph_checkpoint" }, body: { broken: true } }],
+        next: null,
+      }),
+    });
+    expect(() => corruptStore.list()).toThrow(/corrupt or malformed checkpoint record body/);
+
+    const tamperedChainStore = new LatticeMemoryCheckpointStore({
+      runId: "run-tampered",
+      program: () => ({
+        records: [
+          {
+            labels: { kind: "graph_checkpoint" },
+            body: {
+              runId: "run-tampered",
+              stepIndex: 1,
+              nodeId: "start",
+              timestamp: 10,
+              graphDigest: "aa".repeat(32),
+              prevCheckpointDigest: "00".repeat(32),
+              checkpointDigest: "ff".repeat(32),
+              context: { input: {}, variables: {}, history: [] },
+              vectorClock: { start: 1 },
+            },
+          },
+        ],
+        next: null,
+      }),
+    });
+    expect(() => tamperedChainStore.list()).toThrow(/checkpoint_tampered/);
+  });
 });
