@@ -111,6 +111,64 @@ deny_perception[msg] {
     )
 }
 
+# Reject live UI visual flash above WCAG 2.2 SC 2.3.1 3 Hz seizure ceiling
+deny_perception[msg] {
+    input.perception.modality == "ui_visual"
+    input.perception.annotations.flash_hz > 3.0
+    msg := sprintf(
+        "UI flash frequency %v Hz exceeds WCAG 2.2 ceiling 3.0 Hz",
+        [input.perception.annotations.flash_hz]
+    )
+}
+
+# Reject live UI interactive target shift inside 300 ms clickjacking cooldown
+deny_perception[msg] {
+    input.perception.modality == "ui_visual"
+    input.perception.annotations.target_shift_cooldown_ms < 300
+    msg := sprintf(
+        "UI target-shift cooldown %v ms below 300 ms safety floor",
+        [input.perception.annotations.target_shift_cooldown_ms]
+    )
+}
+
+# Reject non-urgent UI layout shift during active user-input grace window (< 500 ms)
+deny_perception[msg] {
+    input.perception.modality == "ui_visual"
+    input.perception.annotations.shifts_layout == true
+    input.perception.annotations.urgent != true
+    input.perception.annotations.user_input_idle_ms < 500
+    msg := sprintf(
+        "Non-urgent UI layout shift during active user input (%v ms < 500 ms)",
+        [input.perception.annotations.user_input_idle_ms]
+    )
+}
+
+# Reject AV sync offset outside ITU-R BT.1359 hard window (-150..+250 ms)
+deny_perception[msg] {
+    input.perception.modality == "av_sync"
+    input.perception.annotations.av_sync_offset_ms < -150
+    msg := sprintf("AV sync offset %v ms below -150 ms", [input.perception.annotations.av_sync_offset_ms])
+}
+
+deny_perception[msg] {
+    input.perception.modality == "av_sync"
+    input.perception.annotations.av_sync_offset_ms > 250
+    msg := sprintf("AV sync offset %v ms exceeds +250 ms", [input.perception.annotations.av_sync_offset_ms])
+}
+
+# Reject spatial FOV outside 30..120 degrees
+deny_perception[msg] {
+    input.perception.modality == "spatial"
+    input.perception.annotations.fov_degrees < 30
+    msg := sprintf("Spatial FOV %v deg below 30 deg", [input.perception.annotations.fov_degrees])
+}
+
+deny_perception[msg] {
+    input.perception.modality == "spatial"
+    input.perception.annotations.fov_degrees > 120
+    msg := sprintf("Spatial FOV %v deg exceeds 120 deg", [input.perception.annotations.fov_degrees])
+}
+
 # ---------------------------------------------------------------------------
 # Soft Violations: Warn but allow with clamping
 # ---------------------------------------------------------------------------

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aep.newlisbon.agency/schemas/dynaep-event-v2.json",
+  "title": "dynAEP 2.0 LatticeEvent Envelope",
+  "type": "object",
+  "required": ["source", "action_path", "payload"],
+  "properties": {
+    "source": { "type": "string", "minLength": 1 },
+    "action_path": { "type": "string", "minLength": 1 },
+    "agent_id": { "type": "string" },
+    "payload": { "type": "object" },
+    "agent_ts_ms": { "type": "integer", "minimum": 1 },
+    "sender_clock_offset_ms": { "type": "integer" },
+    "causal": {
+      "type": "object",
+      "properties": {
+        "source_node": { "type": "string" },
+        "vector_clock": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "parent_event_ids": { "type": "array", "items": { "type": "string" } },
+        "target_id": { "type": "string" },
+        "expected_parent_event_id": { "type": ["string", "null"] }
+      }
+    },
+    "perception": {
+      "type": "object",
+      "properties": {
+        "modality": {
+          "type": "string",
+          "enum": ["", "speech", "haptic", "notification", "sensor", "audio", "ui_visual", "av_sync", "spatial"]
+        },
+        "flash_hz": { "type": "number", "minimum": 0, "maximum": 3.0 },
+        "animation_duration_ms": { "type": "integer", "minimum": 16 },
+        "target_shift_cooldown_ms": { "type": "integer", "minimum": 300 },
+        "user_input_idle_ms": { "type": "integer", "minimum": 0 },
+        "shifts_layout": { "type": "boolean" },
+        "urgent": { "type": "boolean" },
+        "dom_mutations_per_sec": { "type": "number", "minimum": 0, "maximum": 60 },
+        "motion_amplitude": { "type": "number", "minimum": 0, "maximum": 1 },
+        "av_sync_offset_ms": { "type": "integer", "minimum": -150, "maximum": 250 },
+        "fov_degrees": { "type": "number", "minimum": 30, "maximum": 120 }
+      }
+    }
+  }
+}

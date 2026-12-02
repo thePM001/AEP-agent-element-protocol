@@ -308,9 +308,15 @@ name = "aep-dynaep"
 version = "2.9.0"
 dependencies = [
  "aep-kernel-types",
+ "hex",
+ "proptest",
+ "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -351,6 +357,7 @@ dependencies = [
  "aep-base-node-pulse",
  "aep-caw-runtime",
  "aep-covenant",
+ "aep-dynaep",
  "aep-envelope",
  "aep-evaluation-chain",
  "aep-evidence-ledger",

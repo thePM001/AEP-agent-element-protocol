@@ -28,6 +28,9 @@ export type ActionCategory =
 export const HOOK_NAME_ALIASES: Record<string, string> = {
   mle: "mle-validator",
   "mle-validator": "mle-validator",
+  gliner2: "gliner2-validator",
+  "gliner2.5-decide": "gliner2-validator",
+  system1: "gliner2-validator",
   noop: "noop",
 };
 
@@ -717,6 +720,7 @@ export class ActionLattice {
 export class LatticeFilter {
   private lattice: ActionLattice;
   private interests: Map<string, AgentInterest> = new Map();
+  private interestTimestamps: Map<string, number[]> = new Map();
   /** Global satisfied set for system-level ordering. Per-agent tracking uses agentId:actionPath keys as well. */
   private satisfiedActions: Set<string> = new Set();
   private hookRegistry: HookRegistry;
@@ -760,15 +764,139 @@ export class LatticeFilter {
     this.satisfiedActions.add(`agt|${who}|${path}`);
   }
 
-  /** Check if an action path matches a glob pattern */
+  /** Linear-time segment glob matcher (no dynamic RegExp; ReDoS-proof). */
   pathMatchesGlob(glob: string, actionPath: string): boolean {
-    const escaped = glob
-      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-      .replace(/\*\*/g, "___DOUBLESTAR___")
-      .replace(/\*/g, "[^:]+")
-      .replace(/___DOUBLESTAR___/g, ".*");
-    const regex = new RegExp(`^${escaped}$`);
-    return regex.test(actionPath);
+    if (!glob || !actionPath) return false;
+    const g = glob.split(":");
+    const p = actionPath.split(":");
+    const m = g.length;
+    const n = p.length;
+    const dp: boolean[][] = Array.from({ length: m + 1 }, () => Array<boolean>(n + 1).fill(false));
+    dp[0]![0] = true;
+    for (let i = 1; i <= m; i++) {
+      if (g[i - 1] === "**") dp[i]![0] = dp[i - 1]![0]!;
+    }
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        if (g[i - 1] === "**") {
+          dp[i]![j] = dp[i - 1]![j]! || dp[i]![j - 1]!;
+        } else if (g[i - 1] === "*" || g[i - 1] === p[j - 1]) {
+          dp[i]![j] = dp[i - 1]![j - 1]!;
+        }
+      }
+    }
+    return dp[m]![n]!;
+  }
+
+  /** Parse rate string such as "10/min", "2/sec" or "100/hour". */
+  private parseRateSpec(rate?: string): { limit: number; windowMs: number } | null {
+    if (!rate) return null;
+    const m = rate.trim().match(/^(\d+)\s*\/\s*(sec|min|hour)$/i);
+    if (!m) return null;
+    const limit = Number(m[1]);
+    if (!Number.isFinite(limit) || limit <= 0) return null;
+    const unit = m[2]!.toLowerCase();
+    const windowMs = unit === "sec" ? 1_000 : unit === "min" ? 60_000 : 3_600_000;
+    return { limit, windowMs };
+  }
+
+  /** Match registered agent interests enforcing glob, constraints and max_rate sliding window. */
+  matchInterests(event: LatticeEvent, nowMs: number = Date.now()): AgentInterest[] {
+    const matched: AgentInterest[] = [];
+    for (const [, interest] of this.interests) {
+      const pathOk = interest.watch_paths.some((wp) => this.pathMatchesGlob(wp, event.action_path));
+      if (!pathOk) continue;
+
+      if (interest.constraints) {
+        let constraintOk = true;
+        for (const [k, expected] of Object.entries(interest.constraints)) {
+          if (k === "min_confidence" && typeof expected === "number") {
+            const actual = Number(event.payload?.confidence);
+            if (!Number.isFinite(actual) || actual < expected) {
+              constraintOk = false;
+              break;
+            }
+          } else if (event.payload?.[k] !== expected) {
+            constraintOk = false;
+            break;
+          }
+        }
+        if (!constraintOk) continue;
+      }
+
+      const rate = this.parseRateSpec(interest.max_rate);
+      if (rate) {
+        const cutoff = nowMs - rate.windowMs;
+        const prev = (this.interestTimestamps.get(interest.agent_id) ?? []).filter((t) => t >= cutoff);
+        if (prev.length >= rate.limit) {
+          this.interestTimestamps.set(interest.agent_id, prev);
+          continue;
+        }
+        prev.push(nowMs);
+        this.interestTimestamps.set(interest.agent_id, prev);
+      }
+
+      matched.push(interest);
+    }
+    return matched;
+  }
+
+  /** Collect-all Admit evaluation over Action Lattice walls (order-invariant). */
+  admitCollectAll(event: LatticeEvent): {
+    allow: boolean;
+    walls: Array<{ id: string; family: string; closed: boolean; reason: string }>;
+  } {
+    const walls: Array<{ id: string; family: string; closed: boolean; reason: string }> = [];
+    const node = this.lattice.get(event.action_path);
+    walls.push({
+      id: "dag.membership",
+      family: "dag",
+      closed: !node,
+      reason: node ? "node exists" : `unknown action_path ${event.action_path}`,
+    });
+
+    if (!node) {
+      walls.push({ id: "dag.parents", family: "dag", closed: false, reason: "membership wall covers miss" });
+      walls.push({ id: "gap.agent_permission", family: "gap", closed: false, reason: "membership wall covers miss" });
+      walls.push({ id: "dag.constraints", family: "dag", closed: false, reason: "membership wall covers miss" });
+      return { allow: false, walls };
+    }
+
+    const permOk = this.lattice.agentPermission(event.action_path, event.agent_id);
+    walls.push({
+      id: "gap.agent_permission",
+      family: "gap",
+      closed: !permOk,
+      reason: permOk ? "agent permission listed" : "this agent does not have permission for this action",
+    });
+
+    const orderCheck = this.lattice.partialOrderSatisfied(
+      event.action_path,
+      this.satisfiedActions,
+      event.agent_id,
+    );
+    walls.push({
+      id: "dag.parents",
+      family: "dag",
+      closed: !orderCheck.satisfied,
+      reason: orderCheck.satisfied ? "parents satisfied" : `missing parents ${orderCheck.missing.join(",")}`,
+    });
+
+    const serverPayload: Record<string, unknown> = {
+      ...(event.payload || {}),
+      registered_agents: Array.from(this.interests.keys()),
+      registered_agent_ids: Array.from(this.interests.keys()),
+    };
+    delete serverPayload.registered;
+    const cc = this.lattice.evaluateConstraints(event.action_path, serverPayload);
+    walls.push({
+      id: "dag.constraints",
+      family: "dag",
+      closed: cc.failed.length > 0,
+      reason: cc.failed.length === 0 ? "constraints satisfied" : cc.failed.map((f) => f.reason).join("; "),
+    });
+
+    return { allow: walls.every((w) => !w.closed), walls };
   }
 
   /**

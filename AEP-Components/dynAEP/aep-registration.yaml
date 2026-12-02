@@ -79,8 +79,21 @@ dynAEP-cca-bridge-config:
   category: integration
   description: "Maps config.dynaep from CCA plan-executor to DynAEPBridgeConfig for runtime activation."
   agent_permission: ["*"]
-  version: "1.0.0"
+  version: "2.0.0"
   location: "AEP-Components/hyperlattice/lib/dynaep-bridge-config.mjs"
   dependencies: ["dynAEP-lattice"]
   interfaces:
     - "buildBridgeConfigFromDynaep(dynaepConfig, repoRoot) -> DynAEPBridgeConfig"
+
+dynAEP-temporal-causal-engine:
+  label: "dynAEP 2.0 Temporal Authority, Causal Chain, Live Perception and System-1 Engine"
+  category: governance
+  description: "Zero-unsafe Rust crate aep-dynaep and TypeScript DynAEPBridge parity runtime with HLC, IETF TIM, MTL, Lamport Vector Clocks, SQLite/JSONL 3-phase recovery, live UI perception timing and GLiNER-2 / GLiNER2.5-Decide System-1 walls."
+  agent_permission: ["*"]
+  version: "2.0.0"
+  location: "crate/src/lib.rs"
+  dependencies: ["dynAEP-lattice"]
+  interfaces:
+    - "DynAepEngine::process(event, time_source) -> EngineVerdict"
+    - "DynAEPBridge.processEvent(event) -> Promise<BridgeAdmitOutcome>"
+    - "aep-dynaep (check-lattice | perception-check | system1-check | verify-chain | recover | ede-wall)"

@@ -1,45 +1,54 @@
 # 07 / dynAEP
 
-Status: normative. Stability: evolving. The Action Lattice, the hook loader and the webhook, SSE and poll observers are tested; the MLE hook is host supplied. Readiness: Active - Partial (40 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
+Status: normative. Stability: stable. Zero-unsafe pure-Rust crate and CLI `aep-dynaep` plus TypeScript parity runtime (`DynAEPBridge`) implement Action Lattice partial-order governance, Temporal Authority v2 (`BridgeClock`, Hybrid Logical Clocks, IETF TIM quality, Metric Temporal Logic windows and workflow temporal primitives), Lamport Vector Clock causal ordering with bounded reorder drain and durable SQLite WAL / JSONL 3-phase recovery, live interface and multimodal perception timing (`dynAEP-TA-P v2`) and monotonically restrictive System-1 model walls (`GLiNER-2` / `GLiNER2.5-Decide`). Readiness: Active - Hardening (92 % vs plan, verified by Gemini 4 Neon on 02.12.2026).
 
 ## What it is
 
-dynAEP (dynamic AEP) is the engine for temporal governance and causal event order. It knows which actions exist, what must have happened before each action and how old an event may be. It serves systems in which events arrive all the time, for example live interfaces with several agents.
+dynAEP (dynamic AEP) is the engine for temporal governance, causal event-chain control, live interface perception timing and neuro-symbolic System-1 pre-validation. It knows which actions exist, what must have happened before each action, how old an event may be, how multi-agent event chains order causally and whether human-facing outputs stay safe under perceptual and accessibility limits. It serves systems in which events arrive continuously, such as live multi-agent interfaces.
 
 ## Place among the 20
 
-Events come from agents, interfaces and external sources through observers. dynAEP validates them against the Action Lattice and routes them to interested agents. Crossings into the kernel travel on the Lattice Channels (08) to the AEP Base Node (01), where the Admit Gate (04) is the product verdict. The Graph Engine (05) and the hyperlattice read projections of the live graph. Policy nodes are written in GAP (06).
+Events come from agents, interfaces and external sources through observers. dynAEP validates them in one collect-all Admit meet across Action Lattice, GAP permission, Temporal Authority v2, Causal Engine, Live Perception v2 and System-1 walls, then routes them to interested agents. Crossings into the kernel travel on the Lattice Channels (08) to the AEP Base Node (01), where the Admit Gate (04) is the product verdict. Accepted causal chains export as Evidence Ledger (09) Strand A links. The Graph Engine (05) and the hyperlattice read projections of the live graph. Policy nodes are written in GAP (06).
 
 ## What ships in 2.9
 
-- The Action Lattice in TypeScript, the one live graph of actions with parents and constraints, with the Rust crate `aep-dynaep` beside it.
-- Temporal authority with a staleness threshold and causal ordering of events.
-- Observers for webhook, SSE and poll sources and a loader for validation hooks.
-- The hyperlattice in `AEP-Components/hyperlattice/`: one policy wrap per governed system and the guide for a custom sub-lattice.
-- The wrap coverage report in `AEP-Components/wrap-coverage/`.
+- Zero-unsafe pure-Rust workspace crate and standalone CLI `aep-dynaep` (`AEP-Components/dynAEP/crate/`):
+  - **Action Lattice and Full YAML Constraints** (`lib.rs`, `constraints.rs`, `ede.rs`): partial-order DAG with agent/session partitioning, `DENY on miss` on `required_field`, `threshold`, `authorization`, `regex`, `enum` and `custom` constraints, forbidden action pairs, sliding-window rate limits, linear-time segment glob matching and backward-compatible `ede-wall`.
+  - **Temporal Authority v2** (`clock.rs`, `mtl.rs`, `workflow.rs`): monotonic `BridgeClock` with injectable `TimeSource`, Hybrid Logical Clocks (HLC), IETF TIM state machine (`LOCKED` / `HOLDOVER` / `FREEWHEEL`) with Welford variance and confidence classes `A-F`, independent `time.authority`, `time.future`, `time.stale` and `time.clock_quality` walls, Metric Temporal Logic (`within_ms_of_parent`, `cooldown_ms`, `valid_interval`, `not_concurrent_with`) and bridge-clock workflow primitives (`TemporalDeadline`, `TemporalTimeout`, `TemporalSleepResume`, 5-field `TemporalSchedule`).
+  - **Causal Event-Chain Control and Durable Recovery** (`causal.rs`, `store.rs`, `recovery.rs`): sparse Lamport `VectorClock`, strict readiness and replay/regression rejection, canonical SHA-256 `event_id` DAG, bounded reorder buffer with deterministic HLC drain, concurrent write conflict resolution (`last_write_wins`, `optimistic_lock`, `deny_concurrent`), `SqliteCausalStore` (WAL) + atomic `FileCausalStore` (strict `DENY on miss` on corrupt lines and symlink escapes), 3-phase `BridgeRecoveryProtocol` and `EvidenceHelixLink` export.
+  - **Live Interface and Multimodal Perception Timing (`dynAEP-TA-P v2`)** (`perception.rs`): 8 modalities (`ui_visual`, `av_sync`, `speech`, `haptic`, `notification`, `sensor`, `audio`, `spatial`) enforcing WCAG 2.2 flash `<= 3.0 Hz`, click-target shift cooldown `>= 300 ms`, active user-input grace window freeze (`>= 500 ms`), ITU-R BT.1359 AV sync, simultaneous cross-modality ceiling (`<= 3`), idempotent soft clamping and bounded EMA adaptive user profiles.
+  - **Neuro-Symbolic System-1 Integration (`GLiNER-2` / `GLiNER2.5-Decide`)** (`system1.rs`, `system1-bridge/`): monotonically restrictive `system1.<rule_id>` walls, pinned `model_sha256`, deterministic `(model_sha256, schema_hash, input_sha256)` replay cache, loopback-only `LoopbackSystem1Client`, opt-in `--features onnx-gliner2` artifact verifier and reference loopback `system1-bridge/server.mjs`.
+  - **Standalone CLI** (`main.rs`): `check-lattice`, `perception-check`, `system1-check`, `verify-chain`, `recover`, `ede-wall` and stdin event mode.
+- TypeScript parity runtime (`bridge/index.ts`, `bridge/clock.ts`, `bridge/causal.ts`, `bridge/perception.ts`, `bridge/system1/index.ts`, `bridge/lattice/index.ts`, `bridge/hook-loader.ts`) with `DynAEPBridge`, wire-level `LATTICE_REGISTER`, rate-limited agent interests and webhook, SSE and poll observers.
+- Hardened hyperlattice wrap (`AEP-Components/hyperlattice/`) and `AEP-Components/wrap-coverage/`.
+- Formal verification and conformance: Rust `proptest` algebraic proofs (`crate/tests/dynaep_props.rs`), formal TLA+ safety and liveness model (`docs/DYNAEP-TEMPORAL-CAUSAL-TLA-MODEL.md`), cross-language golden conformance vectors (`AEP-Components/dynAEP/vectors/dynaep-temporal-causal.json`), JSON Schemas (`AEP-Base-Node/AEP-Registry/schemas/dynaep-event-v2.json` and `dynaep-system1-v1.json`) and live refuse-then-pass Layer 19 in `AEP-User-Experience/examples/end-to-end-run`.
 - The page gives a threshold of 5000 ms for every event. In this tree `max_staleness_ms: 5000` is the value in the configuration reference and an operator can change it. The fixed age bound of 5000 ms in the kernel belongs to the Base Node Pulse (10).
 
 ## Layout
 
 | Path | Role |
 |------|------|
-| `bridge/` | The TypeScript runtime with the Action Lattice |
-| `crate/` | The crate `aep-dynaep` |
-| `observers/`, `hooks/` | Event sources and validation hooks |
-| `registries/`, `policies/` | Lattice registry and policy files |
-| `dynaep-config.yaml` | The configuration file |
-| `tests/` | vitest suites |
+| `crate/src/` | Zero-unsafe Rust crate `aep-dynaep` (`lib`, `constraints`, `clock`, `mtl`, `workflow`, `causal`, `store`, `recovery`, `perception`, `system1`, `ede`, `main`) |
+| `bridge/` | TypeScript parity runtime (`DynAEPBridge`, `ActionLattice`, `clock`, `causal`, `perception`, `system1`, `hook-loader`) |
+| `system1-bridge/` | Reference loopback `aep-dynaep-system1-v1` bridge for `GLiNER-2` / `GLiNER2.5-Decide` |
+| `observers/`, `hooks/` | Event sources (webhook, SSE, poll) and validation hook contracts |
+| `registries/`, `policies/` | Lattice registry (`aep-lattice.yaml`) and Rego policies |
+| `docs/DYNAEP-TEMPORAL-CAUSAL-TLA-MODEL.md` | Formal TLA+ safety and liveness specification |
+| `vectors/` | Cross-language golden conformance vectors (`dynaep-temporal-causal.json`) |
+| `dynaep-config.yaml` | Configuration file (no `pulse_ms` key) |
+| `tests/` | TypeScript parity and observer suites |
 | `SPEC.md`, `CONFIG.md`, `EVENT-TYPES.md`, `NAME-POLICY.md` | Protocol documents |
-| `AEP-Components/hyperlattice/` | The hyperlattice view and the custom sub-lattice guide |
+| `AEP-Components/hyperlattice/` | Hyperlattice view and custom sub-lattice guide |
 | `AEP-Components/named-surfaces/` | Source check and sketch for named surfaces |
-| `AEP-Components/wrap-coverage/` | The wrap coverage report |
+| `AEP-Components/wrap-coverage/` | Wrap coverage report |
 
 ## Interfaces
 
 - Configuration: `dynaep-config.yaml`, described in `CONFIG.md`. It has no `pulse_ms` key.
-- Event types: `EVENT-TYPES.md`.
-- Registry: `registries/aep-lattice.yaml` lists the actions with their parents.
-- Command: `node AEP-Components/wrap-coverage/lib/wrap-coverage.mjs <inventory.yaml>` for the coverage report.
+- Event types: `EVENT-TYPES.md` and `AEP-Base-Node/AEP-Registry/schemas/dynaep-event-v2.json`.
+- System-1 contract: `AEP-Base-Node/AEP-Registry/schemas/dynaep-system1-v1.json`.
+- Registry: `registries/aep-lattice.yaml` lists actions, parents, constraints, MTL temporal rules and System-1 rules.
+- Commands: `aep-dynaep (check-lattice | perception-check | system1-check | verify-chain | recover | ede-wall)` and `node AEP-Components/wrap-coverage/lib/wrap-coverage.mjs <inventory.yaml>`.
 
 **dynAEP 1.0: Open-Source Real-Time Event Governance Protocol for AI**
 

@@ -132,11 +132,11 @@
         "AEP-Components/named-surfaces",
         "AEP-Components/wrap-coverage"
       ],
-      "readiness_level": "Active - Partial",
-      "readiness_percent": 40,
-      "readiness_note": "EDE lifecycle wall, hyperlattice boot check and wrap coverage are live; standalone CLI clock setup, YAML constraint enforcement, observer wiring and planned bridge/clock/causal-store/forecast classes remain open.",
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 92,
+      "readiness_note": "Full dynAEP 2.0 Rust and TypeScript runtime with HLC plus IETF TIM clock tracking, MTL temporal windows, canonical sparse VectorClock DAG, SQLite WAL crash recovery, 8-modality dynAEP-TA-P v2 live UI safety, System-1 GLiNER-2 loopback guardrails, TLC-verified TLA+ model, golden conformance vectors and Layer 19 E2E.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "02.12.2026"
     },
     {
       "number": "08",

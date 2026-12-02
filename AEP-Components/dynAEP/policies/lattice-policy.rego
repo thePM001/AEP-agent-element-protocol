@@ -58,6 +58,8 @@ output_actions := {
     "output:ui_mutation",
     "output:speech",
     "output:haptic",
+    "output:av_sync",
+    "output:spatial",
 }
 
 # Forbidden action sequences (ordered pairs that must never appear)
@@ -105,10 +107,39 @@ deny_lattice[msg] {
 }
 
 # Rule 5: Partial-order violation (ALL parents required, never ANY-parent)
-# Bridge provides input.parents_of (direct parents) and input.is_root.
-# If NOT a root AND any parent is missing from satisfied_actions, reject.
+# Supports both raw system keys and agent/session-partitioned keys:
+#   <path> | ses|<sid>|<path> | agt|<aid>|<path> | ses|<sid>|agt|<aid>|<path>
 parent_is_satisfied(p) {
     p == input.satisfied_actions[_]
+}
+
+parent_is_satisfied(p) {
+    input.agent_id != ""
+    key := sprintf("agt|%s|%s", [input.agent_id, p])
+    key == input.satisfied_actions[_]
+}
+
+parent_is_satisfied(p) {
+    input.session_id != ""
+    key := sprintf("ses|%s|%s", [input.session_id, p])
+    key == input.satisfied_actions[_]
+}
+
+parent_is_satisfied(p) {
+    input.session_id != ""
+    input.agent_id != ""
+    key := sprintf("ses|%s|agt|%s|%s", [input.session_id, input.agent_id, p])
+    key == input.satisfied_actions[_]
+}
+
+# Rule 10: System-1 monotonic guardrail deny (GLiNER-2 / GLiNER2.5-Decide)
+deny_lattice[msg] {
+    input.system1.required == true
+    input.system1.allow != true
+    msg := sprintf(
+        "System-1 guardrail '%v' denied action '%v': %v",
+        [input.system1.rule_id, input.action_path, input.system1.reason]
+    )
 }
 
 deny_lattice[msg] {

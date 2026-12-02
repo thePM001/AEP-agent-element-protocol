@@ -18,20 +18,27 @@ import { COMPOSER_CCA_LATTICE_REGISTRY } from "./paths.mjs";
 export const HYPERLATTICE_TOPOLOGY = "hyperlattice";
 
 function parseActionRegistryDoc(doc, relPath) {
-  const actions = doc  ?.  actions   ??   {};
-  const action_nodes = Object.entries(actions).map(([action_path, node]) => ({
-    node_family: "event",
-    action_path,
-    label: node  ?.  label   ??   action_path,
-    category: node  ?.  category   ??   "unknown",
-    parents: node  ?.  parents   ??   [],
-    children: node  ?.  children   ??   [],
-  }));
+  const actions = doc?.actions ?? {};
+  const action_nodes = Object.entries(actions).map(([action_path, node]) => {
+    const out = {
+      node_family: "event",
+      action_path,
+      label: node?.label ?? action_path,
+      category: node?.category ?? "unknown",
+      parents: node?.parents ?? [],
+      children: node?.children ?? [],
+    };
+    if (Array.isArray(node?.agent_permission)) out.agent_permission = node.agent_permission;
+    if (Array.isArray(node?.constraints)) out.constraints = node.constraints;
+    if (Array.isArray(node?.temporal_rules)) out.temporal_rules = node.temporal_rules;
+    if (Array.isArray(node?.system1)) out.system1 = node.system1;
+    return out;
+  });
   return {
     path: relPath,
-    aep_version: doc  ?.  aep_version   ??   null,
-    dynaep_version: doc  ?.  dynaep_version   ??   null,
-    lattice_revision: doc  ?.  lattice_revision   ??   null,
+    aep_version: doc?.aep_version ?? null,
+    dynaep_version: doc?.dynaep_version ?? null,
+    lattice_revision: doc?.lattice_revision ?? null,
     action_nodes,
     action_count: action_nodes.length,
   };
@@ -131,9 +138,17 @@ export function validateHyperlattice(view) {
   const knownPaths = new Set(actionNodes.map((n) => n.action_path));
 
   for (const node of actionNodes) {
-    for (const parent of node.parents   ??   []) {
-      if ( ! knownPaths.has(parent)) {
+    for (const parent of node.parents ?? []) {
+      if (!knownPaths.has(parent)) {
         errors.push(`unknown parent ${parent} for action_path ${node.action_path}`);
+      }
+    }
+    if (Array.isArray(node.agent_permission) && node.agent_permission.length === 0) {
+      errors.push(`action_path ${node.action_path} declares empty agent_permission (DENY on miss)`);
+    }
+    for (const rule of node.system1 ?? []) {
+      if (!rule?.rule_id || !rule?.model_id) {
+        errors.push(`action_path ${node.action_path} has System-1 rule missing rule_id or model_id`);
       }
     }
   }

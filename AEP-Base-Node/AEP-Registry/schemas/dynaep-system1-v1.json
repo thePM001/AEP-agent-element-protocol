@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aep.newlisbon.agency/schemas/dynaep-system1-v1.json",
+  "title": "dynAEP 2.0 System-1 Wire Contract (GLiNER-2 / GLiNER2.5-Decide)",
+  "type": "object",
+  "required": ["protocol", "rule_id", "model_id", "task", "text", "labels", "schema_hash", "input_sha256", "max_latency_ms"],
+  "properties": {
+    "protocol": { "const": "aep-dynaep-system1-v1" },
+    "rule_id": { "type": "string", "minLength": 1 },
+    "model_id": { "type": "string", "minLength": 1 },
+    "expected_model_sha256": { "type": "string" },
+    "task": { "type": "string", "enum": ["classify", "extract_entities", "extract_schema", "decide"] },
+    "text": { "type": "string" },
+    "labels": { "type": "array", "items": { "type": "string" } },
+    "schema_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "input_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "max_latency_ms": { "type": "integer", "minimum": 1 }
+  }
+}

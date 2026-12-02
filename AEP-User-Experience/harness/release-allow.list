@@ -8,7 +8,6 @@
 #
 
 AEP-Components/gap/README.md	- Fit analysis of classic GAP against AEP 2.8.6 evaluation lives at docs/CLASSIC-GAP-VS-AEP-2.8.5.md on thePM001/GAP.	the name of an upstream analysis document
-AEP-Components/dynAEP/policies/chunk-hash-verification.gap	  provenance: Created after Turbopack dev server served stale v2.6 chunk for 24+ hours despite source being v2.75, causing hydration revert on every load.	a provenance note about an incident in the 2.75 release
 AEP-Components/telemetry/lib/otel-exporter.ts	        // Short-circuit chain attributes (added by v2.75 chain runner)	a note that the 2.75 chain runner added an attribute
 docker/runtime-deps.package.json	    "yaml": "^2.8.0"	a third party dependency pin for the yaml package
 AEP-Base-Node/AEP-Docks/ucb/HISTORY.md	# UCB attach notes (AEP 2.8.6)	the heading of the attach record written for release 2.8.6
