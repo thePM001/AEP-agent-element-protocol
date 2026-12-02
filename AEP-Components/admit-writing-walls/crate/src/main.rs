@@ -8,17 +8,12 @@ fn parse_bool(raw: &str) -> bool {
     s == "true" || s == "1" || s == "yes" || s == "closed"
 }
 
-fn main() {
-    let mut buf = String::new();
-    if let Err(err) = io::stdin().read_to_string(&mut buf) {
-        eprintln!("stdin read failed: {err}");
-        std::process::exit(1);
-    }
+fn evaluate_input(buf: &str) -> String {
     let mut writing_src = String::new();
     let mut extra: Vec<AdmitWall> = Vec::new();
     for raw in buf.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
+        if line.is_empty() {
             continue;
         }
         if let Some(text) = line.strip_prefix("writing_text=") {
@@ -42,9 +37,10 @@ fn main() {
             }
         }
         if id.is_empty() {
-            if writing_src.is_empty() {
-                writing_src.push_str(line);
+            if !writing_src.is_empty() {
+                writing_src.push('\n');
             }
+            writing_src.push_str(line);
             continue;
         }
         if closed {
@@ -66,5 +62,30 @@ fn main() {
         out.push_str(&wall.reason);
         out.push('\n');
     }
-    print!("{}", out);
+    out
+}
+
+fn main() {
+    let mut buf = String::new();
+    if let Err(err) = io::stdin().read_to_string(&mut buf) {
+        eprintln!("stdin read failed: {err}");
+        std::process::exit(1);
+    }
+    print!("{}", evaluate_input(&buf));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::evaluate_input;
+
+    #[test]
+    fn hash_and_at_lines_are_evaluated_as_writing_prose() {
+        let out_hash = evaluate_input("# heading \u{2014} bad dash\n");
+        assert!(out_hash.contains("allow=false"));
+        assert!(out_hash.contains("writing:no_em_dashes"));
+
+        let out_at = evaluate_input("@ mention, red, white, and blue\n");
+        assert!(out_at.contains("allow=false"));
+        assert!(out_at.contains("writing:no_oxford_comma"));
+    }
 }

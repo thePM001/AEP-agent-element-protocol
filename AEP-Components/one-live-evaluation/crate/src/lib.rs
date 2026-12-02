@@ -66,11 +66,12 @@ pub fn attach_live_walls_in_view(
     live.extra_walls = compiled.walls;
     // process_event records this charge in the budget ledger only when Admit allows.
     live.budget_charge = compiled.charge;
-    let scene = event
-        .get("target_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    live.bind_opened_frame(scene, &dock.docking_port);
+    // Bind only the trusted opened frame docking port; untrusted event target_id never proves
+    // its own scene membership.
+    live.bind_opened_dock(&dock.docking_port);
+    if !dock.registered_scenes.is_empty() {
+        let _ = live.set_registered_scenes(dock.registered_scenes.iter().map(String::as_str));
+    }
     live.opened_agent_id = dock.agent_id.clone();
     // Live dock writing walls inspect UCM receipts through ucm_claims::text_view.
     live.snapshot.trusted_ucm_receipts = true;
@@ -142,6 +143,7 @@ mod tests {
     fn ping_one_admit_allows() {
         let mut live = LiveEntry::from_yaml(yaml()).expect("yaml");
         live.set_clock_ms(1000000);
+        live.register_scene("scene-a").expect("register scene");
         let event: Value = serde_json::from_str(
             "{\"type\":\"PING\",\"action_path\":\"root:ping\",\"payload\":{\"ok\":true},\"timestamp\":1000000,\"target_id\":\"scene-a\",\"_sequenceNumber\":1}",
         )
@@ -176,5 +178,28 @@ mod tests {
         .unwrap();
         let err = admit_then_apply(&mut live, event, &dock).expect_err("deny");
         must(err.contains("Admit collect-all walls then Apply"));
+    }
+
+    #[test]
+    fn unregistered_scene_is_denied_and_proven_scene_set_is_bounded() {
+        let mut live = LiveEntry::from_yaml(yaml()).expect("yaml");
+        live.set_clock_ms(1000000);
+        live.register_scene("scene-a").expect("register");
+        let forged: Value = serde_json::from_str(
+            "{\"type\":\"PING\",\"action_path\":\"root:ping\",\"payload\":{\"ok\":true},\"timestamp\":1000000,\"target_id\":\"scene-forged\",\"_sequenceNumber\":1}",
+        )
+        .unwrap();
+        let err = admit_then_apply(&mut live, forged, &LiveDockContext::unit_open())
+            .expect_err("unregistered scene must deny");
+        must(err.contains("scene"));
+        must(!live.snapshot.proven_scene_ids.contains("scene-forged"));
+        must(live.snapshot.proven_scene_ids.len() == 1);
+
+        for i in 1..aep_live_entry::MAX_PROVEN_SCENES {
+            live.register_scene(&format!("scene-cap-{i}"))
+                .expect("within cap");
+        }
+        must(live.register_scene("scene-overflow").is_err());
+        must(live.snapshot.proven_scene_ids.len() == aep_live_entry::MAX_PROVEN_SCENES);
     }
 }

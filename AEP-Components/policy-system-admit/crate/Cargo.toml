@@ -14,14 +14,12 @@ path = "src/main.rs"
 aep-admit = { path = "../../admit/crate" }
 aep-admit-channel-order-walls = { path = "../../admit-channel-order-walls/crate" }
 aep-gap = { path = "../../gap/crate" }
+aep-lattice-crypto = { path = "../../lattice-crypto/crate" }
 aep-scanners = { path = "../../scanners/crate" }
 gap-schema-profile-v13 = { path = "../../gap-schema-profile-v13/crate" }
 serde_json = "1"
 aep-ucm-core = { path = "../../ucm/crates/ucm-core" }
 aep-ucm-receipt = { path = "../../ucm/crates/ucm-receipt" }
-
-[dev-dependencies]
-aep-lattice-crypto = { path = "../../lattice-crypto/crate" }
 
 [lints]
 workspace = true

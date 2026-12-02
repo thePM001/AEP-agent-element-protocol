@@ -68,8 +68,13 @@
     },
     {
       "name": "tree_diagram_line_exempt",
-      "text": "| col1 | col2 | alpha -- beta",
+      "text": "├── branch ─ leaf",
       "expected_closed": []
+    },
+    {
+      "name": "leading_pipe_and_backtick_not_exempt",
+      "text": "| col1 | alpha -- beta\n` code \u2014 prose",
+      "expected_closed": ["no_em_dashes", "no_double_hyphen"]
     },
     {
       "name": "multi_violation_collect_all_in_table_order",

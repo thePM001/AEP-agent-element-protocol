@@ -62,7 +62,7 @@ pub const WALL_GATEWAY_ROUTE: &str = "gateway.route";
 /// Closes when the signer already holds its share of outbound requests in flight.
 pub const WALL_GATEWAY_AGENT_BOUND: &str = "gateway.agent_bound";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LiveDockContext {
     pub channel_id: String,
     /// Signer of the opened frame. Every agent keyed wall judges this agent.
@@ -90,6 +90,13 @@ pub struct LiveDockContext {
     pub require_signer: bool,
     /// Optional covenant specifications folded into the single live collect-all Admit pass.
     pub covenants: Vec<CovenantSpec>,
+    /// Hex-encoded ML-DSA-65 public keys of operators authorized to sign approval records.
+    pub trusted_operator_keys: Vec<String>,
+    /// Optional out-of-band signed operator approval record supplied by the dock or runtime.
+    pub operator_approval: Option<Value>,
+    /// Optional operator-registered scene IDs. When non-empty, scene membership checks against
+    /// this trusted set rather than accepting arbitrary event target_id strings.
+    pub registered_scenes: Vec<String>,
 }
 
 impl LiveDockContext {
@@ -110,6 +117,9 @@ impl LiveDockContext {
             active_lrps: Vec::new(),
             require_signer: false,
             covenants: Vec::new(),
+            trusted_operator_keys: Vec::new(),
+            operator_approval: None,
+            registered_scenes: Vec::new(),
         }
     }
 
@@ -137,6 +147,9 @@ impl LiveDockContext {
             active_lrps: Vec::new(),
             require_signer: true,
             covenants: Vec::new(),
+            trusted_operator_keys: Vec::new(),
+            operator_approval: None,
+            registered_scenes: Vec::new(),
         }
     }
 
@@ -155,6 +168,24 @@ impl LiveDockContext {
     /// The same context with loaded covenants folded into the single live Admit pass.
     pub fn with_covenants(mut self, covenants: Vec<CovenantSpec>) -> Self {
         self.covenants = covenants;
+        self
+    }
+
+    /// The same context with trusted ML-DSA-65 operator public keys for signed approvals.
+    pub fn with_trusted_operator_keys(mut self, keys: Vec<String>) -> Self {
+        self.trusted_operator_keys = keys;
+        self
+    }
+
+    /// The same context with a signed operator approval record.
+    pub fn with_operator_approval(mut self, approval: Value) -> Self {
+        self.operator_approval = Some(approval);
+        self
+    }
+
+    /// The same context with operator-registered scene IDs for scene membership checks.
+    pub fn with_registered_scenes(mut self, scenes: Vec<String>) -> Self {
+        self.registered_scenes = scenes;
         self
     }
 
@@ -303,7 +334,7 @@ pub struct LiveWalls {
 }
 
 /// The writing rows of a text: one wall per writing rule in table order computed in a
-/// single pass (removes redundant double execution).
+/// single pass (AEP-SEC-010 WP1: removes redundant double execution).
 pub fn compile_writing_block(text: &str) -> Vec<AdmitWall> {
     let _ = aep_admit_writing_walls::writing_wall_id(aep_admit::RULE_NO_EM_DASHES);
     compile_writing_walls(text)
@@ -395,6 +426,7 @@ pub fn compile_live_walls_in_view(
     temporal.session_id = dock.session_id.clone();
     walls.extend(compile_temporal_walls(&temporal));
 
+    let agent_rate = live.snapshot.agent_event_rate(&agent_id);
     let lattice_in = LatticeCompileInput {
         action_path,
         category,
@@ -406,7 +438,7 @@ pub fn compile_live_walls_in_view(
         is_root: parents.is_empty(),
         all_actions,
         simultaneous_outputs: live.snapshot.simultaneous_outputs,
-        event_rate: live.snapshot.event_rate as f64,
+        event_rate: agent_rate as f64,
         payload_empty: payload_empty(event),
         payload_repeated_violation: false,
     };
@@ -421,6 +453,7 @@ pub fn compile_live_walls_in_view(
     let policy_in = PolicySystemCompileInput {
         text: writing_text,
         action_path: lattice_in.action_path.clone(),
+        action_category: lattice_in.category.clone(),
         docking_wire: dock.docking_wire.clone(),
         docking_port: dock.docking_port.clone(),
         event_type: event
@@ -432,6 +465,8 @@ pub fn compile_live_walls_in_view(
         agent_id: lattice_in.agent_id.clone(),
         action: lattice_in.action_path.clone(),
         operator_lrp_ids: dock.active_lrps.clone(),
+        trusted_operator_keys: dock.trusted_operator_keys.clone(),
+        operator_approval: dock.operator_approval.clone(),
         event: event.clone(),
         ..Default::default()
     };
@@ -1321,5 +1356,37 @@ mod tests {
                 .iter()
                 .any(|w| w.id.starts_with("policy:gdpr:") && w.closed),
         );
+    }
+
+    #[test]
+    fn per_agent_rate_wall_isolates_agent_b_from_agent_a_burst() {
+        let mut le = live_at_clock();
+        let key_a = aep_live_entry::session_rate_key(&le.snapshot.session_id, "agent-a");
+        le.snapshot.event_rate_by_agent.insert(key_a, 11);
+        le.snapshot.event_rate = 11;
+
+        let ev_a = serde_json::json!({
+            "type": "CUSTOM",
+            "action_path": "action:write",
+            "agent_id": "agent-a",
+            "timestamp": 1000000,
+            "payload": { "ok": true }
+        });
+        let mut dock_a = LiveDockContext::unit_open();
+        dock_a.agent_id = String::from("agent-a");
+        let walls_a = compile_live_walls(&le, &ev_a, &dock_a);
+        must(wall_closed(&walls_a, "lattice.rate_limit") == Some(true));
+
+        let ev_b = serde_json::json!({
+            "type": "CUSTOM",
+            "action_path": "action:write",
+            "agent_id": "agent-b",
+            "timestamp": 1000000,
+            "payload": { "ok": true }
+        });
+        let mut dock_b = LiveDockContext::unit_open();
+        dock_b.agent_id = String::from("agent-b");
+        let walls_b = compile_live_walls(&le, &ev_b, &dock_b);
+        must(wall_closed(&walls_b, "lattice.rate_limit") != Some(true));
     }
 }

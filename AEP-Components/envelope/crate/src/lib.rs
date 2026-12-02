@@ -80,6 +80,9 @@ pub struct Snapshot {
     pub max_simultaneous_outputs: u32,
     #[serde(default)]
     pub event_rate: u32,
+    /// Per-(session, agent) event count inside the current beat window.
+    #[serde(default)]
+    pub event_rate_by_agent: HashMap<String, u32>,
     #[serde(default = "default_event_rate_max")]
     pub event_rate_max: u32,
     /// Sliding-window length (ms) for rate.session enforcement.
@@ -178,6 +181,7 @@ impl Default for Snapshot {
             simultaneous_outputs: 0,
             max_simultaneous_outputs: default_max_simultaneous_outputs(),
             event_rate: 0,
+            event_rate_by_agent: HashMap::new(),
             event_rate_max: default_event_rate_max(),
             session_rate_window_ms: default_session_rate_window_ms(),
             session_rate_max: default_session_rate_max(),
@@ -291,10 +295,23 @@ pub fn action_is_satisfied(snap: &Snapshot, path: &str, agent_id: &str) -> bool 
     parent_is_satisfied(snap, path, agent_id)
 }
 
-/// Reset per-beat kernel counters (event_rate and simultaneous_outputs) and prune expired
-/// sliding-window timestamps for rate.session against `now_ms`.
+impl Snapshot {
+    /// Current per-beat event rate for `agent_id` in this snapshot's session.
+    /// Falls back to legacy `event_rate` only when `event_rate_by_agent` has no entries.
+    pub fn agent_event_rate(&self, agent_id: &str) -> u32 {
+        if self.event_rate_by_agent.is_empty() {
+            return self.event_rate;
+        }
+        let key = session_rate_key(&self.session_id, agent_id);
+        self.event_rate_by_agent.get(&key).copied().unwrap_or(0)
+    }
+}
+
+/// Reset per-beat kernel counters (event_rate, event_rate_by_agent and simultaneous_outputs)
+/// and prune expired sliding-window timestamps for rate.session against `now_ms`.
 pub fn pulse_beat_reset(snap: &mut Snapshot, now_ms: i64) {
     snap.event_rate = 0;
+    snap.event_rate_by_agent.clear();
     snap.simultaneous_outputs = 0;
     if snap.session_rate_window_ms > 0 && now_ms > 0 {
         let cutoff = now_ms.saturating_sub(snap.session_rate_window_ms);
@@ -844,7 +861,8 @@ fn wall_restricted_rego(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             );
         }
     }
-    if snap.event_rate_max == 0 || snap.event_rate >= snap.event_rate_max {
+    let agent_rate = snap.agent_event_rate(&action.agent_id);
+    if snap.event_rate_max == 0 || agent_rate >= snap.event_rate_max {
         return wall("rego.restricted", "rego", false, "event rate closed");
     }
     wall("rego.restricted", "rego", true, "restricted fragment open")

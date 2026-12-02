@@ -120,7 +120,7 @@ impl DockClient {
                 "caw_arg_count": request.args.len(),
             },
             "timestamp": stamp,
-            "target_id": format!("caw:{session_bind}"),
+            "target_id": "caw:kernel-dock",
             "_sequenceNumber": stamp,
         });
         let frame = build_frame_for_dock(

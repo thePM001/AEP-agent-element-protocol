@@ -286,6 +286,12 @@ fn regulation_frame_registers_contract_for_validation_frames() {
     let rt =
         DockingRuntime::with_data_dir(sock_base, conn, &["runtime-lrp".to_string()], dir.path())
             .expect("runtime");
+    rt.admit
+        .live_entry
+        .lock()
+        .expect("live_entry")
+        .register_scene("scene-a")
+        .expect("scene");
     // Manifest binds sess-reg; both regulation and validation frames use it.
     install_agent_manifest(&rt, "AG-LRP", "sess-reg");
     let (_reg_frame, reg_line) = build_test_frame(
@@ -1773,6 +1779,12 @@ fn crv_runtime() -> (tempfile::TempDir, DockingRuntime) {
     let conn = open_lattice_db(&dir.path().join("dock.db")).expect("db");
     let sock_base = dir.path().join("sockets").to_string_lossy().to_string();
     let rt = DockingRuntime::with_data_dir(sock_base, conn, &[], dir.path()).expect("runtime");
+    rt.admit
+        .live_entry
+        .lock()
+        .expect("live_entry")
+        .register_scene("scene-a")
+        .expect("scene");
     (dir, rt)
 }
 
@@ -2446,6 +2458,12 @@ fn crv20_runtime(routes: &str) -> (tempfile::TempDir, DockingRuntime) {
     let conn = open_lattice_db(&dir.path().join("dock.db")).expect("db");
     let sock_base = dir.path().join("sockets").to_string_lossy().to_string();
     let rt = DockingRuntime::with_data_dir(sock_base, conn, &[], dir.path()).expect("runtime");
+    rt.admit
+        .live_entry
+        .lock()
+        .expect("live_entry")
+        .register_scene("scene-a")
+        .expect("scene");
     (dir, rt)
 }
 
@@ -2844,6 +2862,12 @@ fn collect_answers_within_500_ms_while_two_slow_fetches_run() {
 #[test]
 fn query_with_a_multi_byte_target_id_is_answered_without_a_panic() {
     let (_dir, rt) = crv20_runtime("");
+    {
+        let mut live = rt.admit.live_entry.lock().expect("live_entry");
+        for target in ["€€-00001", "中文", "é"] {
+            live.register_scene(target).expect("scene");
+        }
+    }
     install_agent_manifest(&rt, "AG-QUERY", "sess-1");
     for (seq, target) in [(1, "€€-00001"), (2, "中文"), (3, "é")] {
         let body = serde_json::json!({

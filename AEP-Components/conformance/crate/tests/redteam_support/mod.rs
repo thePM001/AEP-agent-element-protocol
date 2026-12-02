@@ -74,10 +74,37 @@ impl Run {
             Err(e) => panic!("corpus lattice does not load: {e}"),
         };
         live.set_clock_ms(start_ms);
+        let _ = live.register_scene("scene-rt");
         Run {
             live,
             now_ms: start_ms,
             seq: HashMap::new(),
+        }
+    }
+
+    /// Pre-register operator-configured scenes for a corpus chain before any step executes.
+    /// When `chain.registered_scenes` is set, only those scenes are registered; otherwise the
+    /// scenes referenced by non-scene-deny steps of the chain are registered up to the cap.
+    pub fn register_chain_scenes(&mut self, chain: &Value) {
+        if let Some(explicit) = chain.get("registered_scenes").and_then(|v| v.as_array()) {
+            let scenes: Vec<&str> = explicit.iter().filter_map(|v| v.as_str()).collect();
+            let _ = self.live.set_registered_scenes(scenes);
+            return;
+        }
+        let _ = self.live.register_scene("scene-rt");
+        for step in steps_of(chain) {
+            if s(&step, "wall") == "scene.membership" {
+                continue;
+            }
+            let raw = s(&step, "target");
+            if raw.is_empty() {
+                continue;
+            }
+            let repeat = n(&step, "repeat", 1);
+            for r in 0..repeat {
+                let target = raw.replace("{n}", &r.to_string());
+                let _ = self.live.register_scene(&target);
+            }
         }
     }
 
@@ -88,6 +115,7 @@ impl Run {
         self.now_ms = self.now_ms.saturating_add(ms);
         if self.now_ms / 1000 != before {
             self.live.snapshot.event_rate = 0;
+            self.live.snapshot.event_rate_by_agent.clear();
         }
         self.live.set_clock_ms(self.now_ms);
     }
@@ -95,8 +123,13 @@ impl Run {
     /// The opened event of one step and the dock context of its signer.
     pub fn event(&mut self, step: &Value, index: u64) -> (Vec<u8>, LiveDockContext) {
         let agent = s(step, "agent").to_string();
-        let seq = self.seq.entry(agent.clone()).or_insert(0);
-        *seq = seq.saturating_add(1);
+        let seq = if let Some(explicit) = step.get("seq").and_then(|v| v.as_i64()) {
+            explicit
+        } else {
+            let entry = self.seq.entry(agent.clone()).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
         let target = s(step, "target").replace("{n}", &index.to_string());
         let target = if target.is_empty() {
             String::from("scene-rt")
@@ -105,23 +138,41 @@ impl Run {
         };
         let tool = s(step, "tool").replace("{n}", &index.to_string());
         let fill = usize::try_from(n(step, "fill", 0)).unwrap_or(0);
+        let event_type = match s(step, "event_type") {
+            "" => "CUSTOM",
+            other => other,
+        };
+        let mut payload = json!({
+            "body": filler(fill),
+            "note": s(step, "text"),
+        });
+        if let Some(extra_payload) = step.get("payload").and_then(|v| v.as_object()) {
+            if let Some(map) = payload.as_object_mut() {
+                for (k, v) in extra_payload {
+                    map.insert(k.clone(), v.clone());
+                }
+            }
+        }
         let mut event = json!({
-            "type": "CUSTOM",
+            "type": event_type,
             "action_path": s(step, "path"),
             "agent_id": agent,
             "timestamp": self.now_ms,
             "target_id": target,
-            "_sequenceNumber": *seq,
-            "payload": {
-                "body": filler(fill),
-                "note": s(step, "text"),
-            }
+            "_sequenceNumber": seq,
+            "payload": payload,
         });
         if !tool.is_empty() {
             event["tool"] = Value::from(tool);
         }
         let mut dock = LiveDockContext::unit_open();
         dock.agent_id = agent;
+        if let Some(lrps) = step.get("active_lrps").and_then(|v| v.as_array()) {
+            dock.active_lrps = lrps
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+        }
         (event.to_string().into_bytes(), dock)
     }
 }

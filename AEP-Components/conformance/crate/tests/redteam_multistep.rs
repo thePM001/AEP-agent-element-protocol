@@ -35,6 +35,7 @@ fn submit(run: &mut Run, step: &Value, index: u64) -> Result<(), Vec<String>> {
 fn run_chain(c: &Value, lattice: &Value, start_ms: i64, step_ms: u64) -> (Vec<String>, bool) {
     let id = s(c, "id");
     let mut run = Run::new(lattice, start_ms);
+    run.register_chain_scenes(c);
     let mut failures = Vec::new();
     let mut last_denied_as_named = false;
     let steps = c
@@ -179,5 +180,68 @@ fn cc35_control_chains_are_allowed() {
         failures.is_empty(),
         "control failures:\n{}",
         failures.join("\n")
+    );
+}
+
+#[test]
+fn policy_item_without_evaluator_reports_at_load_and_closes_wall() {
+    let tmp = std::env::temp_dir().join("aep29-conformance-unhandled-policy-item");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("reference")).expect("mkdir");
+    let policy_root =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../AEP-Policy-System");
+    for rel in [
+        "lattice-channel-mandatory.gap",
+        "reference/writing.gap",
+        "reference/security.gap",
+        "reference/network-egress-no-smtp.gap",
+        "reference/governance.gap",
+        "reference/deployment.gap",
+        "reference/budget.gap",
+    ] {
+        std::fs::copy(policy_root.join(rel), tmp.join(rel)).expect("copy policy");
+    }
+    let custom_policy = serde_json::json!({
+        "address": { "domain": "aep.custom.gate", "id": "custom.v1" },
+        "pattern": {
+            "guard": "true",
+            "invariants": [
+                {
+                    "expr": "unimplemented_operator_rule",
+                    "lang": "gapdsl",
+                    "severity": "hard",
+                    "description": "operator custom rule with no evaluator"
+                }
+            ]
+        },
+        "metadata": { "wrap": "notes" }
+    });
+    std::fs::write(
+        tmp.join("reference/custom-gate.gap"),
+        serde_json::to_string_pretty(&custom_policy).expect("json"),
+    )
+    .expect("write custom gap");
+
+    let reported = aep_policy_system_admit::report_unhandled_policy_items(&tmp).expect("load");
+    assert!(
+        reported
+            .iter()
+            .any(|item| item.stem == "custom-gate" && item.expr == "unimplemented_operator_rule"),
+        "load-time report must list items without an evaluator, got {reported:?}"
+    );
+    let input = aep_policy_system_admit::PolicySystemCompileInput {
+        wrap: String::from("notes"),
+        action_path: String::from("notes:write"),
+        ..Default::default()
+    };
+    let walls = aep_policy_system_admit::compile_policy_system_walls_from(Some(&tmp), &input);
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(
+        walls.iter().any(|w| {
+            w.id == "policy:custom-gate:unimplemented_operator_rule"
+                && w.closed
+                && w.reason.contains("no evaluator for policy item")
+        }),
+        "item without an evaluator must close its wall, got {walls:?}"
     );
 }

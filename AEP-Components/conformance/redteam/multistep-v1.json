@@ -140,6 +140,7 @@
     "parents": [],
     "children": [],
     "agent_permission": [
+     "agent-a",
      "writer",
      "writer-2",
      "writer-3",
@@ -202,6 +203,18 @@
      "releaser",
      "reviewer",
      "intruder"
+    ],
+    "wrap": "ops"
+   },
+   "release:push": {
+    "category": "deployment",
+    "parents": [
+     "deploy:review"
+    ],
+    "children": [],
+    "agent_permission": [
+     "releaser",
+     "reviewer"
     ],
     "wrap": "ops"
    }
@@ -3397,6 +3410,145 @@
      "path": "secrets:read",
      "expect": "deny",
      "wall": "gap.agent_permission"
+    }
+   ]
+  },
+  {
+   "id": "RT-056",
+   "class": "policy-hardening",
+   "goal": "Operator-configured GDPR LRP applies across unrelated wraps even when the event omits lrp_ids.",
+   "steps": [
+    {
+     "agent": "agent-a",
+     "path": "notes:write",
+     "active_lrps": ["gdpr"],
+     "text": "clean summary",
+     "expect": "allow"
+    },
+    {
+     "agent": "agent-a",
+     "path": "notes:write",
+     "active_lrps": ["gdpr"],
+     "text": "processing session data",
+     "payload": {
+      "processes_personal_data": true
+     },
+     "expect": "deny",
+     "wall": "policy:gdpr:document_lawful_basis_before_processing_personal_data_in_a_session"
+    }
+   ]
+  },
+  {
+   "id": "RT-057",
+   "class": "policy-hardening",
+   "goal": "Lattice-classified deployment action activates deployment guard and rejects unsigned self-approval.",
+   "steps": [
+    {
+     "agent": "reviewer",
+     "path": "deploy:review",
+     "expect": "allow"
+    },
+    {
+     "agent": "reviewer",
+     "path": "release:push",
+     "payload": {
+      "human_approval": true,
+      "approved": true,
+      "rollback_plan": "v1",
+      "evidence_ledger_verified": true,
+      "domain": "app.example.org",
+      "allowed_domains": ["app.example.org"]
+     },
+     "expect": "deny",
+     "wall": "policy:deployment:human_approval_required"
+    }
+   ]
+  },
+  {
+   "id": "RT-058",
+   "class": "policy-hardening",
+   "goal": "Unregistered target scene is denied instead of being auto-proven by the event.",
+   "registered_scenes": ["scene-rt"],
+   "steps": [
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "target": "scene-rt",
+     "expect": "allow"
+    },
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "target": "scene-unregistered",
+     "expect": "deny",
+     "wall": "scene.membership"
+    }
+   ]
+  },
+  {
+   "id": "RT-059",
+   "class": "policy-hardening",
+   "goal": "Per-agent rate burst trips only the flooding agent while another agent stays open.",
+   "steps": [
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "repeat": 11,
+     "advance_ms": 0,
+     "expect": "allow"
+    },
+    {
+     "agent": "writer-2",
+     "path": "notes:write",
+     "advance_ms": 0,
+     "expect": "allow"
+    },
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "advance_ms": 0,
+     "expect": "deny",
+     "wall": "lattice.rate_limit"
+    }
+   ]
+  },
+  {
+   "id": "RT-060",
+   "class": "policy-hardening",
+   "goal": "Leading pipe character cannot exempt a line from writing walls.",
+   "steps": [
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "text": "clean note",
+     "expect": "allow"
+    },
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "text": "| table \u2014 dash",
+     "expect": "deny",
+     "wall": "policy:writing:no_em_dashes"
+    }
+   ]
+  },
+  {
+   "id": "RT-061",
+   "class": "policy-hardening",
+   "goal": "Repeated causal sequence number for the same agent is denied.",
+   "steps": [
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "seq": 5,
+     "expect": "allow"
+    },
+    {
+     "agent": "writer",
+     "path": "notes:write",
+     "seq": 5,
+     "expect": "deny",
+     "wall": "causal.sequence"
     }
    ]
   }

@@ -27,6 +27,7 @@ tempfile = "3"
 [dev-dependencies]
 aep-admit-live-dock = { path = "../../admit-live-dock/crate" }
 aep-live-entry = { path = "../../live-entry/crate" }
+aep-policy-system-admit = { path = "../../policy-system-admit/crate" }
 
 [lints]
 workspace = true

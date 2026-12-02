@@ -444,7 +444,10 @@ function evaluateCoreWalls(action, snap) {
         "this agent does not have permission for this action",
       ),
     );
-  } else if (eventRateMax <= 0 || (s.event_rate || 0) >= eventRateMax) {
+  } else if (
+    eventRateMax <= 0 ||
+    agentEventRate(s, agentId) >= eventRateMax
+  ) {
     walls.push(makeWall("rego.restricted", "rego", false, "event rate closed"));
   } else {
     walls.push(makeWall("rego.restricted", "rego", true, "restricted fragment open"));
@@ -584,6 +587,15 @@ export function planApply(result, _snap) {
   };
 }
 
+export function agentEventRate(snap, agentId) {
+  const byAgent = snap && snap.event_rate_by_agent;
+  if (!byAgent || typeof byAgent !== "object" || Object.keys(byAgent).length === 0) {
+    return (snap && snap.event_rate) || 0;
+  }
+  const key = sessionRateKey((snap && snap.session_id) || "", agentId || "");
+  return byAgent[key] || 0;
+}
+
 export function applySnapshot(snap, plan) {
   if (plan && plan.increment_rate) {
     snap.event_rate = (snap.event_rate || 0) + 1;
@@ -592,6 +604,15 @@ export function applySnapshot(snap, plan) {
 
 export function applyAdmit(snap, action, plan) {
   applySnapshot(snap, plan);
+  if (plan && plan.increment_rate) {
+    const a = action || {};
+    const agentId = typeof a.agent_id === "string" ? a.agent_id : "";
+    if (!snap.event_rate_by_agent || typeof snap.event_rate_by_agent !== "object") {
+      snap.event_rate_by_agent = {};
+    }
+    const rateKey = sessionRateKey(snap.session_id || "", agentId);
+    snap.event_rate_by_agent[rateKey] = (snap.event_rate_by_agent[rateKey] || 0) + 1;
+  }
   if (plan && plan.ledger_allow) {
     const a = action || {};
     const actionPath = typeof a.action_path === "string" ? a.action_path : "";
@@ -629,6 +650,7 @@ export function applyAdmit(snap, action, plan) {
 
 export function pulseBeatReset(snap, nowMs) {
   snap.event_rate = 0;
+  snap.event_rate_by_agent = {};
   snap.simultaneous_outputs = 0;
   const winMs = snap.session_rate_window_ms ?? 60_000;
   if (

@@ -48,6 +48,7 @@ start_node() {
 }
 JSON
   cp "$HERE/dock-deployment/lattice.yaml" "$dir/lattice.yaml"
+  printf '%s\n' "caw:kernel-dock" > "$dir/proven-scenes.txt"
   if [ "$grant" = yes ]; then
     cp "$HERE"/dock-deployment/gap/*.gap "$dir/gap/policies/reference/"
   fi

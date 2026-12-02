@@ -69,7 +69,7 @@ function hasPattern(text, patterns) {
 
 export function isTreeDiagramLine(line) {
   const s = String(line ?? "");
-  return /[├└│┌┐┘┬┴┤┼]/.test(s) || s.startsWith("|") || s.startsWith("`");
+  return /[├└│┌┐┘┬┴┤┼]/.test(s);
 }
 
 export function isAllowedDoubleHyphenLine(line) {
@@ -182,7 +182,7 @@ export function spaceBeforeSpacedSignsClosed(text) {
 }
 
 function lineRuleClosed(line, rule) {
-  if (isTreeDiagramLine(line)) return false;
+  if (rule.id === "no_box_drawing_dashes" && isTreeDiagramLine(line)) return false;
   if (rule.detector === "punct_word_space") return punctuationWordSpaceClosed(line);
   if (rule.detector === "space_before_spaced_signs") return spaceBeforeSpacedSignsClosed(line);
   if (rule.detector === "double_hyphen") {

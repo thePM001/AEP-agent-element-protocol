@@ -633,6 +633,7 @@ fn temp_docking_runtime() -> Result<(tempfile::TempDir, DockingRuntime), String>
     // The hub reads only caw-*.gap files from policies/reference.
     std::fs::write(hub.join("caw-conformance.gap"), CONFORMANCE_HUB_GAP)
         .map_err(|e| e.to_string())?;
+    std::fs::write(dir.path().join("proven-scenes.txt"), "scene-a\n").map_err(|e| e.to_string())?;
     let db_path = dir.path().join("conf.db");
     let conn = open_lattice_db(&db_path).map_err(|e| e.to_string())?;
     let sock_base = dir.path().join("sockets").to_string_lossy().to_string();

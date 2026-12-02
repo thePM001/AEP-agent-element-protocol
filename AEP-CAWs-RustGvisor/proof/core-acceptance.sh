@@ -223,6 +223,7 @@ actions:
     children: []
     agent_permission: ["caw-kernel-dock"]
 LATTICE
+  printf '%s\n' "caw:kernel-dock" > "$B/proven-scenes.txt"
   cat > "$B/gap/policies/reference/caw-kernel-dock.gap" <<GRANT
 address:
   domain: dev.aep.caw

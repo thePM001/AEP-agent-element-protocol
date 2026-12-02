@@ -248,6 +248,7 @@ dependencies = [
  "aep-lattice-channel",
  "aep-lattice-crypto",
  "aep-live-entry",
+ "aep-policy-system-admit",
  "aep-potomitan",
  "serde",
  "serde_json",

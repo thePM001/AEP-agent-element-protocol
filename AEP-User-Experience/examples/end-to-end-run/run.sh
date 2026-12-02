@@ -145,6 +145,7 @@ JSON
 # attach agent its ingest path, so the pass ingest is admitted and the refuse
 # ingest still fails on its manifest.
 cp "$DEPLOY/lattice.yaml" "$RUN_DIR/lattice.yaml"
+printf '%s\n%s\n' "$ATTACH_SCENE" "caw:kernel-dock" > "$RUN_DIR/proven-scenes.txt"
 mkdir -p "$RUN_DIR/gap/policies/reference"
 cp "$DEPLOY"/gap/*.gap "$RUN_DIR/gap/policies/reference/"
 

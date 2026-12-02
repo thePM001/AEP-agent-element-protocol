@@ -48,6 +48,30 @@ pub fn load_live_entry(data_dir: &Path) -> Result<LiveEntry, BaseNodeError> {
     load_live_entry_from_paths(env_path.as_deref().map(Path::new), data_dir)
 }
 
+fn bind_operator_proven_scenes(le: &mut LiveEntry, data_dir: &Path) {
+    let mut scenes: Vec<String> = Vec::new();
+    if let Ok(raw) = std::env::var("AEP_PROVEN_SCENES") {
+        scenes.extend(
+            raw.split([',', ';', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+        );
+    }
+    let file_path = data_dir.join("proven-scenes.txt");
+    if let Ok(raw) = std::fs::read_to_string(&file_path) {
+        scenes.extend(
+            raw.lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                .map(String::from),
+        );
+    }
+    if !scenes.is_empty() {
+        let _ = le.set_registered_scenes(scenes.iter().map(String::as_str));
+    }
+}
+
 /// A set env path that is missing or unreadable is Deny. Do not fall through to data_dir.
 /// A path that ends in .gap is read as a GAP lattice. Without an
 /// env path the data dir lattice.yaml wins and lattice.gap is read when it is absent.
@@ -57,7 +81,10 @@ pub fn load_live_entry_from_paths(
 ) -> Result<LiveEntry, BaseNodeError> {
     if let Some(p) = env_yaml {
         return match LiveEntry::from_lattice_file(p) {
-            Ok(le) => Ok(le),
+            Ok(mut le) => {
+                bind_operator_proven_scenes(&mut le, data_dir);
+                Ok(le)
+            }
             Err(_) => Err(BaseNodeError::LatticeYamlUnreadable),
         };
     }
@@ -65,7 +92,10 @@ pub fn load_live_entry_from_paths(
         let p = data_dir.join(name);
         if p.is_file() {
             return match LiveEntry::from_lattice_file(&p) {
-                Ok(le) => Ok(le),
+                Ok(mut le) => {
+                    bind_operator_proven_scenes(&mut le, data_dir);
+                    Ok(le)
+                }
                 Err(_) => Err(BaseNodeError::LatticeYamlUnreadable),
             };
         }
@@ -75,7 +105,7 @@ pub fn load_live_entry_from_paths(
 
 /// Public `process_sealed` entry point: evaluates Admit with `AgentControlHub` enforcement
 /// resolved from `AEP_GAP_ROOT` (or default `AEP-Components/gap`, DENY on miss when missing
-/// or unauthorized) so no public entry point bypasses Hub permissions.
+/// or unauthorized) so no public entry point bypasses Hub permissions (AEP-SEC-010 WP2).
 pub fn admit_sealed_payload(live: &mut LiveEntry, plaintext: &[u8]) -> Result<(), BaseNodeError> {
     let hub = aep_agent_control_hub::AgentControlHub::load_from_gap(
         &aep_agent_control_hub::resolve_gap_root(),
@@ -274,6 +304,7 @@ mod tests {
     fn ping_with_action_path_allows() {
         let mut le = LiveEntry::from_yaml(yaml()).expect("yaml");
         le.set_clock_ms(1000000);
+        le.register_scene("scene-a").expect("register scene");
         let mut hub = aep_agent_control_hub::AgentControlHub::empty();
         hub.permissions
             .push(aep_agent_control_hub::HubAgentPermission {
@@ -297,6 +328,7 @@ mod tests {
     fn allows_known_path() {
         let mut le = LiveEntry::from_yaml(yaml()).expect("yaml");
         le.set_clock_ms(1000000);
+        le.register_scene("scene-a").expect("register scene");
         le.snapshot
             .satisfied_actions
             .insert(String::from("root:ping"));
@@ -313,6 +345,7 @@ mod tests {
     fn aep_sec_010_process_sealed_enforces_hub_permissions() {
         let mut le = LiveEntry::from_yaml(yaml()).expect("yaml");
         le.set_clock_ms(1000000);
+        le.register_scene("scene-a").expect("register scene");
         // Even though lattice YAML permits "*" on root:ping, process_sealed enforces
         // AgentControlHub (DENY on miss) and refuses unauthorized callers.
         let body = br#"{"type":"PING","action_path":"root:ping","agent_id":"ungranted-agent","payload":{"ok":true},"timestamp":1000000,"target_id":"scene-a","_sequenceNumber":1}"#;

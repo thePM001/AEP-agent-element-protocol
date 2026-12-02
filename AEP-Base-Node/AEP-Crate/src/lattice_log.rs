@@ -501,6 +501,7 @@ mod tests {
     fn record_and_export_dynaep_event() {
         let (dir, path) = temp_db();
         plant_lattice(dir.path());
+        std::fs::write(dir.path().join("proven-scenes.txt"), "CP-00001\n").expect("scenes");
         plant_hub_gap(dir.path());
         provision_agent(dir.path(), "agent-a");
         let conn = open_lattice_db(&path).expect("open");

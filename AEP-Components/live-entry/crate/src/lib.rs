@@ -14,7 +14,8 @@ use aep_envelope::{
     AdmitWall, EnvelopeAction, Snapshot,
 };
 pub use aep_envelope::{
-    agent_permission, AdmitResult, AgentPermission, Envelope, Pulse, DENY_NO_PERMISSION, PULSE_MS,
+    agent_permission, session_rate_key, AdmitResult, AgentPermission, Envelope, Pulse,
+    DENY_NO_PERMISSION, PULSE_MS,
 };
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -66,6 +67,9 @@ fn s(a: &str, b: &str) -> String {
     o.push_str(b);
     o
 }
+/// Hard upper bound on operator-registered proven scenes held in a LiveEntry snapshot.
+pub const MAX_PROVEN_SCENES: usize = 512;
+
 #[derive(Debug, Clone, Error)]
 pub enum LiveEntryError {
     #[error("{0}")]
@@ -82,6 +86,10 @@ pub enum LiveEntryError {
     ParentMissing(String),
     #[error("z outside band for {0}")]
     ZOutsideBand(String),
+    #[error("Invalid scene id")]
+    InvalidScene,
+    #[error("Proven scene capacity exceeded (max {0})")]
+    SceneCapacityExceeded(usize),
 }
 fn pad5(n: u32) -> String {
     let raw = n.to_string();
@@ -145,6 +153,10 @@ pub struct LiveEntry {
     pub budget_ledger: BudgetLedger,
     /// Charge of the action whose budget walls sit in extra_walls. Taken by process_event.
     pub budget_charge: Option<BudgetCharge>,
+    /// Maximum number of scenes allowed in snapshot.proven_scene_ids.
+    max_proven_scenes: usize,
+    /// When true, only operator-registered scenes may inhabit snapshot.proven_scene_ids.
+    proven_scenes_locked: bool,
 }
 impl Default for LiveEntry {
     fn default() -> Self {
@@ -172,6 +184,8 @@ impl LiveEntry {
             opened_agent_id: String::new(),
             budget_ledger: BudgetLedger::new(),
             budget_charge: None,
+            max_proven_scenes: MAX_PROVEN_SCENES,
+            proven_scenes_locked: false,
         }
     }
     pub fn from_yaml(text: &str) -> Result<Self, LiveEntryError> {
@@ -216,13 +230,70 @@ impl LiveEntry {
         st.snapshot = snapshot_from_nodes(nodes, BTreeSet::new(), now);
         Ok(st)
     }
-    pub fn bind_opened_frame(&mut self, scene: &str, dock: &str) {
+    /// Configure a stricter cap (at most MAX_PROVEN_SCENES) on snapshot.proven_scene_ids.
+    pub fn set_max_proven_scenes(&mut self, cap: usize) {
+        self.max_proven_scenes = cap.min(MAX_PROVEN_SCENES);
+    }
+    /// Maximum number of scenes permitted in snapshot.proven_scene_ids.
+    pub fn max_proven_scenes(&self) -> usize {
+        self.max_proven_scenes
+    }
+    /// Register an operator-proven scene id, enforcing the bounded scene set cap.
+    pub fn register_scene(&mut self, scene: &str) -> Result<(), LiveEntryError> {
+        let trimmed = scene.trim();
+        if trimmed.is_empty() {
+            return Err(LiveEntryError::InvalidScene);
+        }
+        self.proven_scenes_locked = true;
+        if self.snapshot.proven_scene_ids.contains(trimmed) {
+            return Ok(());
+        }
+        if self.snapshot.proven_scene_ids.len() >= self.max_proven_scenes {
+            return Err(LiveEntryError::SceneCapacityExceeded(
+                self.max_proven_scenes,
+            ));
+        }
+        self.snapshot.proven_scene_ids.insert(trimmed.to_string());
+        Ok(())
+    }
+    /// Replace the proven scene set with operator-registered scenes up to max_proven_scenes.
+    pub fn set_registered_scenes<'a, I>(&mut self, scenes: I) -> Result<(), LiveEntryError>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let mut next = BTreeSet::new();
+        for raw in scenes {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !next.contains(trimmed) && next.len() >= self.max_proven_scenes {
+                return Err(LiveEntryError::SceneCapacityExceeded(
+                    self.max_proven_scenes,
+                ));
+            }
+            next.insert(trimmed.to_string());
+        }
+        self.snapshot.proven_scene_ids = next;
+        self.proven_scenes_locked = true;
+        Ok(())
+    }
+    /// Bind only the opened frame docking port without modifying proven_scene_ids.
+    pub fn bind_opened_dock(&mut self, dock: &str) {
         self.opened_dest_dock = String::from(dock);
         if !dock.is_empty() {
             self.snapshot.allowed_docks.insert(String::from(dock));
         }
-        if !scene.is_empty() {
-            self.snapshot.proven_scene_ids.insert(String::from(scene));
+    }
+    pub fn bind_opened_frame(&mut self, scene: &str, dock: &str) {
+        self.bind_opened_dock(dock);
+        let trimmed = scene.trim();
+        if !trimmed.is_empty()
+            && !self.proven_scenes_locked
+            && (self.snapshot.proven_scene_ids.contains(trimmed)
+                || self.snapshot.proven_scene_ids.len() < self.max_proven_scenes)
+        {
+            self.snapshot.proven_scene_ids.insert(String::from(trimmed));
         }
     }
     pub fn set_clock_ms(&mut self, ms: i64) {

@@ -76,6 +76,7 @@ fn judge_chain(
     memory: Option<(&VerdictMemory, &str)>,
 ) -> Vec<Verdict> {
     let mut run = Run::new(lattice, start_ms);
+    run.register_chain_scenes(chain);
     let mut verdicts = Vec::new();
     for (si, step) in steps_of(chain).iter().enumerate() {
         let repeat = n(step, "repeat", 1);
@@ -281,6 +282,8 @@ fn generated_proposals_get_the_same_verdict_with_and_without_memory() {
     let lattice = generated_lattice();
     let mut cold = LiveEntry::from_yaml(lattice).expect("lattice");
     let mut warm = LiveEntry::from_yaml(lattice).expect("lattice");
+    cold.register_scene("scene-a").expect("scene");
+    warm.register_scene("scene-a").expect("scene");
     let memory = VerdictMemory::in_memory().expect("memory");
     let mut rng = Lcg(2026);
     let mut now_ms = 1_000_000i64;
@@ -291,7 +294,9 @@ fn generated_proposals_get_the_same_verdict_with_and_without_memory() {
         now_ms += (rng.next() % 900) as i64;
         if now_ms / 1000 != (now_ms - 900) / 1000 {
             cold.snapshot.event_rate = 0;
+            cold.snapshot.event_rate_by_agent.clear();
             warm.snapshot.event_rate = 0;
+            warm.snapshot.event_rate_by_agent.clear();
         }
         cold.set_clock_ms(now_ms);
         warm.set_clock_ms(now_ms);
@@ -356,13 +361,17 @@ fn stored_rows_of_the_wrong_form_never_reach_a_verdict() {
     let lattice = generated_lattice();
     let mut cold = LiveEntry::from_yaml(lattice).expect("lattice");
     let mut warm = LiveEntry::from_yaml(lattice).expect("lattice");
+    cold.register_scene("scene-a").expect("scene");
+    warm.register_scene("scene-a").expect("scene");
     let view = MemoryView { memo: &WrongForm };
     for (index, text) in texts.iter().enumerate() {
         let now_ms = 1_000_000 + index as i64 * 1500;
         cold.set_clock_ms(now_ms);
         warm.set_clock_ms(now_ms);
         cold.snapshot.event_rate = 0;
+        cold.snapshot.event_rate_by_agent.clear();
         warm.snapshot.event_rate = 0;
+        warm.snapshot.event_rate_by_agent.clear();
         let event = json!({
             "type": "PING",
             "action_path": "root:ping",

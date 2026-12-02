@@ -265,6 +265,13 @@ fn corpus_runtime(
         copy_folder(store, &memory_dir(dir.path()));
     }
     let (dir, mut rt) = runtime_in(dir);
+    {
+        let mut live = rt.admit.live_entry.lock().expect("live_entry");
+        let _ = live.register_scene("scene-rt");
+        for i in 0..30 {
+            let _ = live.register_scene(&format!("scene-{i}"));
+        }
+    }
     if !with_memory {
         if let Some(memory) = rt.record.memory.take() {
             memory.stop();

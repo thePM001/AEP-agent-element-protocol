@@ -324,6 +324,11 @@ pub fn snapshot_from_nodes(
 /// partitioned causal sequence numbers. Denied plans leave the snapshot untouched.
 pub fn apply_admit(snap: &mut Snapshot, action: &EnvelopeAction, plan: &ApplyPlan) {
     crate::apply(snap, plan);
+    if plan.increment_rate {
+        let rate_key = session_rate_key(&snap.session_id, &action.agent_id);
+        let entry = snap.event_rate_by_agent.entry(rate_key).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
     if plan.ledger_allow {
         crate::record_satisfied(snap, &action.action_path, &action.agent_id);
         if action.sequence_number > 0 {

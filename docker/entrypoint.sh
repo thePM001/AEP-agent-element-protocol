@@ -46,6 +46,11 @@ if [ ! -f "${LATTICE_YAML}" ] && [ -f /opt/aep/lattice.default.yaml ]; then
   chmod 600 "${LATTICE_YAML}" 2>/dev/null || true
   echo "Seeded default lattice at ${LATTICE_YAML}. Replace it with the lattice of this deployment." >&2
 fi
+PROVEN_SCENES="${AEP_DATA}/proven-scenes.txt"
+if [ ! -f "${PROVEN_SCENES}" ]; then
+  printf '%s\n%s\n' "caw:kernel-dock" "ucm:service" > "${PROVEN_SCENES}"
+  chmod 600 "${PROVEN_SCENES}" 2>/dev/null || true
+fi
 # The Agent Control Hub reads the caw-*.gap files of ${HUB_DIR}. A fresh data folder
 # gets the reference sandbox profiles of the image and the hub grant of the CAW kernel
 # dock. A hub the operator already placed is never overwritten.

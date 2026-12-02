@@ -143,6 +143,12 @@ pub(crate) fn runtime_in(dir: tempfile::TempDir) -> (tempfile::TempDir, DockingR
         std::fs::write(&key_file, [7u8; 32]).expect("memory key");
     }
     let rt = DockingRuntime::with_data_dir(sock_base, conn, &[], dir.path()).expect("runtime");
+    rt.admit
+        .live_entry
+        .lock()
+        .expect("live_entry")
+        .register_scene("scene-a")
+        .expect("register scene-a");
     (dir, rt)
 }
 
@@ -175,5 +181,12 @@ pub(crate) fn data_dock_runtime() -> (tempfile::TempDir, Arc<DockingRuntime>) {
         dir.path(),
     )
     .expect("runtime");
+    runtime
+        .admit
+        .live_entry
+        .lock()
+        .expect("live_entry")
+        .register_scene("scene-a")
+        .expect("register scene-a");
     (dir, Arc::new(runtime))
 }

@@ -14,6 +14,10 @@ pub const WALL_SYSTEM_LOADED: &str = "policy:system:loaded";
 pub const WALL_SYSTEM_PARSED: &str = "policy:system:parsed";
 /// Closed when the instruction profile walls cannot be compiled because the GAP source does not parse.
 pub const WALL_PROFILE_PARSED: &str = "policy:profile:parsed";
+/// Domain separator for ML-DSA-65 signed operator approval records.
+pub const OPERATOR_APPROVAL_DOMAIN: &[u8] = b"aep.operator_approval.v1|";
+/// Optional environment variable holding comma or newline separated hex ML-DSA-65 operator public keys.
+pub const ENV_OPERATOR_APPROVAL_KEYS: &str = "AEP_OPERATOR_APPROVAL_KEYS";
 
 pub const ALWAYS_ON_STEMS: &[&str] = &[
     "writing",
@@ -63,10 +67,20 @@ pub struct LoadedGap {
     pub source: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnhandledPolicyItem {
+    pub stem: String,
+    pub rel_path: String,
+    pub expr: String,
+    pub wall_id: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct PolicySystemCompileInput {
     pub text: String,
     pub action_path: String,
+    /// Lattice node category (for example deployment) from the trusted action lattice.
+    pub action_category: String,
     pub wrap: String,
     pub agent_id: String,
     pub action: String,
@@ -76,6 +90,10 @@ pub struct PolicySystemCompileInput {
     pub lrp_ids: Vec<String>,
     /// Non-opt-in operator-configured active LRP IDs from the Base Node runtime.
     pub operator_lrp_ids: Vec<String>,
+    /// Hex-encoded ML-DSA-65 public keys of operators authorized to sign approval records.
+    pub trusted_operator_keys: Vec<String>,
+    /// Optional out-of-band signed operator approval record supplied by the dock or runtime.
+    pub operator_approval: Option<Value>,
     pub event: Value,
 }
 
@@ -84,6 +102,7 @@ impl Default for PolicySystemCompileInput {
         Self {
             text: String::new(),
             action_path: String::new(),
+            action_category: String::new(),
             wrap: String::new(),
             agent_id: String::new(),
             action: String::new(),
@@ -92,6 +111,8 @@ impl Default for PolicySystemCompileInput {
             event_type: String::from("PING"),
             lrp_ids: Vec::new(),
             operator_lrp_ids: Vec::new(),
+            trusted_operator_keys: Vec::new(),
+            operator_approval: None,
             event: Value::Object(serde_json::Map::new()),
         }
     }
@@ -213,6 +234,15 @@ fn item_binds(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool {
     // operator-configured LRPs from the Base Node bind across every
     // action regardless of wrap so untrusted events cannot dodge regulatory walls.
     if is_lrp(gap) && operator_lrp_enabled(gap, input) {
+        return true;
+    }
+    // Deployment actions classified by the trusted action lattice always bind deployment rules.
+    if gap.stem == "deployment"
+        && input
+            .action_category
+            .to_ascii_lowercase()
+            .contains("deploy")
+    {
         return true;
     }
     wrap_or_prefix_binds(&gap.wrap, &gap.prefix, &input.wrap, &input.action_path)
@@ -352,8 +382,15 @@ pub fn load_policy_system_gaps(dir: &Path) -> Result<Vec<LoadedGap>, String> {
 #[path = "eval.rs"]
 mod eval;
 use eval::*;
+pub use eval::{
+    item_has_evaluator, load_policy_system_gaps_with_report, report_unhandled_policy_items,
+    sign_operator_approval, unhandled_policy_items, verify_operator_approval,
+};
 
 fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileInput) -> bool {
+    if !item_has_evaluator(&gap.stem, &item.expr) {
+        return true;
+    }
     if !guard_active(gap, input) {
         return false;
     }
@@ -476,10 +513,7 @@ fn evaluate_closed_rest(
             true
         }
         "deployment" => match slug {
-            "human_approval_required" => {
-                json_flag(&input.event, "human_approval") != Some(true)
-                    && json_flag(&input.event, "approved") != Some(true)
-            }
+            "human_approval_required" => !has_verified_operator_approval(input, "deployment"),
             "silent_build" => json_flag(&input.event, "silent_build") == Some(true),
             "domain_in_allowed_domains" => {
                 let domain = json_str(&input.event, "domain")
@@ -505,7 +539,12 @@ fn evaluate_closed_rest(
             // Unknown hard deployment invariant closes (DENY on miss).
             _ => true,
         },
-        "ucm-computed-claims" => ucm_claims::wall_closed(slug, &input.event, &input.wrap),
+        "ucm-computed-claims" => match slug {
+            "ucm_receipt_present" | "ucm_receipt_valid" | "ucm_result_matches" => {
+                ucm_claims::wall_closed(slug, &input.event, &input.wrap)
+            }
+            _ => true,
+        },
         "eu-ai-act" => match slug {
             "role_present_when_enabled" => json_str(&input.event, "role").is_none(),
             "risk_class_present_when_enabled" => json_str(&input.event, "risk_class").is_none(),
@@ -517,8 +556,7 @@ fn evaluate_closed_rest(
             "high_impact_requires_gate" => {
                 is_high_risk(&input.event)
                     && json_flag(&input.event, "high_impact") == Some(true)
-                    && json_flag(&input.event, "human_approval") != Some(true)
-                    && json_flag(&input.event, "human_oversight_gate") != Some(true)
+                    && !has_verified_operator_approval(input, "eu-ai-act")
             }
             "high_risk_rms_present" => {
                 is_high_risk(&input.event)
@@ -586,7 +624,7 @@ fn evaluate_closed_rest(
             } else if low_slug.contains("erasure") {
                 (lower_contains(&input.action_path, "erasure")
                     || json_flag(&input.event, "erasure_request") == Some(true))
-                    && json_flag(&input.event, "human_approval") != Some(true)
+                    && !has_verified_operator_approval(input, "gdpr-erasure")
             } else if low_slug.contains("breach") {
                 json_flag(&input.event, "breach_detected") == Some(true)
                     && json_flag(&input.event, "breach_bundle_generated") != Some(true)
@@ -712,6 +750,9 @@ fn wall_for(gap: &LoadedGap, item: &GapItem, closed: bool) -> AdmitWall {
         reason.push_str(&gap.rel_path);
         reason.push(' ');
         reason.push_str(&item.expr);
+        if !item_has_evaluator(&gap.stem, &item.expr) {
+            reason.push_str(" (no evaluator for policy item)");
+        }
         if !item.description.is_empty() {
             reason.push(' ');
             reason.push_str(&item.description);
@@ -1212,16 +1253,34 @@ mod tests {
         let deploy = PolicySystemCompileInput {
             action_path: String::from("ops:deploy"),
             event_type: String::from("DEPLOY"),
+            agent_id: String::from("agent-a"),
             ..Default::default()
         };
         let closed = compile_policy_system_walls_from(Some(&tmp), &deploy);
         must(closed.iter().any(|w| w.id == id && w.closed));
+
+        // Unsigned self-approval in the untrusted event payload must remain denied.
+        let mut self_approved = deploy.clone();
+        self_approved.event = serde_json::json!({
+            "payload": { "human_approval": true, "approved": true }
+        });
+        let still_closed = compile_policy_system_walls_from(Some(&tmp), &self_approved);
+        must(still_closed.iter().any(|w| w.id == id && w.closed));
+
+        // A cryptographically signed operator approval bound to action_path and agent_id opens the wall.
+        let kp = aep_lattice_crypto::generate_sign_keypair();
+        let approval = sign_operator_approval(
+            &kp,
+            "ops:deploy",
+            "agent-a",
+            "deployment",
+            1_700_000_000_000,
+            "nonce-1",
+        )
+        .expect("sign");
         let mut approved = deploy.clone();
-        let mut inner = serde_json::Map::new();
-        inner.insert(String::from("human_approval"), Value::Bool(true));
-        let mut outer = serde_json::Map::new();
-        outer.insert(String::from("payload"), Value::Object(inner));
-        approved.event = Value::Object(outer);
+        approved.trusted_operator_keys = vec![encode_hex_lower(&kp.public)];
+        approved.operator_approval = Some(approval);
         let open = compile_policy_system_walls_from(Some(&tmp), &approved);
         must(open.iter().any(|w| w.id == id && !w.closed));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1812,5 +1871,197 @@ mod tests {
 
         let missing_input = PolicySystemCompileInput::default();
         must(evaluate_gapdsl_invariant("risk_score < 5", &missing_input).is_err());
+    }
+
+    #[test]
+    fn workspace_policies_have_zero_unhandled_items() {
+        if let Some(dir) = discover_policy_system_dir() {
+            let unhandled = report_unhandled_policy_items(&dir).expect("load report");
+            assert!(
+                unhandled.is_empty(),
+                "shipped reference policies must have evaluators for all items: {unhandled:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deployment_category_requires_signed_operator_approval_and_rejects_forgeries() {
+        let tmp = std::env::temp_dir().join("aep29-signed-approval-test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        write_tree(&tmp);
+
+        let trusted_kp = aep_lattice_crypto::generate_sign_keypair();
+        let rogue_kp = aep_lattice_crypto::generate_sign_keypair();
+        let trusted_pub = encode_hex_lower(&trusted_kp.public);
+        let wall_id = policy_wall_id("deployment", "human_approval_required == true");
+
+        // Lattice category "deployment" triggers the deployment guard even when action_path
+        // does not contain "deploy" and wrap is unrelated.
+        let base = PolicySystemCompileInput {
+            action_path: String::from("release:push"),
+            action_category: String::from("deployment"),
+            event_type: String::from("CUSTOM"),
+            wrap: String::from("release"),
+            agent_id: String::from("agent-a"),
+            trusted_operator_keys: vec![trusted_pub],
+            event: serde_json::json!({
+                "payload": {
+                    "human_approval": true,
+                    "approved": true,
+                    "rollback_plan": "v1",
+                    "evidence_ledger_verified": true,
+                    "domain": "app.example.org",
+                    "allowed_domains": ["app.example.org"]
+                }
+            }),
+            ..Default::default()
+        };
+        let unsigned_walls = compile_policy_system_walls_from(Some(&tmp), &base);
+        must(unsigned_walls.iter().any(|w| w.id == wall_id && w.closed));
+
+        // Signature from an untrusted key must be denied.
+        let mut rogue = base.clone();
+        rogue.operator_approval = Some(
+            sign_operator_approval(
+                &rogue_kp,
+                "release:push",
+                "agent-a",
+                "deployment",
+                1000,
+                "n1",
+            )
+            .expect("sign"),
+        );
+        let rogue_walls = compile_policy_system_walls_from(Some(&tmp), &rogue);
+        must(rogue_walls.iter().any(|w| w.id == wall_id && w.closed));
+
+        // Approval signed for a different action_path must be denied.
+        let mut wrong_action = base.clone();
+        wrong_action.operator_approval = Some(
+            sign_operator_approval(
+                &trusted_kp,
+                "other:action",
+                "agent-a",
+                "deployment",
+                1000,
+                "n2",
+            )
+            .expect("sign"),
+        );
+        let wrong_action_walls = compile_policy_system_walls_from(Some(&tmp), &wrong_action);
+        must(
+            wrong_action_walls
+                .iter()
+                .any(|w| w.id == wall_id && w.closed),
+        );
+
+        // Approval signed for a different agent_id must be denied.
+        let mut wrong_agent = base.clone();
+        wrong_agent.operator_approval = Some(
+            sign_operator_approval(
+                &trusted_kp,
+                "release:push",
+                "agent-b",
+                "deployment",
+                1000,
+                "n3",
+            )
+            .expect("sign"),
+        );
+        let wrong_agent_walls = compile_policy_system_walls_from(Some(&tmp), &wrong_agent);
+        must(
+            wrong_agent_walls
+                .iter()
+                .any(|w| w.id == wall_id && w.closed),
+        );
+
+        // Valid ML-DSA-65 signed operator approval bound to action_path and agent_id opens the wall.
+        let mut valid = base.clone();
+        valid.operator_approval = Some(
+            sign_operator_approval(
+                &trusted_kp,
+                "release:push",
+                "agent-a",
+                "deployment",
+                1000,
+                "n4",
+            )
+            .expect("sign"),
+        );
+        let valid_walls = compile_policy_system_walls_from(Some(&tmp), &valid);
+        must(valid_walls.iter().any(|w| w.id == wall_id && !w.closed));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn eu_ai_act_and_gdpr_erasure_require_signed_operator_approval() {
+        let kp = aep_lattice_crypto::generate_sign_keypair();
+        let pub_hex = encode_hex_lower(&kp.public);
+
+        let eu_unsigned = PolicySystemCompileInput {
+            action_path: String::from("decisions:score"),
+            agent_id: String::from("agent-a"),
+            operator_lrp_ids: vec![String::from("eu-ai-act")],
+            trusted_operator_keys: vec![pub_hex.clone()],
+            event: serde_json::json!({
+                "payload": {
+                    "role": "deployer",
+                    "risk_class": "high_risk",
+                    "high_impact": true,
+                    "human_approval": true,
+                    "human_oversight_gate": true
+                }
+            }),
+            ..Default::default()
+        };
+        let eu_wall = policy_wall_id("eu-ai-act", "high_impact_requires_gate");
+        let w1 = compile_policy_system_walls(&eu_unsigned);
+        must(w1.iter().any(|w| w.id == eu_wall && w.closed));
+
+        let mut eu_signed = eu_unsigned.clone();
+        eu_signed.operator_approval = Some(
+            sign_operator_approval(&kp, "decisions:score", "agent-a", "eu-ai-act", 2000, "e1")
+                .expect("sign"),
+        );
+        let w2 = compile_policy_system_walls(&eu_signed);
+        must(w2.iter().any(|w| w.id == eu_wall && !w.closed));
+
+        let gdpr_unsigned = PolicySystemCompileInput {
+            action_path: String::from("privacy:erasure"),
+            agent_id: String::from("agent-a"),
+            operator_lrp_ids: vec![String::from("gdpr")],
+            trusted_operator_keys: vec![pub_hex],
+            event: serde_json::json!({
+                "payload": {
+                    "erasure_request": true,
+                    "human_approval": true
+                }
+            }),
+            ..Default::default()
+        };
+        let g1 = compile_policy_system_walls(&gdpr_unsigned);
+        must(
+            g1.iter()
+                .any(|w| w.id.starts_with("policy:gdpr:") && w.id.contains("erasure") && w.closed),
+        );
+
+        let mut gdpr_signed = gdpr_unsigned.clone();
+        gdpr_signed.operator_approval = Some(
+            sign_operator_approval(
+                &kp,
+                "privacy:erasure",
+                "agent-a",
+                "gdpr-erasure",
+                2000,
+                "g1",
+            )
+            .expect("sign"),
+        );
+        let g2 = compile_policy_system_walls(&gdpr_signed);
+        must(
+            g2.iter()
+                .any(|w| w.id.starts_with("policy:gdpr:") && w.id.contains("erasure") && !w.closed),
+        );
     }
 }

@@ -262,8 +262,6 @@ pub mod compile_writing_walls {
 
     pub fn is_tree_diagram_line(line: &str) -> bool {
         line.chars().any(|c| "├└│┌┐┘┬┴┤┼".contains(c))
-            || line.starts_with('|')
-            || line.starts_with('`')
     }
 
     pub fn is_allowed_double_hyphen_line(line: &str) -> bool {
@@ -400,7 +398,7 @@ pub mod compile_writing_walls {
     /// The one matcher dispatch of the writing family. A rule closes a line when the
     /// dispatch says so. No other crate matches a writing rule.
     pub fn line_closes_rule(rule: &str, line: &str) -> bool {
-        if is_tree_diagram_line(line) {
+        if rule == RULE_NO_BOX_DRAWING_DASHES && is_tree_diagram_line(line) {
             return false;
         }
         match rule {
@@ -829,5 +827,33 @@ mod kernel_facade_tests {
             .closed
             .iter()
             .any(|w| w.id == crate::WALL_ADMIT_EMPTY_SET));
+    }
+
+    #[test]
+    fn single_leading_characters_never_exempt_writing_rules() {
+        assert!(crate::line_closes_rule(
+            crate::RULE_NO_EM_DASHES,
+            "| col1 \u{2014} col2"
+        ));
+        assert!(crate::line_closes_rule(
+            crate::RULE_NO_DOUBLE_HYPHEN,
+            "` alpha -- beta"
+        ));
+        assert!(crate::line_closes_rule(
+            crate::RULE_NO_OXFORD_COMMA,
+            "# red, white, and blue"
+        ));
+        assert!(crate::line_closes_rule(
+            crate::RULE_NO_EM_DASHES,
+            "@ note \u{2014} text"
+        ));
+        assert!(crate::line_closes_rule(
+            crate::RULE_NO_EM_DASHES,
+            "├── branch \u{2014} em dash"
+        ));
+        assert!(!crate::line_closes_rule(
+            crate::RULE_NO_BOX_DRAWING_DASHES,
+            "├── branch ─ leaf"
+        ));
     }
 }
