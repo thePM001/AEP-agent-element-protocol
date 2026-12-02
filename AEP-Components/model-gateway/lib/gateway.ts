@@ -59,7 +59,10 @@ export interface GovernanceContextInjector {
   injectGovernanceContext(systemPrompt: string): string;
 }
 
-function collectHardFindings(scan: { findings?: Finding[] } | null | undefined): Finding[] {
+function collectHardFindings(
+  scan: { findings?: Finding[]; hardFindings?: Finding[] } | null | undefined,
+): Finding[] {
+  if (scan?.hardFindings !== undefined) return scan.hardFindings;
   return (scan?.findings ?? []).filter((f) => f.severity === "hard");
 }
 

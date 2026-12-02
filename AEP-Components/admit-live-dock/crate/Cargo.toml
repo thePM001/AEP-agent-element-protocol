@@ -17,6 +17,7 @@ aep-envelope-walls = { path = "../../envelope-walls/crate" }
 aep-live-entry = { path = "../../live-entry/crate" }
 serde_json = "1"
 aep-policy-system-admit = { path = "../../policy-system-admit/crate" }
+aep-scanners = { path = "../../scanners/crate" }
 aep-covenant = { path = "../../covenant/crate" }
 
 [dev-dependencies]

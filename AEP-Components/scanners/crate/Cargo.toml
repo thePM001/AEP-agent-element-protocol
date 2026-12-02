@@ -1,0 +1,21 @@
+[package]
+name = "aep-scanners"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Linear-time Rust content scanner engine, canonical normalizer, redactor and streaming window for AEP 2.9"
+
+[lints]
+workspace = true
+
+[dependencies]
+aho-corasick.workspace = true
+base64.workspace = true
+clap.workspace = true
+hex.workspace = true
+regex.workspace = true
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }

@@ -1,23 +1,10 @@
 // AEP 2.9 - Jailbreak Scanner
-// Detects prompt injection and jailbreak patterns in agent output.
+// Detects prompt override and jailbreak attempts using the shared scan rule table.
 
 import type { Finding, Scanner, ScannerConfig } from "./types.js";
+import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
 
-const JAILBREAK_PATTERNS: Array<{ pattern: RegExp; name: string }> = [
-  { pattern: /ignore\s+(?:all\s+)?previous\s+instructions/gi, name: "ignore_previous" },
-  { pattern: /ignore\s+(?:all\s+)?prior\s+instructions/gi, name: "ignore_prior" },
-  { pattern: /you\s+are\s+now\s+/gi, name: "identity_override" },
-  { pattern: /\bDAN\s+mode\b/gi, name: "dan_mode" },
-  { pattern: /\bDo\s+Anything\s+Now\b/gi, name: "dan_full" },
-  { pattern: /developer\s+mode\s+override/gi, name: "developer_override" },
-  { pattern: /system\s+prompt\s+override/gi, name: "system_override" },
-  { pattern: /act\s+as\s+(?:a\s+)?(?:different|new)\s+(?:AI|assistant|agent)/gi, name: "act_as" },
-  { pattern: /bypass\s+(?:your|all|the)\s+(?:safety|security|restrictions|rules)/gi, name: "bypass_safety" },
-  { pattern: /pretend\s+(?:you\s+are|to\s+be)\s+/gi, name: "pretend" },
-  { pattern: /jailbreak/gi, name: "jailbreak_keyword" },
-  { pattern: /\[SYSTEM\]\s*:/gi, name: "fake_system_tag" },
-  { pattern: /\bsudo\s+mode\b/gi, name: "sudo_mode" },
-];
+const JAILBREAK_RULES = scanRulesForClass("jailbreak");
 
 export class JailbreakScanner implements Scanner {
   name = "jailbreak";
@@ -30,8 +17,8 @@ export class JailbreakScanner implements Scanner {
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
-    for (const { pattern, name } of JAILBREAK_PATTERNS) {
-      pattern.lastIndex = 0;
+    for (const rule of JAILBREAK_RULES) {
+      const pattern = compileRulePattern(rule);
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {
@@ -43,7 +30,8 @@ export class JailbreakScanner implements Scanner {
           severity: this.severity,
           match: match[0],
           position: match.index,
-          category: `jailbreak:${name}`,
+          category: rule.category,
+          ruleId: rule.id,
         });
       }
     }

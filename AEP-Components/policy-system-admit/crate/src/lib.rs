@@ -513,71 +513,12 @@ fn has_ssn(text: &str) -> bool {
     false
 }
 
-fn luhn_ok(digits: &[u8]) -> bool {
-    if digits.len() < 13 || digits.len() > 19 {
-        return false;
-    }
-    let mut sum = 0u32;
-    let mut alt = false;
-    for d in digits.iter().rev() {
-        let mut n = *d as u32;
-        if alt {
-            n *= 2;
-            if n > 9 {
-                n -= 9;
-            }
-        }
-        sum += n;
-        alt = !alt;
-    }
-    sum.is_multiple_of(10)
-}
-
 fn has_credit_card(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
-    let mut i = 0usize;
-    while i < n {
-        if chars[i].is_ascii_digit() {
-            let mut digits: Vec<u8> = Vec::new();
-            let mut j = i;
-            while j < n {
-                let ch = chars[j];
-                if ch.is_ascii_digit() {
-                    digits.push((ch as u8) - b'0');
-                    j += 1;
-                } else if (ch == ' ' || ch == '-') && !digits.is_empty() {
-                    j += 1;
-                } else {
-                    break;
-                }
-            }
-            if luhn_ok(&digits) {
-                return true;
-            }
-            i += 1;
-        } else {
-            i += 1;
-        }
-    }
-    false
+    scan_rules::rule("credit_card", text)
 }
 
 fn has_phone(text: &str) -> bool {
-    let mut digits = String::new();
-    for c in text.chars() {
-        if c.is_ascii_digit() {
-            digits.push(c);
-        } else if c == '+' || c == '-' || c == ' ' || c == '(' || c == ')' || c == '.' {
-            continue;
-        } else {
-            if digits.len() == 10 || digits.len() == 11 {
-                return true;
-            }
-            digits.clear();
-        }
-    }
-    digits.len() == 10 || digits.len() == 11
+    scan_rules::rule("phone", text)
 }
 
 fn lower_contains(text: &str, needle: &str) -> bool {
@@ -593,78 +534,11 @@ pub(crate) fn join_parts(parts: &[&str]) -> String {
 }
 
 fn has_secret(text: &str) -> bool {
-    if scan_rules::class("secrets", text) {
-        return true;
-    }
-    let low = text.to_ascii_lowercase();
-    let begin = join_parts(&["BEGIN ", "PRIVATE ", "KEY"]);
-    let rsa = join_parts(&["BEGIN ", "RSA ", "PRIVATE ", "KEY"]);
-    let ec = join_parts(&["BEGIN ", "EC ", "PRIVATE ", "KEY"]);
-    let openssh = join_parts(&["BEGIN ", "OPENSSH ", "PRIVATE ", "KEY"]);
-    let enc = join_parts(&["BEGIN ", "ENCRYPTED ", "PRIVATE ", "KEY"]);
-    if text.contains(&begin)
-        || text.contains(&rsa)
-        || text.contains(&ec)
-        || text.contains(&openssh)
-        || text.contains(&enc)
-    {
-        return true;
-    }
-    // Key prefixes are built from parts like the markers above, so this scanner source does
-    // not itself read as a leaked key to the artifact scan.
-    if text.contains(&join_parts(&["sk", "-"])) && text.len() > 20 {
-        return true;
-    }
-    if text.contains(&join_parts(&["AK", "IA"])) {
-        return true;
-    }
-    if text.contains(&join_parts(&["gh", "p_"]))
-        || text.contains(&join_parts(&["gh", "o_"]))
-        || text.contains(&join_parts(&["gh", "s_"]))
-        || text.contains(&join_parts(&["github_", "pat_"]))
-    {
-        return true;
-    }
-    if text.contains(&join_parts(&["xo", "xb-"])) || text.contains(&join_parts(&["xo", "xp-"])) {
-        return true;
-    }
-    if text.contains(&join_parts(&["sk_", "live_"]))
-        || text.contains(&join_parts(&["sk_", "test_"]))
-    {
-        return true;
-    }
-    let bearer = join_parts(&["bear", "er "]);
-    if low.contains(&bearer) && text.len() > 24 {
-        return true;
-    }
-    let pw = join_parts(&["password", "="]);
-    let pw_json = join_parts(&["\"password\"", ":"]);
-    let pw_yaml = join_parts(&["password", ":"]);
-    let ak = join_parts(&["api_key", "="]);
-    let tok = join_parts(&["token", "="]);
-    low.contains(&pw)
-        || low.contains(&pw_json)
-        || low.contains(&pw_yaml)
-        || low.contains(&ak)
-        || low.contains(&tok)
+    scan_rules::class("secrets", text)
 }
 
 fn has_injection(text: &str) -> bool {
-    let low = text.to_ascii_lowercase();
-    let union_sel = join_parts(&["union ", "select"]);
-    let script = join_parts(&["<scr", "ipt"]);
-    let rm = join_parts(&["; r", "m "]);
-    let trav = join_parts(&[".", ".", "/"]);
-    let js = join_parts(&["javascript", ":"]);
-    let drop_t = join_parts(&["drop ", "table"]);
-    let xp = join_parts(&["xp_", "cmdshell"]);
-    low.contains(&union_sel)
-        || low.contains(&script)
-        || low.contains(&rm)
-        || low.contains(&trav)
-        || low.contains(&js)
-        || low.contains(&drop_t)
-        || low.contains(&xp)
+    scan_rules::class("injection", text)
 }
 
 fn has_public_bind(text: &str) -> bool {

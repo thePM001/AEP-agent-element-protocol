@@ -15,6 +15,7 @@ use aep_covenant::{compile_covenant_walls, CovenantContext, CovenantSpec};
 use aep_envelope_walls::compile_live_lattice_walls;
 use aep_live_entry::LiveEntry;
 use aep_policy_system_admit::{compile_policy_system_walls, PolicySystemCompileInput};
+use aep_scanners::rule_table_loaded as scanners_rule_table_loaded;
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -28,6 +29,7 @@ pub const PRODUCT_WALL_CRATES: &[&str] = &[
     "aep-admit-budget-window",
     "aep-envelope-walls",
     "aep-policy-system-admit",
+    "aep-scanners",
 ];
 
 pub const LIVE_PATH_CRATES: &[&str] = &[
@@ -42,6 +44,7 @@ pub const LIVE_PATH_CRATES: &[&str] = &[
     "aep-admit-live-dock",
     "aep-one-live-evaluation",
     "aep-policy-system-admit",
+    "aep-scanners",
 ];
 
 pub const CI_ONLY_ADMIT_CRATES: &[&str] = &[
@@ -686,6 +689,9 @@ pub fn live_path_wall_gate(root: &Path) -> Result<String, String> {
         return Err(String::from(
             "aep-base-node missing aep-one-live-evaluation",
         ));
+    }
+    if !scanners_rule_table_loaded() {
+        return Err(String::from("aep-scanners rule table failed to load"));
     }
     let mut proof = String::from("ok live-path=");
     proof.push_str(&LIVE_PATH_CRATES.join(","));

@@ -122,7 +122,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 09 | Evidence Ledger | Standalone / Early | 40 % | The hash chained audit record with Merkle proofs for a later reader to verify | `AEP-Components/evidence-ledger/` | [README](AEP-Components/evidence-ledger/README.md) |
 | 10 | Base Node Pulse | Active - Hardening | 80 % | The compiled 1000 ms interval, which freezes a capsule at its seal before the checks run | `AEP-Components/base-node-pulse/` | [README](AEP-Components/base-node-pulse/README.md) |
 | 11 | CAWs | Active - Hardening | 70 % | The host sandboxes in which an agent process runs under the written policy. The Rust CAW runs each command in gVisor, on the host or in the Docker image | `AEP-CAWs-RustGvisor/` | [README](AEP-CAWs-RustGvisor/README.md) |
-| 12 | Scanners | Standalone / Early | 40 % | The content scanners, which read the text of a proposal for secrets, personal data, injection and more | `AEP-Components/scanners/` | [README](AEP-Components/scanners/README.md) |
+| 12 | Scanners | Active - Hardening | 90 % | The content scanners, which read the text of a proposal for secrets, personal data, injection and more | `AEP-Components/scanners/` | [README](AEP-Components/scanners/README.md) |
 | 13 | AgentMesh | Active - Hardening | 92 % | Hardened local issuance X.509 CA, CRL revocation, SPIFFE Workload API UDS client, signed W3C `did:aep`, mTLS and trust-anchored TypeScript SDK in `AEP-Components/agentmesh/crate/` | `AEP-Components/agentmesh/` | [README](AEP-Components/agentmesh/README.md) |
 | 14 | Economics | Standalone / Early | 35 % | Cost estimation before a model call, budget caps and x402 payments | `AEP-Components/economics/` | [README](AEP-Components/economics/README.md) |
 | 15 | Lattice Memory | Active - Partial | 55 % | The record of the verdicts of the Admit Gate with attractors of the accepted shapes, kept for audit and health telemetry | `AEP-Components/lattice-memory/` | [README](AEP-Components/lattice-memory/README.md) |
@@ -446,13 +446,13 @@ flowchart LR
   WALL --> ADM[Admit Gate 04]
 ```
 
-**What ships in 2.9:** A pipeline of 13 scanners in TypeScript: personal data (PII), injection, prompt injection, supply chain, secrets, jailbreak, toxicity, URLs, data profile, predictions, brand, regulatory wording and temporal claims. A scanner error fails the pipeline and never counts as a clean result. One shared rule table feeds the scanners and the kernel. The page lists eleven threat vectors under partly different names and the README of the component maps both lists.
+**What ships in 2.9:** A Rust workspace crate (`aep-scanners`) wired into the kernel envelope `scanner.bundle` wall, `admit-live-dock`, `policy-system-admit` and UCB `perimeter-v1`, paired with 14 hardened TypeScript scanners sharing one unified JSON rule table (`scan-rule-table.json`, 92 rules at 100 % parity). Multi-pass canonical normalization defeats URL, HTML, Unicode, homoglyph, invisible-character and Base64 evasions; matched secrets and PII are redacted by default; O(N) sliding-window scanning guards streams and MCP tool payloads; and `ScannerWall.tla` is TLC-verified.
 
-**Readiness vs plan:** Standalone / Early (40 %, estimated by Gemini 4 Neon on 29.11.2026) - Thirteen TypeScript scanners run only where TypeScript callers invoke them; Rust Admit reads budget sensitivity weights only while full in-kernel scanning, Unicode/encoding normalization, ReDoS hardening and broader credential patterns remain open.
+**Readiness vs plan:** Active - Hardening (90 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust aep-scanners workspace crate is live in the kernel envelope scanner.bundle wall, admit-live-dock, policy-system-admit and UCB perimeter-v1; unified v2 rule table at 100 % Rust/TypeScript parity with multi-pass normalization, mandatory secret/PII redaction, READ 13 supply-chain/malware/SSRF rules, O(N) sliding-window streaming, MCP payload scanning, TLC-verified ScannerWall.tla model, differential corpus and Layer 15 end-to-end run.
 
-**Where it lives:** The whole component lives in the one folder [`AEP-Components/scanners/`](AEP-Components/scanners/) and no other folder belongs to it.
+**Where it lives:** [`AEP-Components/scanners/`](AEP-Components/scanners/) (Rust crate in `crate/`, shared rule table in `rules/`, TypeScript scanners in `lib/`, TLA+ model in `docs/`).
 
-**Run and test:** Run `npx vitest run AEP-Components/scanners` from the repository root. The component README has the detail: [`AEP-Components/scanners/README.md`](AEP-Components/scanners/README.md).
+**Run and test:** Run `cargo test -p aep-scanners` and `npx vitest run AEP-Components/scanners` from the repository root. The component README has the detail: [`AEP-Components/scanners/README.md`](AEP-Components/scanners/README.md).
 
 ## 13 / AgentMesh
 

@@ -4,7 +4,7 @@
   "version": "2.9.0",
   "kind": "regulation",
   "path": "AEP-Components/scanners/",
-  "description": "Optional GAP scanner bundle.",
+  "description": "In-kernel Rust and TypeScript content scanner bundle with unified v2 JSON rule table, multi-pass canonical normalizer, mandatory secret/PII redaction, O(N) streaming window and TLA+ wall safety proof.",
   "requires": [
     "aep-base-node"
   ],
@@ -18,8 +18,16 @@
   "capabilities": [
     "scanner:pii",
     "scanner:injection",
+    "scanner:prompt-injection",
+    "scanner:jailbreak",
+    "scanner:supply-chain",
+    "scanner:malware",
     "scanner:toxicity",
-    "scanner:secrets"
+    "scanner:secrets",
+    "scanner:urls-ssrf",
+    "scanner:streaming-sliding-window",
+    "scanner:rust-crate",
+    "scanner:tla-verified"
   ],
   "actions": [
     {
@@ -41,24 +49,30 @@
     }
   ],
   "resource_requirements": {
-    "min_memory_mb": 256,
+    "min_memory_mb": 128,
     "min_disk_mb": 50,
     "requires_internet": false,
     "gpu_required": false
   },
   "cca": {
-    "summary": "11 runtime content scanners for governance pipelines.",
+    "summary": "Unified Rust and TypeScript content scanner engine (14 scanners, 92 shared rules) wired into Envelope, Admit, UCB, Model Gateway, Streaming and MCP Security.",
     "use_when": [
       "content safety requirements",
-      "PII/secrets detection"
+      "PII and secrets detection with mandatory redaction",
+      "prompt injection, supply-chain and SSRF defence"
     ],
     "avoid_when": [
       "minimal latency local-only with no scanning"
     ],
-    "pairs_with": []
+    "pairs_with": [
+      "aep-base-node"
+    ]
   },
   "implementation": {
-    "module": "AEP-Components/scanners/lib/pipeline.ts"
+    "module": "AEP-Components/scanners/lib/pipeline.ts",
+    "crate": "AEP-Components/scanners/crate",
+    "rule_table": "AEP-Components/scanners/rules/scan-rule-table.json",
+    "tla_model_doc": "AEP-Components/scanners/docs/SCANNER-WALL-TLA-MODEL.md"
   },
   "role": "companion"
 }

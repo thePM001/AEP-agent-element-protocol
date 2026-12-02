@@ -36,6 +36,7 @@ members = [
     "AEP-Components/dock-request-poison/crate",
     "AEP-Components/dock-line-reader/crate",
     "AEP-Components/policy-system-admit/crate",
+    "AEP-Components/scanners/crate",
     "AEP-Components/gap-schema-profile-v13/crate",
     "AEP-Components/policy-leftover-skins/crate",
     "AEP-Components/lattice-gated-fetch/crate",
@@ -100,6 +101,8 @@ rand = "0.8"
 ml-kem = { version = "0.3", features = ["getrandom"] }
 ml-dsa = { version = "0.1", features = ["getrandom"] }
 base64 = "0.22"
+regex = "1"
+aho-corasick = "1"
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 # Pin the soundness-fixed version of a transitive dependency (RUSTSEC-2026-0190).
 anyhow = "1.0.103"
@@ -120,4 +123,22 @@ tokio-rustls = "0.26"
 # code is far too slow without optimisation, so it is compiled optimised in the
 # development profile as well.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# The scanner wall runs RegexSet and Aho-Corasick automata on every kernel
+# envelope and UCB perimeter check (including subprocess validators); optimising
+# the automata and rule-table crates in dev keeps debug-mode tests fast.
+[profile.dev.package.regex]
+opt-level = 3
+
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.serde_json]
 opt-level = 3

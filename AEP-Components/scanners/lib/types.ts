@@ -9,11 +9,17 @@ export interface Finding {
   match: string;
   position: number;
   category: string;
+  ruleId?: string;
 }
 
 export interface ScanResult {
   passed: boolean;
   findings: Finding[];
+  hardBlocked?: boolean;
+  hardFindings?: Finding[];
+  softFindings?: Finding[];
+  scanDurationMs?: number;
+  normalizedPasses?: number;
 }
 
 export interface Scanner {
@@ -26,9 +32,16 @@ export interface ScannerConfig {
   severity: ViolationSeverity;
 }
 
+export interface ScanLimitsConfig {
+  max_input_bytes?: number;
+  max_findings?: number;
+  max_scan_ms?: number;
+}
+
 export interface URLScannerConfig extends ScannerConfig {
   allowlist: string[];
   blocklist: string[];
+  block_ssrf?: boolean;
 }
 
 export interface ToxicityScannerConfig extends ScannerConfig {
@@ -47,6 +60,7 @@ export interface PredictionScannerConfig extends ScannerConfig {
   max_horizon_days: number;
   require_confidence: boolean;
   block_certainty_language: boolean;
+  reference_date?: string;
 }
 
 export interface BrandScannerConfig extends ScannerConfig {
@@ -82,8 +96,12 @@ export interface TemporalScannerConfig extends ScannerConfig {
 
 export interface ScannersConfig {
   enabled: boolean;
+  limits?: ScanLimitsConfig;
   pii: ScannerConfig;
   injection: ScannerConfig;
+  prompt_injection?: Partial<ScannerConfig>;
+  supply_chain?: Partial<ScannerConfig>;
+  malware?: Partial<ScannerConfig>;
   secrets: ScannerConfig;
   jailbreak: ScannerConfig;
   toxicity: ToxicityScannerConfig;

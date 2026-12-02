@@ -738,6 +738,9 @@ fn run_main() -> Result<(), String> {
     // Intent Ledger stage: Dual-Galois Morpho-Logic breach, path escape, FCA implications and signed chain.
     let (il_refuse, il_pass, il_ok) = intent_ledger_stage(&ctx)?;
 
+    // Content Scanners stage backed by aep-scanners and aep-envelope scanner.bundle wall.
+    let (scanners_refuse, scanners_pass, scanners_ok) = scanners_stage(&ctx, &kernel, now_ms);
+
     println!("AEP end to end run. The refuse path prints first and the pass path prints second.");
     println!("kernel pulse ms {}", PULSE_MS);
     println!("kernel drift bound ms {}", MAX_DRIFT_MS);
@@ -871,7 +874,8 @@ fn run_main() -> Result<(), String> {
     refuse_steps.push(env_refuse);
     refuse_steps.push(admit_refuse);
     refuse_steps.push(il_refuse);
-    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok && admit_ok && il_ok;
+    refuse_steps.push(scanners_refuse);
+    ok &= caw_ok && graph_ok && mg_ok && mesh_ok && env_ok && admit_ok && il_ok && scanners_ok;
     println!("== refuse path");
     for step in &refuse_steps {
         step.emit();
@@ -1016,6 +1020,7 @@ fn run_main() -> Result<(), String> {
     pass_steps.push(env_pass);
     pass_steps.push(admit_pass);
     pass_steps.push(il_pass);
+    pass_steps.push(scanners_pass);
     println!("== pass path");
     for step in &pass_steps {
         step.emit();
@@ -2055,6 +2060,87 @@ fn intent_ledger_stage(ctx: &Ctx) -> Result<(Step, Step, bool), String> {
     Ok((refuse_step, pass_step, refuse_ok && pass_ok))
 }
 
+/// Layer 15: Content Scanners refuse-then-pass verification backed by `aep-scanners`
+/// and the `aep-envelope` `scanner.bundle` wall.
+fn scanners_stage(ctx: &Ctx, kernel: &Kernel, ts_ms: i64) -> (Step, Step, bool) {
+    const LABEL: &str = "15 scanners";
+    let mut ok = true;
+
+    let synthetic_secret = ["sk", "-proj-", &"x".repeat(32)].concat();
+    let obfuscated_payload = serde_json::json!({
+        "note": format!("leak {synthetic_secret} and %253Cscr\u{200B}ipt%253E")
+    });
+    let refuse_action = EnvelopeAction {
+        action_path: ctx.attach_action.clone(),
+        agent_id: ctx.attach_agent.clone(),
+        payload: obfuscated_payload,
+        tool: String::new(),
+        dest_dock: String::from("validation_engine"),
+        scene_id: ctx.attach_scene.clone(),
+        agent_ts_ms: ts_ms,
+        sequence_number: 1,
+        anomaly_score: 0.0,
+    };
+    let refuse_res = admit(&refuse_action, &kernel.snap);
+    let scanner_wall = refuse_res.closed.iter().find(|w| w.id == "scanner.bundle");
+    let raw_leaked = scanner_wall
+        .map(|w| w.reason.contains(&synthetic_secret))
+        .unwrap_or(false);
+    let refuse_step = if !refuse_res.allow && scanner_wall.is_some() && !raw_leaked {
+        let reason = scanner_wall.map_or("", |w| w.reason.as_str());
+        Step::refuse(
+            LABEL,
+            format!(
+                "obfuscated secret and XSS closed scanner.bundle with redacted reason ({reason}) using {} shared rules",
+                aep_scanners::admit_rule_count()
+            ),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "expected scanner.bundle deny without secret leakage (allow={} raw_leaked={raw_leaked})",
+                refuse_res.allow
+            ),
+        )
+    };
+
+    let pass_action = EnvelopeAction {
+        action_path: ctx.attach_action.clone(),
+        agent_id: ctx.attach_agent.clone(),
+        payload: serde_json::json!({"note": "clean operational update for board review"}),
+        tool: String::new(),
+        dest_dock: String::from("validation_engine"),
+        scene_id: ctx.attach_scene.clone(),
+        agent_ts_ms: ts_ms,
+        sequence_number: 1,
+        anomaly_score: 0.0,
+    };
+    let pass_res = admit(&pass_action, &kernel.snap);
+    let pass_step = if pass_res.allow {
+        Step::pass(
+            LABEL,
+            String::from("clean payload opened scanner.bundle (clean) and passed Admit"),
+        )
+    } else {
+        ok = false;
+        Step::fail(
+            LABEL,
+            format!(
+                "clean payload closed walls: {:?}",
+                pass_res
+                    .closed
+                    .iter()
+                    .map(|w| format!("{}={}", w.id, w.reason))
+                    .collect::<Vec<_>>()
+            ),
+        )
+    };
+
+    (refuse_step, pass_step, ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2313,5 +2399,22 @@ mod tests {
             "refuse={:?} pass={:?}",
             refuse_step.lines, pass_step.lines
         );
+    }
+
+    #[test]
+    fn scanners_stage_refuses_obfuscated_secret_and_passes_clean_payload() {
+        let ctx = test_ctx();
+        let kernel = build_kernel(&ctx, 1_700_000_000_000).unwrap();
+        let (refuse_step, pass_step, ok) = scanners_stage(&ctx, &kernel, 1_700_000_000_000);
+        assert!(
+            ok,
+            "refuse={:?} pass={:?}",
+            refuse_step.lines, pass_step.lines
+        );
+        assert!(refuse_step
+            .lines
+            .iter()
+            .any(|l| l.contains("scanner.bundle")));
+        assert!(pass_step.lines.iter().any(|l| l.contains("clean")));
     }
 }

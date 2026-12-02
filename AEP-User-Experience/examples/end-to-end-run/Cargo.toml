@@ -20,6 +20,7 @@ aep-graph-engine = { path = "../../../AEP-Components/graph-engine/crate" }
 aep-intent-ledger = { path = "../../../AEP-Components/intent-ledger/crate" }
 aep-live-entry = { path = "../../../AEP-Components/live-entry/crate" }
 aep-model-gateway = { path = "../../../AEP-Components/model-gateway/crate" }
+aep-scanners = { path = "../../../AEP-Components/scanners/crate" }
 aep-lattice-crypto = { path = "../../../AEP-Components/lattice-crypto/crate" }
 aep-lattice-memory = { path = "../../../AEP-Components/lattice-memory/crate" }
 # The run signs the task manifest of its attach agent the way the dock gateway checks it.

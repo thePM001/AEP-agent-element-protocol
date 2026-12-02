@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AEP Scanners Unified Scan Rule Table Schema (v2)",
+  "type": "object",
+  "required": ["schema_id", "table_version", "format", "id", "one_source", "consumers", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "table_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "format": {
+      "type": "string",
+      "const": "json"
+    },
+    "id": {
+      "type": "string",
+      "const": "scan-rule-table"
+    },
+    "one_source": {
+      "type": "string",
+      "minLength": 1
+    },
+    "consumers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["path", "role"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "role": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "class", "category", "default_severity", "redact", "sensitivity_weight", "ts", "admit"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "pii",
+              "secrets",
+              "injection",
+              "prompt-injection",
+              "jailbreak",
+              "supply-chain",
+              "urls",
+              "malware",
+              "mail",
+              "bindings",
+              "unicode",
+              "network",
+              "lattice",
+              "deployment",
+              "compliance"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "minLength": 3
+          },
+          "default_severity": {
+            "type": "string",
+            "enum": ["hard", "soft"]
+          },
+          "redact": {
+            "type": "string",
+            "enum": ["none", "secret", "pii"]
+          },
+          "sensitivity_weight": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "ts": {
+            "type": "object",
+            "required": ["pattern", "flags"],
+            "additionalProperties": false,
+            "properties": {
+              "pattern": { "type": "string", "minLength": 1 },
+              "flags": { "type": "string", "pattern": "^[gimsu]*$" }
+            }
+          },
+          "admit": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "email",
+                  "phone",
+                  "luhn",
+                  "ssn",
+                  "ipv4",
+                  "chars",
+                  "literal",
+                  "any_literal",
+                  "all_any",
+                  "prefix_len",
+                  "regex"
+                ]
+              },
+              "text": { "type": "string" },
+              "texts": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "all": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "any": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "prefix": { "type": "string" },
+              "min_text_len": { "type": "integer", "minimum": 1 },
+              "codepoints": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 1 }
+              },
+              "pattern": { "type": "string" },
+              "ci": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

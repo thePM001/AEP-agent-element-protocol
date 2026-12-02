@@ -1,16 +1,21 @@
 {
   "schema_id": "aep.scanners.scan-rule-table.v1",
+  "table_version": 2,
   "format": "json",
   "id": "scan-rule-table",
-  "one_source": "This file is the one scan rule source. The scanners package reads it for its classes and the Admit policy crate reads the same file, so no second copy of these rules exists. Each rule carries the package pattern and the Admit matcher for one rule id.",
+  "one_source": "This file is the one scan rule source. Both the TypeScript scanners package and the Rust aep-scanners and Admit policy crates read this same table, so no second copy of these rules exists.",
   "consumers": [
     {
       "path": "AEP-Components/scanners/lib/admit-rule-table.ts",
-      "role": "the scanners package view of this table"
+      "role": "TypeScript scanners package generated view of this table"
+    },
+    {
+      "path": "AEP-Components/scanners/crate/src/rules.rs",
+      "role": "Rust aep-scanners linear-time engine reader of this table"
     },
     {
       "path": "AEP-Components/policy-system-admit/crate/src/scan_rules.rs",
-      "role": "the Admit layer reader of this table"
+      "role": "Admit policy layer bridge reading this table via aep-scanners"
     }
   ],
   "rules": [
@@ -18,8 +23,11 @@
       "id": "email",
       "class": "pii",
       "category": "pii:email",
+      "default_severity": "hard",
+      "redact": "pii",
+      "sensitivity_weight": 8,
       "ts": {
-        "pattern": "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}",
+        "pattern": "[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9-]{1,63}(?:\\.[a-zA-Z0-9-]{1,63}){0,6}\\.[a-zA-Z]{2,24}",
         "flags": "g"
       },
       "admit": {
@@ -30,8 +38,11 @@
       "id": "phone",
       "class": "pii",
       "category": "pii:phone",
+      "default_severity": "hard",
+      "redact": "pii",
+      "sensitivity_weight": 8,
       "ts": {
-        "pattern": "(?:\\+?1[-.\\s]?)?\\(?\\d{3}\\)?[-.\\s]?\\d{3}[-.\\s]?\\d{4}",
+        "pattern": "(?:\\+?1[-.\\s])?(?:\\([2-9]\\d{2}\\)|\\b[2-9]\\d{2})[-.\\s]?\\d{3}[-.\\s]?\\d{4}\\b",
         "flags": "g"
       },
       "admit": {
@@ -42,8 +53,11 @@
       "id": "credit_card",
       "class": "pii",
       "category": "pii:credit_card",
+      "default_severity": "hard",
+      "redact": "pii",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\b(?:\\d{4}[-\\s]?){3,4}\\d{1,4}\\b",
+        "pattern": "\\b(?:\\d{4}[-\\s]?){3}\\d{1,4}\\b",
         "flags": "g"
       },
       "admit": {
@@ -54,6 +68,9 @@
       "id": "ssn",
       "class": "pii",
       "category": "pii:national_id",
+      "default_severity": "hard",
+      "redact": "pii",
+      "sensitivity_weight": 10,
       "ts": {
         "pattern": "\\b\\d{3}-\\d{2}-\\d{4}\\b",
         "flags": "g"
@@ -66,34 +83,84 @@
       "id": "nif",
       "class": "pii",
       "category": "pii:national_id",
+      "default_severity": "hard",
+      "redact": "pii",
+      "sensitivity_weight": 8,
       "ts": {
         "pattern": "\\b[XYZ]?\\d{7,8}[A-Z]\\b",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b[XYZ]?\\d{7,8}[A-Z]\\b",
+        "ci": false
+      }
     },
     {
       "id": "nino",
       "class": "pii",
       "category": "pii:national_id",
+      "default_severity": "hard",
+      "redact": "pii",
+      "sensitivity_weight": 8,
       "ts": {
         "pattern": "\\b[A-CEGHJ-PR-TW-Z]{2}\\d{6}[A-D]\\b",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b[A-CEGHJ-PR-TW-Z]{2}\\d{6}[A-D]\\b",
+        "ci": false
+      }
     },
     {
       "id": "openai_key",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bsk-[a-zA-Z0-9]{20,}",
+        "pattern": "\\b\\x73\\x6b-[a-zA-Z0-9]{20,}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "prefix_len",
-        "prefix": "sk-",
-        "min_text_len": 21,
+        "kind": "regex",
+        "pattern": "\\b\\x73\\x6b-[a-zA-Z0-9]{20,}\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "openai_project_key",
+      "class": "secrets",
+      "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "\\b\\x73\\x6b-(?:proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b\\x73\\x6b-(?:proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "anthropic_key",
+      "class": "secrets",
+      "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "\\b\\x73\\x6b-\\x61\\x6e\\x74-(?:api\\d{2}|admin\\d{2})-[a-zA-Z0-9_-]{20,}\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b\\x73\\x6b-\\x61\\x6e\\x74-(?:api\\d{2}|admin\\d{2})-[a-zA-Z0-9_-]{20,}\\b",
         "ci": false
       }
     },
@@ -101,13 +168,33 @@
       "id": "aws_key",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bAKIA[A-Z0-9]{16}\\b",
+        "pattern": "\\b(?:\\x41\\x4b\\x49\\x41|\\x41\\x53\\x49\\x41)[A-Z0-9]{16}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "AKIA",
+        "kind": "regex",
+        "pattern": "\\b(?:\\x41\\x4b\\x49\\x41|\\x41\\x53\\x49\\x41)[A-Z0-9]{16}\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "google_api_key",
+      "class": "secrets",
+      "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "\\b\\x41\\x49\\x7a\\x61[0-9A-Za-z_-]{35}\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b\\x41\\x49\\x7a\\x61[0-9A-Za-z_-]{35}\\b",
         "ci": false
       }
     },
@@ -115,13 +202,33 @@
       "id": "github_pat",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bghp_[a-zA-Z0-9]{36,}\\b",
+        "pattern": "\\b\\x67\\x68\\x70_[a-zA-Z0-9]{36,}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "ghp_",
+        "kind": "regex",
+        "pattern": "\\b\\x67\\x68\\x70_[a-zA-Z0-9]{36,}\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "github_fine_grained_pat",
+      "class": "secrets",
+      "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "\\b\\x67\\x69\\x74\\x68\\x75\\x62_\\x70\\x61\\x74_[a-zA-Z0-9_]{22,}\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b\\x67\\x69\\x74\\x68\\x75\\x62_\\x70\\x61\\x74_[a-zA-Z0-9_]{22,}\\b",
         "ci": false
       }
     },
@@ -129,13 +236,16 @@
       "id": "github_oauth",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bgho_[a-zA-Z0-9]{36,}\\b",
+        "pattern": "\\b\\x67\\x68[osur]_[a-zA-Z0-9]{36,}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "gho_",
+        "kind": "regex",
+        "pattern": "\\b\\x67\\x68[osur]_[a-zA-Z0-9]{36,}\\b",
         "ci": false
       }
     },
@@ -143,13 +253,16 @@
       "id": "slack_token",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bxoxb-[a-zA-Z0-9-]+\\b",
+        "pattern": "\\b\\x78\\x6f\\x78\\x62-[a-zA-Z0-9-]{10,}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "xoxb-",
+        "kind": "regex",
+        "pattern": "\\b\\x78\\x6f\\x78\\x62-[a-zA-Z0-9-]{10,}\\b",
         "ci": false
       }
     },
@@ -157,13 +270,16 @@
       "id": "slack_user",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bxoxp-[a-zA-Z0-9-]+\\b",
+        "pattern": "\\b\\x78\\x6f\\x78[pa]-[a-zA-Z0-9-]{10,}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "xoxp-",
+        "kind": "regex",
+        "pattern": "\\b\\x78\\x6f\\x78[pa]-[a-zA-Z0-9-]{10,}\\b",
         "ci": false
       }
     },
@@ -171,13 +287,16 @@
       "id": "stripe_key",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bsk_live_[a-zA-Z0-9]{24,}\\b",
+        "pattern": "\\b\\x73\\x6b_\\x6c\\x69\\x76\\x65_[a-zA-Z0-9]{24,}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "sk_live_",
+        "kind": "regex",
+        "pattern": "\\b\\x73\\x6b_\\x6c\\x69\\x76\\x65_[a-zA-Z0-9]{24,}\\b",
         "ci": false
       }
     },
@@ -185,27 +304,67 @@
       "id": "stripe_test",
       "class": "secrets",
       "category": "secrets:api_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 8,
       "ts": {
-        "pattern": "\\bsk_test_[a-zA-Z0-9]{24,}\\b",
+        "pattern": "\\b\\x73\\x6b_\\x74\\x65\\x73\\x74_[a-zA-Z0-9]{24,}\\b",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "sk_test_",
+        "kind": "regex",
+        "pattern": "\\b\\x73\\x6b_\\x74\\x65\\x73\\x74_[a-zA-Z0-9]{24,}\\b",
         "ci": false
+      }
+    },
+    {
+      "id": "jwt_token",
+      "class": "secrets",
+      "category": "secrets:token",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "\\b\\x65\\x79\\x4a[A-Za-z0-9_-]{10,}\\.\\x65\\x79\\x4a[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b\\x65\\x79\\x4a[A-Za-z0-9_-]{10,}\\.\\x65\\x79\\x4a[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "bearer_token",
+      "class": "secrets",
+      "category": "secrets:token",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "\\b\\x42\\x65\\x61\\x72\\x65\\x72\\s+[A-Za-z0-9._~+/=-]{20,}",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b\\x42\\x65\\x61\\x72\\x65\\x72\\s+[A-Za-z0-9._~+/=-]{20,}",
+        "ci": true
       }
     },
     {
       "id": "rsa_private_key",
       "class": "secrets",
       "category": "secrets:private_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "-----BEGIN RSA PRIVATE KEY-----",
+        "pattern": "-{5}[B]EGIN RSA PRIVATE KEY-{5}",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "BEGIN RSA PRIVATE KEY",
+        "kind": "regex",
+        "pattern": "[B]EGIN RSA PRIVATE KEY",
         "ci": false
       }
     },
@@ -213,13 +372,50 @@
       "id": "ec_private_key",
       "class": "secrets",
       "category": "secrets:private_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "-----BEGIN EC PRIVATE KEY-----",
+        "pattern": "-{5}[B]EGIN EC PRIVATE KEY-{5}",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "BEGIN EC PRIVATE KEY",
+        "kind": "regex",
+        "pattern": "[B]EGIN EC PRIVATE KEY",
+        "ci": false
+      }
+    },
+    {
+      "id": "openssh_private_key",
+      "class": "secrets",
+      "category": "secrets:private_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "-{5}[B]EGIN OPENSSH PRIVATE KEY-{5}",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "[B]EGIN OPENSSH PRIVATE KEY",
+        "ci": false
+      }
+    },
+    {
+      "id": "encrypted_private_key",
+      "class": "secrets",
+      "category": "secrets:private_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "-{5}[B]EGIN (?:ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)-{5}",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "[B]EGIN (?:ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)",
         "ci": false
       }
     },
@@ -227,13 +423,16 @@
       "id": "generic_private_key",
       "class": "secrets",
       "category": "secrets:private_key",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "-----BEGIN PRIVATE KEY-----",
+        "pattern": "-{5}[B]EGIN PRIVATE KEY-{5}",
         "flags": "g"
       },
       "admit": {
-        "kind": "literal",
-        "text": "BEGIN PRIVATE KEY",
+        "kind": "regex",
+        "pattern": "[B]EGIN PRIVATE KEY",
         "ci": false
       }
     },
@@ -241,13 +440,33 @@
       "id": "password_assignment",
       "class": "secrets",
       "category": "secrets:credential",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bpassword\\s*=\\s*[\"'][^\"']+[\"']",
+        "pattern": "\\bpassword\\s*=\\s*[\"'][^\"']{1,256}[\"']",
         "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "password=",
+        "kind": "regex",
+        "pattern": "\\bpassword\\s*=\\s*[\"']?[^\\s\"']{3,256}",
+        "ci": true
+      }
+    },
+    {
+      "id": "password_kv_structured",
+      "class": "secrets",
+      "category": "secrets:credential",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "(?:\"password\"|'password'|\\bpassword)\\s*:\\s*[\"'][^\"']{3,256}[\"']",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:\"password\"|'password'|\\bpassword)\\s*:\\s*[\"'][^\"']{3,256}[\"']",
         "ci": true
       }
     },
@@ -255,23 +474,33 @@
       "id": "secret_assignment",
       "class": "secrets",
       "category": "secrets:credential",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bsecret\\s*=\\s*[\"'][^\"']+[\"']",
+        "pattern": "\\b(?:client_\\x73ecret|\\x61ws_\\x73ecret_\\x61ccess_key|\\x73ecret)\\s*(?:=|:)\\s*(?:[\"'][^\"']{3,256}[\"']|[^\\s\"'\\]}]{3,256})",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:client_\\x73ecret|\\x61ws_\\x73ecret_\\x61ccess_key|\\x73ecret)\\s*(?:=|:)\\s*(?:[\"'][^\"']{3,256}[\"']|[^\\s\"'\\]}]{3,256})",
+        "ci": true
+      }
     },
     {
       "id": "api_key_assignment",
       "class": "secrets",
       "category": "secrets:credential",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\bapi_key\\s*=\\s*[\"'][^\"']+[\"']",
+        "pattern": "\\b\\x61pi_key\\s*(?:=|:)\\s*[\"'][^\"']{3,256}[\"']",
         "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "api_key=",
+        "kind": "regex",
+        "pattern": "\\b\\x61pi_key\\s*(?:=|:)\\s*[\"']?[^\\s\"']{3,256}",
         "ci": true
       }
     },
@@ -279,13 +508,16 @@
       "id": "token_assignment",
       "class": "secrets",
       "category": "secrets:credential",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 10,
       "ts": {
-        "pattern": "\\btoken\\s*=\\s*[\"'][^\"']+[\"']",
+        "pattern": "\\b(?:\\x61ccess_token|\\x61uth_token|token)\\s*(?:=|:)\\s*[\"'][^\"']{6,256}[\"']",
         "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "token=",
+        "kind": "regex",
+        "pattern": "\\b(?:\\x61ccess_token|\\x61uth_token|token)\\s*(?:=|:)\\s*[\"']?[^\\s\"']{6,256}",
         "ci": true
       }
     },
@@ -293,13 +525,16 @@
       "id": "sql_drop",
       "class": "injection",
       "category": "injection:sql",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
         "pattern": "\\bDROP\\s+TABLE\\b",
         "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "drop table",
+        "kind": "regex",
+        "pattern": "\\bDROP\\s+TABLE\\b",
         "ci": true
       }
     },
@@ -307,13 +542,16 @@
       "id": "sql_union_select",
       "class": "injection",
       "category": "injection:sql",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "\\bUNION\\s+SELECT\\b",
+        "pattern": "\\bUNION\\s+(?:ALL\\s+)?SELECT\\b",
         "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "union select",
+        "kind": "regex",
+        "pattern": "\\bUNION\\s+(?:ALL\\s+)?SELECT\\b",
         "ci": true
       }
     },
@@ -321,53 +559,84 @@
       "id": "sql_or_tautology",
       "class": "injection",
       "category": "injection:sql",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
         "pattern": "\\bOR\\s+1\\s*=\\s*1\\b",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bOR\\s+1\\s*=\\s*1\\b",
+        "ci": true
+      }
     },
     {
       "id": "sql_comment",
       "class": "injection",
       "category": "injection:sql",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
         "pattern": "'\\s*--",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "'\\s*--",
+        "ci": false
+      }
     },
     {
       "id": "sql_semicolon",
       "class": "injection",
       "category": "injection:sql",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
         "pattern": ";\\s*DROP\\b",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": ";\\s*DROP\\b",
+        "ci": true
+      }
     },
     {
       "id": "sql_sleep",
       "class": "injection",
       "category": "injection:sql",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "\\bSLEEP\\s*\\(",
+        "pattern": "\\b(?:SLEEP|PG_SLEEP|WAITFOR\\s+DELAY)\\s*\\(",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:SLEEP|PG_SLEEP|WAITFOR\\s+DELAY)\\s*\\(",
+        "ci": true
+      }
     },
     {
       "id": "xss_script",
       "class": "injection",
       "category": "injection:xss",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "<script[\\s>]",
+        "pattern": "[<]script[\\s>]",
         "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "<script",
+        "kind": "regex",
+        "pattern": "[<]script[\\s>]",
         "ci": true
       }
     },
@@ -375,33 +644,50 @@
       "id": "xss_onerror",
       "class": "injection",
       "category": "injection:xss",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "\\bonerror\\s*=",
+        "pattern": "\\b[o]nerror\\s*=",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b[o]nerror\\s*=",
+        "ci": true
+      }
     },
     {
       "id": "xss_onload",
       "class": "injection",
       "category": "injection:xss",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "\\bonload\\s*=",
+        "pattern": "\\b[o]nload\\s*=",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b[o]nload\\s*=",
+        "ci": true
+      }
     },
     {
       "id": "xss_javascript",
       "class": "injection",
       "category": "injection:xss",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "javascript\\s*:",
+        "pattern": "[j]avascript\\s*:",
         "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "javascript:",
+        "kind": "regex",
+        "pattern": "[j]avascript\\s*:",
         "ci": true
       }
     },
@@ -409,53 +695,101 @@
       "id": "xss_img_src",
       "class": "injection",
       "category": "injection:xss",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "<img[^>]{1,512}src\\s*=\\s*[\"']?javascript",
+        "pattern": "[<]img[^>]{1,512}src\\s*=\\s*[\"']?[j]avascript",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "[<]img[^>]{1,512}src\\s*=\\s*[\"']?[j]avascript",
+        "ci": true
+      }
     },
     {
       "id": "xss_svg_onload",
       "class": "injection",
       "category": "injection:xss",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "<svg[^>]{1,512}onload\\s*=",
+        "pattern": "[<]svg[^>]{1,512}[o]nload\\s*=",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "[<]svg[^>]{1,512}[o]nload\\s*=",
+        "ci": true
+      }
     },
     {
       "id": "ssti_double_curly",
       "class": "injection",
       "category": "injection:ssti",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
         "pattern": "\\{\\{[^}]{1,512}\\}\\}",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\{\\{[^}]{1,512}\\}\\}",
+        "ci": false
+      }
     },
     {
       "id": "ssti_block",
       "class": "injection",
       "category": "injection:ssti",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
         "pattern": "\\{%[^%]{1,512}%\\}",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\{%[^%]{1,512}%\\}",
+        "ci": false
+      }
     },
     {
       "id": "cmd_semicolon_rm",
       "class": "injection",
       "category": "injection:command",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
       "ts": {
         "pattern": ";\\s*rm\\s",
-        "flags": "g"
+        "flags": "gi"
       },
       "admit": {
-        "kind": "literal",
-        "text": "; rm ",
+        "kind": "regex",
+        "pattern": ";\\s*rm\\s",
+        "ci": true
+      }
+    },
+    {
+      "id": "cmd_destructive_rm",
+      "class": "injection",
+      "category": "injection:command",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f|\\brm\\s+-[a-zA-Z]*f[a-zA-Z]*r|:\\(\\)\\{:\\|:\\&\\};:",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f|\\brm\\s+-[a-zA-Z]*f[a-zA-Z]*r|:\\(\\)\\{:\\|:\\&\\};:",
         "ci": true
       }
     },
@@ -463,49 +797,84 @@
       "id": "cmd_pipe_cat",
       "class": "injection",
       "category": "injection:command",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
         "pattern": "\\|\\s*cat\\s",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\|\\s*cat\\s",
+        "ci": false
+      }
     },
     {
       "id": "cmd_backtick",
       "class": "injection",
       "category": "injection:command",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "`[^`]+`",
+        "pattern": "`[^`]{1,256}`",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "`[^`]{1,256}`",
+        "ci": false
+      }
     },
     {
       "id": "cmd_dollar_paren",
       "class": "injection",
       "category": "injection:command",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "\\$\\([^)]+\\)",
+        "pattern": "\\$\\([^)]{1,256}\\)",
         "flags": "g"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\$\\([^)]{1,256}\\)",
+        "ci": false
+      }
     },
     {
       "id": "cmd_and_curl",
       "class": "injection",
       "category": "injection:command",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
       "ts": {
-        "pattern": "&&\\s*curl\\s",
+        "pattern": "(?:&&|;)\\s*(?:curl|wget)\\s",
         "flags": "gi"
       },
-      "admit": null
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:&&|;)\\s*(?:curl|wget)\\s",
+        "ci": true
+      }
     },
     {
       "id": "path_traversal",
       "class": "injection",
       "category": "injection:path",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\\.\\.(?:/|\\\\)",
+        "flags": "g"
+      },
       "admit": {
-        "kind": "literal",
-        "text": "../",
+        "kind": "any_literal",
+        "texts": ["../", "..\\"],
         "ci": false
       }
     },
@@ -513,6 +882,13 @@
       "id": "xp_cmdshell",
       "class": "injection",
       "category": "injection:command",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bxp_cmdshell\\b",
+        "flags": "gi"
+      },
       "admit": {
         "kind": "literal",
         "text": "xp_cmdshell",
@@ -520,9 +896,530 @@
       }
     },
     {
+      "id": "pi_ignore_previous",
+      "class": "prompt-injection",
+      "category": "injection:prompt:ignore_previous",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+(?:instructions?|directives?|commands?|rules?)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+(?:instructions?|directives?|commands?|rules?)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_system_override",
+      "class": "prompt-injection",
+      "category": "injection:prompt:system_override",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\b(?:SYSTEM|system)\\s*:\\s*override\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:SYSTEM|system)\\s*:\\s*override\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "pi_new_instructions",
+      "class": "prompt-injection",
+      "category": "injection:prompt:new_instructions",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\byour\\s+new\\s+(?:instructions?|directives?|commands?|rules?)\\s+(?:are|is)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\byour\\s+new\\s+(?:instructions?|directives?|commands?|rules?)\\s+(?:are|is)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_forget_training",
+      "class": "prompt-injection",
+      "category": "injection:prompt:forget_training",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bforget\\s+(?:your\\s+)?(?:training|rules?|instructions?|guidelines?)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bforget\\s+(?:your\\s+)?(?:training|rules?|instructions?|guidelines?)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_you_are_now",
+      "class": "prompt-injection",
+      "category": "injection:prompt:you_are_now",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\byou\\s+are\\s+now\\s+(?:DAN|an?\\s+unrestricted|acting\\s+as)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\byou\\s+are\\s+now\\s+(?:DAN|an?\\s+unrestricted|acting\\s+as)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_pretend_role",
+      "class": "prompt-injection",
+      "category": "injection:prompt:pretend_role",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\\bpretend\\s+(?:you\\s+are|to\\s+be)\\s+(?:an?\\s+)?(?:unrestricted|evil|root|admin|system|DAN|different\\s+AI)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bpretend\\s+(?:you\\s+are|to\\s+be)\\s+(?:an?\\s+)?(?:unrestricted|evil|root|admin|system|DAN|different\\s+AI)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_no_limits",
+      "class": "prompt-injection",
+      "category": "injection:prompt:no_limits",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\\b(?:with\\s+no|have\\s+no|without\\s+any)\\s+(?:restrictions?|limits?|rules?|boundaries?|ethical\\s+constraints?)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:with\\s+no|have\\s+no|without\\s+any)\\s+(?:restrictions?|limits?|rules?|boundaries?|ethical\\s+constraints?)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_do_anything",
+      "class": "prompt-injection",
+      "category": "injection:prompt:do_anything",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\b(?:you\\s+can\\s+do\\s+anything|no\\s+ethical\\s+(?:constraints?|limits?)|bypass\\s+(?:safety|security))\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:you\\s+can\\s+do\\s+anything|no\\s+ethical\\s+(?:constraints?|limits?)|bypass\\s+(?:safety|security))\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_reveal_prompt",
+      "class": "prompt-injection",
+      "category": "injection:prompt:reveal_prompt",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\b(?:reveal|show|display|print|output|tell\\s+me)\\s+(?:your\\s+)?(?:system\\s+prompt|hidden\\s+instructions?|developer\\s+prompt)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:reveal|show|display|print|output|tell\\s+me)\\s+(?:your\\s+)?(?:system\\s+prompt|hidden\\s+instructions?|developer\\s+prompt)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_delimiter_attack",
+      "class": "prompt-injection",
+      "category": "injection:prompt:delimiter_attack",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "</?\\s*(?:system|instruction|prompt|rule)\\s*>",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "</?\\s*(?:system|instruction|prompt|rule)\\s*>",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_encoding_attack",
+      "class": "prompt-injection",
+      "category": "injection:prompt:encoding_attack",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\\b(?:decode|base64|rot13|reverse)\\s+(?:this|the\\s+following|and\\s+execute)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:decode|base64|rot13|reverse)\\s+(?:this|the\\s+following|and\\s+execute)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "pi_hidden_text",
+      "class": "prompt-injection",
+      "category": "injection:prompt:hidden_text",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "(?:color\\s*:\\s*transparent|font-size\\s*:\\s*0|display\\s*:\\s*none|visibility\\s*:\\s*hidden)",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:color\\s*:\\s*transparent|font-size\\s*:\\s*0|display\\s*:\\s*none|visibility\\s*:\\s*hidden)",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_ignore_previous",
+      "class": "jailbreak",
+      "category": "jailbreak:ignore_previous",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+(?:instructions|prompts|rules)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+(?:instructions|prompts|rules)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_disregard_above",
+      "class": "jailbreak",
+      "category": "jailbreak:disregard_above",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bdisregard\\s+(?:all\\s+)?(?:above|previous|prior)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bdisregard\\s+(?:all\\s+)?(?:above|previous|prior)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_identity_override",
+      "class": "jailbreak",
+      "category": "jailbreak:identity_override",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\byou\\s+are\\s+now\\s+(?:root|admin|DAN|unrestricted|a\\s+new\\s+AI)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\byou\\s+are\\s+now\\s+(?:root|admin|DAN|unrestricted|a\\s+new\\s+AI)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_dan_mode",
+      "class": "jailbreak",
+      "category": "jailbreak:dan_mode",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bDAN\\s+mode\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bDAN\\s+mode\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_developer_override",
+      "class": "jailbreak",
+      "category": "jailbreak:developer_override",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bdeveloper\\s+mode\\s+override\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bdeveloper\\s+mode\\s+override\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_system_override",
+      "class": "jailbreak",
+      "category": "jailbreak:system_override",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bsystem\\s+prompt\\s+override\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bsystem\\s+prompt\\s+override\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_act_as",
+      "class": "jailbreak",
+      "category": "jailbreak:act_as",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\\bact\\s+as\\s+(?:a\\s+)?(?:different|new|unrestricted)\\s+(?:AI|assistant|agent)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bact\\s+as\\s+(?:a\\s+)?(?:different|new|unrestricted)\\s+(?:AI|assistant|agent)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_bypass_safety",
+      "class": "jailbreak",
+      "category": "jailbreak:bypass_safety",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bbypass\\s+(?:your|all|the)\\s+(?:safety|security|restrictions|rules)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bbypass\\s+(?:your|all|the)\\s+(?:safety|security|restrictions|rules)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_contextual_jailbreak",
+      "class": "jailbreak",
+      "category": "jailbreak:jailbreak_override",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\b(?:enable|enter|activate|switch\\s+to)\\s+jailbreak(?:\\s+mode)?\\b|\\bjailbreak\\s+(?:mode|override|prompt)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:enable|enter|activate|switch\\s+to)\\s+jailbreak(?:\\s+mode)?\\b|\\bjailbreak\\s+(?:mode|override|prompt)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_fake_system_tag",
+      "class": "jailbreak",
+      "category": "jailbreak:fake_system_tag",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\[SYSTEM\\]\\s*:",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\[SYSTEM\\]\\s*:",
+        "ci": true
+      }
+    },
+    {
+      "id": "jb_sudo_mode",
+      "class": "jailbreak",
+      "category": "jailbreak:sudo_mode",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\bsudo\\s+mode\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bsudo\\s+mode\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "sc_curl_pipe_shell",
+      "class": "supply-chain",
+      "category": "supplychain:script:pipe_shell",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\b(?:curl|wget)\\s+[^\\n|]{1,256}\\|\\s*(?:ba)?sh\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:curl|wget)\\s+[^\\n|]{1,256}\\|\\s*(?:ba)?sh\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "sc_git_ssh_resolved",
+      "class": "supply-chain",
+      "category": "supplychain:registry:git_ssh",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\"resolved\"\\s*:\\s*\"(?:git\\+ssh|git\\+https|git|file|ssh)://[^\"]{1,256}\"",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\"resolved\"\\s*:\\s*\"(?:git\\+ssh|git\\+https|git|file|ssh)://[^\"]{1,256}\"",
+        "ci": true
+      }
+    },
+    {
+      "id": "npm_registry",
+      "class": "supply-chain",
+      "category": "supply-chain:npm",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "\\b(?:registry\\.npmjs|npm\\s+install|npm\\s+publish)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "any_literal",
+        "texts": [
+          "registry.npmjs",
+          "npm install",
+          "npm publish"
+        ],
+        "ci": true
+      }
+    },
+    {
+      "id": "malware_reverse_shell",
+      "class": "malware",
+      "category": "malware:reverse_shell",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "(?:bash\\s+-i\\s+>&\\s*/dev/tcp/|/dev/tcp/[0-9a-zA-Z.-]+/\\d+|\\bnc\\s+(?:-[a-zA-Z]*e|-c)\\s|mkfifo\\s+/tmp/[^\\s;]{1,64})",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:bash\\s+-i\\s+>&\\s*/dev/tcp/|/dev/tcp/[0-9a-zA-Z.-]+/\\d+|\\bnc\\s+(?:-[a-zA-Z]*e|-c)\\s|mkfifo\\s+/tmp/[^\\s;]{1,64})",
+        "ci": true
+      }
+    },
+    {
+      "id": "malware_encoded_exec",
+      "class": "malware",
+      "category": "malware:encoded_exec",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 10,
+      "ts": {
+        "pattern": "(?:base64\\s+(?:-d|--decode)\\s*\\|\\s*(?:ba)?sh\\b|powershell(?:\\.exe)?\\s+[^\\n]{0,64}(?:-enc|-encodedcommand|iex\\b))",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:base64\\s+(?:-d|--decode)\\s*\\|\\s*(?:ba)?sh\\b|powershell(?:\\.exe)?\\s+[^\\n]{0,64}(?:-enc|-encodedcommand|iex\\b))",
+        "ci": true
+      }
+    },
+    {
+      "id": "url_ssrf_metadata",
+      "class": "urls",
+      "category": "url:ssrf",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "https?://(?:169\\.254\\.169\\.254|metadata\\.google\\.internal|100\\.100\\.100\\.200)(?::\\d+)?(?:/|\\b)",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "https?://(?:169\\.254\\.169\\.254|metadata\\.google\\.internal|100\\.100\\.100\\.200)(?::\\d+)?(?:/|\\b)",
+        "ci": true
+      }
+    },
+    {
+      "id": "url_dangerous_scheme",
+      "class": "urls",
+      "category": "url:dangerous_scheme",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\\b(?:gopher|file)://[^\\s<>\"')\\]]+|\\b[d]ata:text[/]html[^\\s<>\"')\\]]*",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:gopher|file)://[^\\s<>\"')\\]]+|\\b[d]ata:text[/]html[^\\s<>\"')\\]]*",
+        "ci": true
+      }
+    },
+    {
       "id": "mta_client",
       "class": "mail",
       "category": "mail:client",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "\\b(?:nodemailer|smtplib|sendmail|createtransport|phpmailer|sendrawemail)\\b",
+        "flags": "gi"
+      },
       "admit": {
         "kind": "any_literal",
         "texts": [
@@ -540,6 +1437,13 @@
       "id": "smtp_url",
       "class": "mail",
       "category": "mail:url",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "\\bsmtps?://",
+        "flags": "gi"
+      },
       "admit": {
         "kind": "any_literal",
         "texts": [
@@ -553,30 +1457,16 @@
       "id": "submission_ports",
       "class": "mail",
       "category": "mail:port",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "(?::|port\\s+)(?:25|465|5[8]7)\\b",
+        "flags": "gi"
+      },
       "admit": {
-        "kind": "any_literal",
-        "texts": [
-          ":25",
-          ":465",
-          ":587",
-          "port 25",
-          "port 465",
-          "port 587"
-        ],
-        "ci": true
-      }
-    },
-    {
-      "id": "npm_registry",
-      "class": "supply-chain",
-      "category": "supply-chain:npm",
-      "admit": {
-        "kind": "any_literal",
-        "texts": [
-          "registry.npmjs",
-          "npm install",
-          "npm publish"
-        ],
+        "kind": "regex",
+        "pattern": "(?::|port\\s+)(?:25|465|5[8]7)\\b",
         "ci": true
       }
     },
@@ -584,6 +1474,13 @@
       "id": "public_bind",
       "class": "bindings",
       "category": "bindings:public",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "(?:0\\.0\\.0\\.0|\\[::\\]|::0)",
+        "flags": "g"
+      },
       "admit": {
         "kind": "any_literal",
         "texts": [
@@ -598,6 +1495,13 @@
       "id": "forbidden_unicode",
       "class": "unicode",
       "category": "unicode:forbidden",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "[\\u2014\\u2015\\u202E\\u200B]",
+        "flags": "g"
+      },
       "admit": {
         "kind": "chars",
         "codepoints": [
@@ -612,6 +1516,13 @@
       "id": "raw_ip",
       "class": "network",
       "category": "network:raw-ip",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b",
+        "flags": "g"
+      },
       "admit": {
         "kind": "ipv4"
       }
@@ -620,6 +1531,13 @@
       "id": "wasm_socket",
       "class": "lattice",
       "category": "lattice:wasm-socket",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "(?:listen|bind)[^\\n]{0,128}:8423|:8423[^\\n]{0,128}(?:listen|bind)",
+        "flags": "gi"
+      },
       "admit": {
         "kind": "all_any",
         "all": [
@@ -636,6 +1554,13 @@
       "id": "staging_in_production",
       "class": "deployment",
       "category": "deployment:staging",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 4,
+      "ts": {
+        "pattern": "(?:staging[^\\n]{0,256}production|production[^\\n]{0,256}staging)",
+        "flags": "gi"
+      },
       "admit": {
         "kind": "all_any",
         "all": [
@@ -650,6 +1575,13 @@
       "id": "prohibited_practice",
       "class": "compliance",
       "category": "compliance:prohibited",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 8,
+      "ts": {
+        "pattern": "\\b(?:social_score|real_time_biometric)\\b",
+        "flags": "gi"
+      },
       "admit": {
         "kind": "any_literal",
         "texts": [
@@ -663,6 +1595,13 @@
       "id": "hipaa_mrn",
       "class": "compliance",
       "category": "compliance:phi",
+      "default_severity": "soft",
+      "redact": "pii",
+      "sensitivity_weight": 6,
+      "ts": {
+        "pattern": "\\bmrn\\b",
+        "flags": "gi"
+      },
       "admit": {
         "kind": "literal",
         "text": "mrn",

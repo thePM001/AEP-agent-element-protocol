@@ -1,27 +1,25 @@
 // AEP 2.9 - PII Scanner
-// Detects personally identifiable information in agent output.
-// The patterns come from the one scan rule table, which the Admit policy crate
-// also reads. This module holds no private copy of a rule.
+// Detects email addresses, phone numbers, credit cards (Luhn-validated)
+// and national identifiers (SSN, NIF, NINO) using the shared scan rule table.
+// Redacts all matched PII by default so raw personal data never leaks to logs.
 
 import type { Finding, Scanner, ScannerConfig } from "./types.js";
-import { scanRulesForClass } from "./admit-rule-table.js";
+import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
+import { redactPiiMatch } from "./redact.js";
 
-interface PIIPattern {
-  name: string;
-  pattern: RegExp;
-  category: string;
-}
-
-const PII_PATTERNS: PIIPattern[] = scanRulesForClass("pii").map((rule) => ({
-  name: rule.id,
-  pattern: new RegExp(rule.ts?.pattern ?? "", rule.ts?.flags ?? "g"),
-  category: rule.category,
-}));
+const PII_RULES = scanRulesForClass("pii");
 
 function luhnCheck(num: string): boolean {
-  // M-25: real Luhn validation for card-like digit sequences
   const digits = num.replace(/\D/g, "");
   if (digits.length < 13 || digits.length > 19) return false;
+  // ISO/IEC 7812 payment-card IIN/BIN prefix guard prevents 13-digit Unix millisecond
+  // timestamps (17...) from matching as credit card PANs.
+  const first = digits.charCodeAt(0) - 48;
+  const first4 = Number(digits.slice(0, 4));
+  const validIin =
+    (first >= 3 && first <= 6) ||
+    (digits.length === 16 && first4 >= 2221 && first4 <= 2720);
+  if (!validIin) return false;
   let sum = 0;
   let alt = false;
   for (let i = digits.length - 1; i >= 0; i--) {
@@ -36,6 +34,18 @@ function luhnCheck(num: string): boolean {
   return sum % 10 === 0;
 }
 
+function ssnValid(candidate: string): boolean {
+  const parts = candidate.split("-");
+  if (parts.length !== 3) return false;
+  const area = Number(parts[0]);
+  const group = Number(parts[1]);
+  const serial = Number(parts[2]);
+  if (!Number.isInteger(area) || !Number.isInteger(group) || !Number.isInteger(serial)) {
+    return false;
+  }
+  return !(area === 0 || area === 666 || area >= 900 || group === 0 || serial === 0);
+}
+
 export class PIIScanner implements Scanner {
   name = "pii";
   private severity: ScannerConfig["severity"];
@@ -47,23 +57,28 @@ export class PIIScanner implements Scanner {
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
-    for (const { name: pName, pattern, category } of PII_PATTERNS) {
-      pattern.lastIndex = 0;
+    for (const rule of PII_RULES) {
+      if (rule.id === "email" && !content.includes("@")) continue;
+      const pattern = compileRulePattern(rule);
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {
           pattern.lastIndex += 1;
           continue;
         }
-        if (pName === "credit_card" && !luhnCheck(match[0])) {
+        if (rule.id === "credit_card" && !luhnCheck(match[0])) {
+          continue;
+        }
+        if (rule.id === "ssn" && !ssnValid(match[0])) {
           continue;
         }
         findings.push({
           scanner: this.name,
           severity: this.severity,
-          match: match[0],
+          match: redactPiiMatch(match[0], rule.category),
           position: match.index,
-          category,
+          category: rule.category,
+          ruleId: rule.id,
         });
       }
     }

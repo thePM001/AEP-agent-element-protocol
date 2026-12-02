@@ -52,6 +52,7 @@ dependencies = [
  "aep-envelope-walls",
  "aep-live-entry",
  "aep-policy-system-admit",
+ "aep-scanners",
  "aep-source-check",
  "serde_json",
 ]
@@ -333,6 +334,7 @@ dependencies = [
  "aep-lattice-memory",
  "aep-live-entry",
  "aep-model-gateway",
+ "aep-scanners",
  "aep-ucb",
  "aep-ucb-perimeter-v1",
  "hex",
@@ -347,6 +349,7 @@ dependencies = [
  "aep-admit",
  "aep-evaluation-chain",
  "aep-kernel-types",
+ "aep-scanners",
  "aep-source-check",
  "clap",
  "proptest",
@@ -544,6 +547,7 @@ dependencies = [
  "aep-admit",
  "aep-admit-channel-order-walls",
  "aep-lattice-crypto",
+ "aep-scanners",
  "aep-ucm-core",
  "aep-ucm-receipt",
  "gap-schema-profile-v13",
@@ -560,6 +564,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-scanners"
+version = "2.9.0"
+dependencies = [
+ "aho-corasick",
+ "base64",
+ "clap",
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -615,7 +633,7 @@ name = "aep-ucb-perimeter-v1"
 version = "2.9.0"
 dependencies = [
  "aep-lattice-crypto",
- "aep-policy-system-admit",
+ "aep-scanners",
  "hex",
  "serde",
  "serde_json",

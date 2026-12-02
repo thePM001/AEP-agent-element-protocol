@@ -1,85 +1,79 @@
 # 12 / Scanners
 
-Status: normative. Stability: evolving. The scanners are pattern lists that the shared rule table still changes. Readiness: Standalone / Early (40 % vs plan, estimated by Gemini 4 Neon on 29.11.2026).
+Status: normative. Stability: stable. Readiness: Active - Hardening (90 % vs plan, verified 01.12.2026).
 
 ## What it is
 
-The scanners read the content of a proposal or of a model answer and report findings: a leaked key, personal data, an injection attempt and more. Each finding has a severity. The scanner result is one wall of the validation pass, so a hard finding closes the action together with every other failed rule.
+Scanners inspect proposal text, model responses, streamed chunks and MCP tool payloads for leaked secrets, personal data, injection, prompt overrides, jailbreaks, risky supply-chain scripts, malware indicators and SSRF URLs. Every finding carries a severity and sensitive matches (`secrets` and `pii`) are redacted before leaving the scanner. The scanner verdict feeds the Unified Validation Envelope (03) wall `scanner.bundle` inside the Rust kernel with DENY on miss on hard findings, scanner exceptions, oversized inputs or exceeded tact budgets.
 
 ## Place among the 20
 
-The Model Gateway (17) and the streaming checks call the pipeline on input and output. The result reaches the Unified Validation Envelope (03) as the wall `scanner.bundle` and the Admit Gate (04) judges it. The same rule table compiles into walls of the Admit Gate through the policy loader. UCB (02) uses its own perimeter profile for external content.
+- **Rust kernel (`aep-envelope`, `aep-admit-live-dock`, `aep-policy-system-admit`, `aep-admit-budget-window`)**: `wall_scanner` runs `aep-scanners` directly on every envelope action by default (with additive custom needles). Policy walls and sensitivity budget weights read the exact same compiled rule table.
+- **UCB Perimeter (02)**: `aep-ucb-perimeter-v1` delegates to `aep-scanners` in collect-all mode with full multi-pass normalization.
+- **Model Gateway (17), Streaming (16) and MCP Security**: Call `@aep/scanners` with O(N) sliding-window streaming validation, MCP tool argument and output scanning and optional native Rust CLI bridging (`NativeRustScannerBridge`).
 
 ## What ships in 2.9
 
-A pipeline of 13 scanners. A scanner error fails the pipeline and never counts as a clean result.
+A linear-time Rust crate (`aep-scanners`) and a hardened 14-scanner TypeScript pipeline sharing `rules/scan-rule-table.json` (JSON Schema Draft 2020-12 validated).
 
 | Scanner | Finds |
-|---------|-------|
-| PII | Personal data such as e-mail addresses and numbers of identity documents |
-| Secrets | API keys, tokens and private keys |
-| Injection | SQL injection, cross site scripting, template injection and command injection |
-| Prompt injection | Instructions aimed at overriding the system prompt |
-| Jailbreak | Attempts to talk a model out of its rules |
-| Supply chain | Risky package and install patterns |
-| Toxicity | Slurs, hate speech patterns and threats |
-| URLs | Links outside an allow list and obfuscated links |
-| Data profile | Null rates, duplicates, outliers and schema drift in data. Off by default |
-| Predictions | Forecast statements outside configured bounds |
-| Brand | Content against brand guidelines |
-| Regulatory | Missing required disclosures |
-| Temporal | Time claims against configured constraints |
-
-The page lists eleven threat vectors. This table maps them to the scanners of the tree.
-
-| Name on the page | Scanner in this tree |
-|------------------|----------------------|
-| Secrets | Secrets |
-| PII | PII |
-| Evasion | Jailbreak and the obfuscated link patterns of URLs |
-| Toxicity | Toxicity |
-| Malware | Supply chain covers risky packages. A malware scanner is planned |
-| Leaks | Secrets and PII |
-| Exploits | Injection |
-| Sensitive data | PII |
-| Compliance | Regulatory and Brand |
-| Prompt injection | Prompt injection |
-| Anomalies | Data profile and Predictions. A general anomaly scanner is planned |
+| - | - |
+| PII | Email addresses, phone numbers, Luhn-validated credit cards and national IDs (SSN, NIF, NINO), all redacted on output |
+| Secrets | Provider API keys (OpenAI, Anthropic, AWS, Google, GitHub, Slack and Stripe), JWT and Bearer tokens, PEM and OpenSSH private key headers and JSON/YAML credentials, all redacted on output |
+| Injection | SQL injection, XSS, SSTI, command injection, destructive shell, path traversal and `xp_cmdshell` |
+| Prompt injection | System prompt overrides, instruction resets, delimiter smuggling and hidden CSS text |
+| Jailbreak | Contextual override attempts (DAN mode, developer override, safety bypass and fake `[SYSTEM]:` tags) |
+| Supply chain | Real JSON AST inspection of all npm lifecycle hooks (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`, `prepublishOnly`, `postuninstall`), non-standard / `git+ssh` lockfile registries, piped shell installs and Cargo/PyPI build hooks |
+| Malware | Reverse shell (`/dev/tcp`, `nc -e`, `mkfifo`), `base64 -d \| sh` and PowerShell encoded execution indicators |
+| Toxicity | Directed threat constructions and word-bounded custom word lists |
+| URLs | Allowlist/blocklist, SSRF metadata/private/loopback/integer IPs, dangerous URI schemes (`gopher://`, `file://` and HTML data URIs), Punycode/IDN homographs and obfuscated links |
+| Data profile | Null rates, duplicates, outliers and schema drift in tabular data (opt-in) |
+| Predictions | Forecast bounds and unqualified forecast language with deterministic `reference_date` (opt-in) |
+| Brand | Required/forbidden brand phrases, tone, competitors and brand suffix rules (opt-in) |
+| Regulatory | Missing ad, financial, medical, affiliate or age disclosures (opt-in) |
+| Temporal | Future horizon limits, stale references, undated statistics and expired promotions (opt-in) |
 
 ## Layout
 
 | Path | Role |
-|------|------|
-| `lib/pipeline.ts` | The pipeline and its factory |
-| `lib/*.ts` | One file per scanner |
-| `lib/admit-rule-table.ts` | The generated form of the shared rule table |
-| `rules/scan-rule-table.json` | The one scan rule table |
-| `tools/generate-admit-rule-table.mjs` | Generates the TypeScript table from the JSON file |
-| `tests/` | vitest suites for scanners, pipeline and rule table |
+| - | - |
+| `crate/` | Rust workspace crate `aep-scanners` (linear-time `regex` + `aho-corasick`, multi-pass normalizer, redactor, O(N) sliding window and `aep-scanners` CLI) |
+| `rules/scan-rule-table.json` | Single JSON source of truth (v2, 92 rules) shared by Rust and TypeScript |
+| `rules/scan-rule-table.schema.json` | JSON Schema Draft 2020-12 contract for the rule table |
+| `tools/generate-admit-rule-table.mjs` | Validates schema, rejects ReDoS/non-linear patterns, checks drift in check mode and generates `lib/admit-rule-table.ts` |
+| `lib/pipeline.ts` | TypeScript pipeline with bounded input limits and hard/soft finding separation |
+| `lib/normalizer.ts` | Multi-pass NFKC, confusable skeleton folding, invisible/tag stripping, escape/URL/HTML decoding and bounded Base64 inspection |
+| `lib/redact.ts` | Deterministic secret and PII redactor with short SHA-256 correlation tags |
+| `lib/stream.ts` | O(N) `SlidingWindowScannerPipeline` for streaming validation |
+| `lib/native-bridge.ts` | Optional `NativeRustScannerBridge` invoking the compiled `aep-scanners` CLI |
+| `lib/*.ts` | Individual TypeScript scanner implementations |
+| `tests/` | Vitest unit, security regression, streaming/MCP/bridge and shared cross-language differential corpus suites |
 
 ## Interfaces
 
-- `ScannerPipeline` with `getScanners()` and the scan call, built by the factory in `lib/pipeline.ts` from a `ScannersConfig`.
-- The `Scanner` interface in `lib/types.ts` for a scanner of your own.
-- Rule table: `rules/scan-rule-table.json`, read by the scanners and by the crate in `AEP-Components/policy-system-admit/`.
-- Component id `gap-runtime-scanners` with the manifest `AEP-Base-Node/AEP-Registry/components/gap-runtime-scanners.json`.
+- Rust crate `aep-scanners`: `ScannerPipeline`, `ScanPolicy`, `SlidingWindowScanner`, `normalize_for_scanning`, `redact_match` and CLI `aep-scanners (scan | check-rules | eval-latency)`.
+- TypeScript `@aep/scanners`: `ScannerPipeline`, `createDefaultPipeline`, `SlidingWindowScannerPipeline`, `NativeRustScannerBridge` and `Scanner`.
+- Formal safety proof: `AEP-Components/scanners/docs/SCANNER-WALL-TLA-MODEL.md` (`ScannerWall.tla` and `ScannerWall.cfg`).
+- Component manifest: `AEP-Base-Node/AEP-Registry/components/gap-runtime-scanners.json`.
 
 ## Limits
 
-- Readiness vs plan: Standalone / Early (40 %, estimated by Gemini 4 Neon on 29.11.2026). The 13 TypeScript scanners run only where TypeScript callers invoke them; Rust Admit currently consumes sensitivity classes from `scan-rule-table.json` via the budget window wall while full in-kernel scanning and Unicode/encoding normalization remain open.
-- The scanners match patterns. They are no proof of safe content.
-- A scanner finding is one wall. The verdict is the Admit Gate (04).
-- The scanners run where a caller invokes them. The page describes all scanners inside one validation interval of the kernel. In this tree the kernel reads the scanner result as a wall and a scanner run inside the Base Node Pulse (10) is planned.
+- Readiness vs plan: Active - Hardening (90 %, estimated by Gemini 4 Neon on 01.12.2026). Full in-kernel Rust scanning, 100 % Rust/TS rule parity, multi-pass canonical normalization, mandatory secret/PII redaction, linear-time ReDoS hardening, O(N) streaming window, MCP payload scanning, Layer 15 E2E and TLC-verified TLA+ proof are live; semantic ML anomaly scoring remains optional future work.
+- Pattern and structural AST scanners are one wall of the envelope rather than a standalone proof of safe content; the overall verdict belongs to the Admit Gate (04).
+- Inputs exceeding the configured byte ceiling (default 256 KiB) or tact latency budget deny on miss.
 
 ## Run and test
 
 ```bash
-npx vitest run AEP-Components/scanners
+cargo test -p aep-scanners
+cargo test -p aep-envelope -p aep-policy-system-admit -p aep-ucb-perimeter-v1
+cargo test -p aep-tla-verify
 node AEP-Components/scanners/tools/generate-admit-rule-table.mjs
+npm run test
 ```
 
 ## Related documents
 
-- `AEP-Components/scanners/lib/README.md` for notes on the bundle
-- `AEP-Components/mcp-security/README.md` for MCP traffic
-- `AEP-Components/streaming/README.md` for checks on a stream
+- `AEP-Components/mcp-security/README.md` for MCP tool call and output scanning
+- `AEP-Components/streaming/README.md` for O(N) sliding-window stream checks
+- `AEP-Components/tla/README.md` for TLC verification of `ScannerWall.tla`

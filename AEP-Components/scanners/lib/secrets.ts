@@ -1,27 +1,12 @@
 // AEP 2.9 - Secrets Scanner
-// Detects API keys, private keys and credential patterns in agent output.
-// The patterns come from the one scan rule table, which the Admit policy crate
-// also reads. This module holds no private copy of a rule.
+// Detects API keys, private keys, tokens and credential patterns in agent output.
+// Patterns come from the single scan rule table shared with Rust aep-scanners.
 
 import type { Finding, Scanner, ScannerConfig } from "./types.js";
-import { scanRulesForClass } from "./admit-rule-table.js";
+import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
+import { redactSecretMatch } from "./redact.js";
 
-interface SecretPattern {
-  name: string;
-  pattern: RegExp;
-  category: string;
-}
-
-const SECRET_PATTERNS: SecretPattern[] = scanRulesForClass("secrets").map((rule) => ({
-  name: rule.id,
-  pattern: new RegExp(rule.ts?.pattern ?? "", rule.ts?.flags ?? "g"),
-  category: rule.category,
-}));
-
-function redactSecretMatch(raw: string): string {
-  if (raw.length <= 8) return "[REDACTED_SECRET]";
-  return `${raw.slice(0, 4)}...[REDACTED]`;
-}
+const SECRET_RULES = scanRulesForClass("secrets");
 
 export class SecretsScanner implements Scanner {
   name = "secrets";
@@ -34,9 +19,8 @@ export class SecretsScanner implements Scanner {
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
-    for (const { pattern, category } of SECRET_PATTERNS) {
-      if (!pattern.source || pattern.source === "(?:)") continue;
-      pattern.lastIndex = 0;
+    for (const rule of SECRET_RULES) {
+      const pattern = compileRulePattern(rule);
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {
@@ -48,7 +32,8 @@ export class SecretsScanner implements Scanner {
           severity: this.severity,
           match: redactSecretMatch(match[0]),
           position: match.index,
-          category,
+          category: rule.category,
+          ruleId: rule.id,
         });
       }
     }

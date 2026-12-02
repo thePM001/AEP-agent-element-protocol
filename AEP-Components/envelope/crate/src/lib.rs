@@ -745,8 +745,9 @@ fn wall_scanner(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             hits.insert(format!("finding:{trimmed}"));
         }
     }
+    let payload_text = action.payload.to_string();
     if !snap.scanner_needles.is_empty() {
-        let blob = normalize_scan_text(&action.payload.to_string());
+        let blob = normalize_scan_text(&payload_text);
         for n in &snap.scanner_needles {
             let norm = normalize_scan_text(n);
             if !norm.is_empty() && blob.contains(&norm) {
@@ -754,15 +755,20 @@ fn wall_scanner(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             }
         }
     }
+    static DEFAULT_PIPELINE: std::sync::OnceLock<aep_scanners::ScannerPipeline> =
+        std::sync::OnceLock::new();
+    let pipeline = DEFAULT_PIPELINE.get_or_init(aep_scanners::ScannerPipeline::default_envelope);
+    let scan = pipeline.scan(&payload_text);
+    if scan.hard_blocked {
+        for cat in scan.summary_categories() {
+            hits.insert(format!("scanner deny: {cat}"));
+        }
+    }
     if !hits.is_empty() {
         let joined: Vec<String> = hits.into_iter().collect();
         return wall("scanner.bundle", "scanner", false, &joined.join("; "));
     }
-    if snap.scanner_needles.is_empty() && snap.scanner_findings.is_empty() {
-        wall("scanner.bundle", "scanner", true, "no needles")
-    } else {
-        wall("scanner.bundle", "scanner", true, "clean")
-    }
+    wall("scanner.bundle", "scanner", true, "clean")
 }
 
 fn critical_actions() -> HashSet<&'static str> {

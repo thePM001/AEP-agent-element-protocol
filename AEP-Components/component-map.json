@@ -206,12 +206,17 @@
       "home": "AEP-Components/scanners",
       "readme": "AEP-Components/scanners/README.md",
       "summary": "The content scanners that read the text of a proposal for secrets, personal data, injection and more.",
-      "folders": [],
-      "readiness_level": "Standalone / Early",
-      "readiness_percent": 40,
-      "readiness_note": "Thirteen TypeScript scanners run only where TypeScript callers invoke them; Rust Admit reads budget sensitivity weights only while full in-kernel scanning, Unicode/encoding normalization, ReDoS hardening and broader credential patterns remain open.",
+      "folders": [
+        "AEP-Components/scanners/crate",
+        "AEP-Components/scanners/rules",
+        "AEP-Components/scanners/lib",
+        "AEP-Components/scanners/docs"
+      ],
+      "readiness_level": "Active - Hardening",
+      "readiness_percent": 90,
+      "readiness_note": "Rust aep-scanners workspace crate is live in the kernel envelope scanner.bundle wall, admit-live-dock, policy-system-admit and UCB perimeter-v1; unified v2 rule table at 100 % Rust/TypeScript parity with multi-pass normalization, mandatory secret/PII redaction, READ 13 supply-chain/malware/SSRF rules, O(N) sliding-window streaming, MCP payload scanning, TLC-verified ScannerWall.tla model, differential corpus and Layer 15 end-to-end run.",
       "readiness_assessed_by": "Gemini 4 Neon",
-      "readiness_assessed_on": "29.11.2026"
+      "readiness_assessed_on": "01.12.2026"
     },
     {
       "number": "13",

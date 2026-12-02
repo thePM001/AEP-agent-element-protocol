@@ -46,6 +46,7 @@ export class PredictionScanner implements Scanner {
   private maxHorizonDays: number;
   private requireConfidence: boolean;
   private blockCertaintyLanguage: boolean;
+  private referenceDate: Date | null;
 
   constructor(config?: Partial<PredictionScannerConfig>) {
     this.severity = config?.severity ?? "soft";
@@ -53,6 +54,7 @@ export class PredictionScanner implements Scanner {
     this.maxHorizonDays = config?.max_horizon_days ?? 365;
     this.requireConfidence = config?.require_confidence ?? true;
     this.blockCertaintyLanguage = config?.block_certainty_language ?? true;
+    this.referenceDate = config?.reference_date ? new Date(config.reference_date) : null;
   }
 
   scan(content: string): Finding[] {
@@ -117,8 +119,8 @@ export class PredictionScanner implements Scanner {
       }
     }
 
-    // Rule 4: Extreme timeframe
-    const now = new Date();
+    // Rule 4: Extreme timeframe (deterministic when reference_date is configured)
+    const now = this.referenceDate ?? new Date();
     const maxDate = new Date(now.getTime() + this.maxHorizonDays * 24 * 60 * 60 * 1000);
 
     YEAR_PATTERN.lastIndex = 0;

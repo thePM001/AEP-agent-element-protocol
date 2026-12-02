@@ -2,6 +2,7 @@ import type { CovenantSpec } from "../../covenant/lib/types.js";
 import type { Policy } from "../../policy-engine/lib/policy/types.js";
 import type { StreamVerdict, StreamValidator, StreamViolation } from "./types.js";
 import { normalizeForScanning, type ScannerPipeline } from "../../scanners/lib/pipeline.js";
+import { SlidingWindowScannerPipeline } from "../../scanners/lib/stream.js";
 
 const MAX_FORBIDDEN_PATTERN_LEN = 512;
 
@@ -20,6 +21,10 @@ export interface StreamValidatorOptions {
   scene?: AEPScene;
   registry?: AEPRegistry;
   scannerPipeline?: ScannerPipeline;
+  /** When true, missing scannerPipeline emits a hard violation (DENY on miss). */
+  requireScanner?: boolean;
+  /** Overlap tail length for O(N) incremental sliding-window scans (default 4096 chars). */
+  scannerOverlapChars?: number;
   /** Whether a hard violation aborts the stream (policy.streaming.abort_on_violation dominates when true). */
   abortOnViolation?: boolean;
   /** When true, invalid regex syntax in policy.forbidden enforces DENY on miss. */
@@ -32,6 +37,8 @@ export class AEPStreamValidator implements StreamValidator {
   private scene: AEPScene | undefined;
   private registry: AEPRegistry | undefined;
   private scannerPipeline: ScannerPipeline | undefined;
+  private slidingScanner: SlidingWindowScannerPipeline | undefined;
+  private requireScanner: boolean;
   private abortOnViolation: boolean;
   private invalidRegexDeny: boolean;
   private abortController: AbortController;
@@ -42,6 +49,10 @@ export class AEPStreamValidator implements StreamValidator {
     this.scene = options.scene;
     this.registry = options.registry;
     this.scannerPipeline = options.scannerPipeline;
+    this.slidingScanner = options.scannerPipeline
+      ? new SlidingWindowScannerPipeline(options.scannerPipeline, options.scannerOverlapChars)
+      : undefined;
+    this.requireScanner = options.requireScanner ?? false;
     const policyAbort = options.policy?.streaming?.abort_on_violation;
     // Policy dominates when it mandates abort_on_violation: true.
     this.abortOnViolation =
@@ -59,7 +70,7 @@ export class AEPStreamValidator implements StreamValidator {
    * 5. Policy forbidden patterns (normalized, severity-aware, DENY on miss for bad regex)
    * 6. Content scanner pipeline (all hard findings collected together; soft recorded)
    */
-  onChunk(_chunk: string, accumulated: string): StreamVerdict {
+  onChunk(chunk: string, accumulated: string): StreamVerdict {
     const hardViolations: StreamViolation[] = [];
     const softViolations: StreamViolation[] = [];
 
@@ -72,7 +83,7 @@ export class AEPStreamValidator implements StreamValidator {
     hardViolations.push(...forbidden.hard);
     softViolations.push(...forbidden.soft);
 
-    const scanned = this.checkScannerPipeline(accumulated);
+    const scanned = this.checkScannerPipeline(chunk, accumulated);
     hardViolations.push(...scanned.hard);
     softViolations.push(...scanned.soft);
 
@@ -110,6 +121,7 @@ export class AEPStreamValidator implements StreamValidator {
   reset(): void {
     // Always allocate a fresh controller so a prior aborted signal is never reused.
     this.abortController = new AbortController();
+    this.slidingScanner?.reset();
   }
 
   private checkCovenantForbids(accumulated: string): StreamViolation[] {
@@ -259,15 +271,27 @@ export class AEPStreamValidator implements StreamValidator {
     return { hard, soft };
   }
 
-  private checkScannerPipeline(accumulated: string): {
+  private checkScannerPipeline(
+    chunk: string,
+    accumulated: string,
+  ): {
     hard: StreamViolation[];
     soft: StreamViolation[];
   } {
     const hard: StreamViolation[] = [];
     const soft: StreamViolation[] = [];
-    if (!this.scannerPipeline) return { hard, soft };
+    if (!this.scannerPipeline || !this.slidingScanner) {
+      if (this.requireScanner) {
+        hard.push({
+          rule: "scanner:missing",
+          reason: "Stream validator requires scannerPipeline (DENY on miss)",
+          severity: "hard",
+        });
+      }
+      return { hard, soft };
+    }
 
-    const result = this.scannerPipeline.scan(accumulated);
+    const result = this.slidingScanner.scanChunkWindow(chunk, accumulated);
     if (result.passed) return { hard, soft };
 
     const seen = new Set<string>();
