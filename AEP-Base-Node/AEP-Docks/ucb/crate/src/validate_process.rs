@@ -365,17 +365,12 @@ impl ValidatorProcess {
         )
     }
 
-    async fn run_raw(
+    async fn run_raw_held(
         &self,
-        slots: &Arc<Semaphore>,
         timeout_ms: u64,
         request: &[u8],
     ) -> Result<Vec<u8>, ValidateWaitError> {
         let wait = Duration::from_millis(timeout_ms);
-        let permit = match tokio::time::timeout(wait, Arc::clone(slots).acquire_owned()).await {
-            Ok(Ok(p)) => p,
-            Ok(Err(_)) | Err(_) => return Err(ValidateWaitError::Busy),
-        };
         let spawned = Command::new(&self.program)
             .args(&self.args)
             .stdin(Stdio::piped())
@@ -392,7 +387,6 @@ impl ValidatorProcess {
                     error = %e,
                     "ucb validator did not start"
                 );
-                drop(permit);
                 return Err(ValidateWaitError::Join);
             }
         };
@@ -400,20 +394,33 @@ impl ValidatorProcess {
             (Some(i), Some(o)) => (i, o),
             _ => {
                 let _ = child.kill().await;
-                drop(permit);
                 return Err(ValidateWaitError::Join);
             }
         };
         let exchanged =
             tokio::time::timeout(wait, exchange(&mut child, stdin, stdout, request)).await;
-        let outcome = match exchanged {
+        match exchanged {
             Ok(Ok(bytes)) => Ok(bytes),
             Ok(Err(())) => Err(ValidateWaitError::Join),
             Err(_) => {
                 let _ = child.kill().await;
                 Err(ValidateWaitError::Timeout)
             }
+        }
+    }
+
+    async fn run_raw(
+        &self,
+        slots: &Arc<Semaphore>,
+        timeout_ms: u64,
+        request: &[u8],
+    ) -> Result<Vec<u8>, ValidateWaitError> {
+        let wait = Duration::from_millis(timeout_ms);
+        let permit = match tokio::time::timeout(wait, Arc::clone(slots).acquire_owned()).await {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) | Err(_) => return Err(ValidateWaitError::Busy),
         };
+        let outcome = self.run_raw_held(timeout_ms, request).await;
         drop(permit);
         outcome
     }
@@ -427,6 +434,20 @@ impl ValidatorProcess {
     ) -> Result<ValidationResult, ValidateWaitError> {
         let bytes = self.run_raw(slots, timeout_ms, request).await?;
         decode_validation(&bytes).ok_or(ValidateWaitError::Join)
+    }
+
+    /// Run one bounded validation under per-agent fair-share slot quotas (AEP29-UCB-003).
+    pub async fn validate_for_agent(
+        &self,
+        pool: &crate::quota::FairValidatorPool,
+        agent_id: &str,
+        timeout_ms: u64,
+        request: &[u8],
+    ) -> Result<ValidationResult, ValidateWaitError> {
+        let permit = pool.acquire_for(agent_id, timeout_ms).await?;
+        let bytes = self.run_raw_held(timeout_ms, request).await;
+        drop(permit);
+        decode_validation(&bytes?).ok_or(ValidateWaitError::Join)
     }
 
     /// Run a collect-all perimeter content scan of `text` inside the confined validator process.

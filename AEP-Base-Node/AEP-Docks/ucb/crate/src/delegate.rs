@@ -560,26 +560,14 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
     use crate::config::UcbConfig;
-    use aep_ucb_perimeter_v1::{PredicateProfile, WireLimits};
+    use aep_ucb_perimeter_v1::WireLimits;
 
     /// UCB 04: the delegate gate frame names the action path ucb:delegate and passes the dock.
     #[tokio::test]
     async fn delegate_gate_names_its_action_path() {
         let dir = tempfile::tempdir().unwrap();
         let dock = crate::test_support::allowing_dock(&dir.path().join("sockets/inference"));
-        let mut rt = UcbRuntime::new(UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.path().to_path_buf(),
-            manifest_dir: dir.path().join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.path().join("sockets"),
-            predicate_profile: PredicateProfile::PerimeterV1,
-            wire_limits: WireLimits::default(),
-            manifest_strict: true,
-        })
-        .unwrap();
+        let mut rt = UcbRuntime::new(UcbConfig::for_dir(dir.path())).unwrap();
         rt.lattice.socket_base = dir.path().join("sockets");
         rt.lattice.lattice_log_bin = crate::test_support::recording_lattice_log(dir.path());
         let rt = Arc::new(rt);
@@ -609,19 +597,7 @@ mod tests {
     #[tokio::test]
     async fn delegate_enforces_scanner_and_manifest_and_audits_full_prompt() {
         let dir = tempfile::tempdir().unwrap();
-        let mut rt = UcbRuntime::new(UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.path().to_path_buf(),
-            manifest_dir: dir.path().join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.path().join("sockets"),
-            predicate_profile: PredicateProfile::PerimeterV1,
-            wire_limits: WireLimits::default(),
-            manifest_strict: true,
-        })
-        .unwrap();
+        let mut rt = UcbRuntime::new(UcbConfig::for_dir(dir.path())).unwrap();
         rt.lattice.socket_base = dir.path().join("sockets");
         rt.lattice.lattice_log_bin = crate::test_support::recording_lattice_log(dir.path());
         let rt = Arc::new(rt);
@@ -720,19 +696,7 @@ mod tests {
     async fn delegate_enforces_manifest_scope_env_allowlist_and_proposer_grader() {
         let dir = tempfile::tempdir().unwrap();
         let (signers, key) = crate::test_support::signers_for("agent-a");
-        let mut rt = UcbRuntime::new(UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.path().to_path_buf(),
-            manifest_dir: dir.path().join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.path().join("sockets"),
-            predicate_profile: PredicateProfile::PerimeterV1,
-            wire_limits: WireLimits::default(),
-            manifest_strict: true,
-        })
-        .unwrap();
+        let mut rt = UcbRuntime::new(UcbConfig::for_dir(dir.path())).unwrap();
         rt.signers = signers;
         rt.lattice.socket_base = dir.path().join("sockets");
         rt.lattice.lattice_log_bin = crate::test_support::recording_lattice_log(dir.path());
@@ -918,19 +882,7 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().unwrap();
-        let rt = UcbRuntime::new(UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.path().to_path_buf(),
-            manifest_dir: dir.path().join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.path().join("sockets"),
-            predicate_profile: PredicateProfile::PerimeterV1,
-            wire_limits: WireLimits::default(),
-            manifest_strict: true,
-        })
-        .unwrap();
+        let rt = UcbRuntime::new(UcbConfig::for_dir(dir.path())).unwrap();
         let inference = InferenceConfig {
             provider: "mock".into(),
             model: "mock-model".into(),

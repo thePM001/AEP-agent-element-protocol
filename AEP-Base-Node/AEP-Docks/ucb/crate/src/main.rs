@@ -37,9 +37,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("{confinement}");
     eprintln!("{confinement}");
     eprintln!(
-        "UCB manifest signers registered: {} (strict manifests: {})",
+        "UCB manifest signers registered: {} (strict manifests: {}, strict provenance: {}, strict did: {})",
         runtime.signers.len(),
-        config.manifest_strict
+        config.manifest_strict,
+        config.provenance_strict,
+        config.did_strict
     );
     // Health requests read the snapshot in memory. Only this task pings the lattice.
     runtime.spawn_health_refresh();
@@ -69,10 +71,68 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = build_router(state);
     let addr = format!("{}:{}", config.listen_host, config.listen_port);
+    let tls_settings = aep_ucb::tls::TlsSettings::from_env();
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    eprintln!("AEP Universal Connect Bridge (UCB) listening on http://{addr} [rust]");
-    eprintln!("Secured dock: foreign ingress + internet egress only (no internal lattice attach)");
-
-    axum::serve(listener, app).await?;
+    if tls_settings.enabled() {
+        let acceptor =
+            aep_ucb::tls::build_tls_acceptor(&tls_settings).map_err(std::io::Error::other)?;
+        let mode = if tls_settings.client_ca_path.is_some() {
+            "mTLS"
+        } else {
+            "TLS"
+        };
+        eprintln!("AEP Universal Connect Bridge (UCB) listening on https://{addr} [rust, {mode}]");
+        eprintln!(
+            "Secured dock: foreign ingress + internet egress only (no internal lattice attach)"
+        );
+        serve_tls(listener, acceptor, app).await?;
+    } else {
+        eprintln!("AEP Universal Connect Bridge (UCB) listening on http://{addr} [rust]");
+        eprintln!(
+            "Secured dock: foreign ingress + internet egress only (no internal lattice attach)"
+        );
+        axum::serve(listener, app).await?;
+    }
     Ok(())
+}
+
+async fn serve_tls(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    app: axum::Router,
+) -> std::io::Result<()> {
+    use hyper::body::Incoming;
+    use hyper_util::rt::TokioIo;
+    use tower::ServiceExt;
+
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let acceptor = acceptor.clone();
+        let router = app.clone();
+        tokio::spawn(async move {
+            let Ok(tls_stream) = acceptor.accept(stream).await else {
+                return;
+            };
+            let peer_fp = tls_stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(aep_ucb::tls::peer_cert_sha256_hex)
+                .map(aep_ucb::tls::PeerCertFingerprint);
+            let io = TokioIo::new(tls_stream);
+            let svc = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
+                let router = router.clone();
+                let peer_fp = peer_fp.clone();
+                async move {
+                    if let Some(fp) = peer_fp {
+                        req.extensions_mut().insert(fp);
+                    }
+                    router.oneshot(req).await
+                }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(io, svc)
+                .await;
+        });
+    }
 }

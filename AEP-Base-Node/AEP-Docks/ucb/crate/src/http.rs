@@ -23,10 +23,10 @@ use aep_wall_set_backpressure::{
     ClosedWall, DenyReport, CLASS_CAPABILITY, CLASS_SECURITY, CLASS_STRUCTURAL,
 };
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -271,18 +271,87 @@ fn acting_agent(identity: &AuthIdentity) -> Option<&str> {
     }
 }
 
+/// Enforce per-agent HTTP token-bucket rate limit (AEP29-UCB-003).
+fn enforce_rate_limit(state: &AppState, identity: &AuthIdentity) -> Result<(), Refusal> {
+    let key = match identity {
+        AuthIdentity::Agent { agent_id, .. } => agent_id.as_str(),
+        AuthIdentity::Operator => "operator",
+    };
+    if let Err(retry_after) = state.runtime.rate_limiter.check(key) {
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(deny_to_value(crate::quota::rate_limit_deny(
+                key,
+                retry_after,
+            ))),
+        )
+            .into_response();
+        if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+            resp.headers_mut().insert("retry-after", val);
+        }
+        return Err(Box::new(resp));
+    }
+    Ok(())
+}
+
+/// Enforce live `did:aep` identity verification when `did_strict` is enabled, and
+/// mTLS client certificate fingerprint binding when a peer cert was presented.
+fn enforce_identity_did(
+    state: &AppState,
+    agent_id: Option<&str>,
+    peer_cert: Option<&crate::tls::PeerCertFingerprint>,
+) -> Result<(), Refusal> {
+    let Some(agent) = agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if state.runtime.config.did_strict {
+        if let Err(report) =
+            crate::identity::enforce_agent_did(&state.runtime.config.data_dir, agent)
+        {
+            return Err(Box::new(
+                (StatusCode::FORBIDDEN, Json(deny_to_value(report))).into_response(),
+            ));
+        }
+    }
+    if let Some(fp) = peer_cert {
+        let anchors = crate::identity::load_did_trust_anchors(&state.runtime.config.data_dir);
+        if let Err(report) = crate::tls::verify_mtls_did_binding(
+            &state.runtime.config.data_dir,
+            agent,
+            &fp.0,
+            &anchors,
+        ) {
+            return Err(Box::new(
+                (StatusCode::FORBIDDEN, Json(deny_to_value(report))).into_response(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn delegate_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     Json(mut body): Json<DelegateBody>,
 ) -> impl IntoResponse {
     let identity = match require_auth(&state, &headers, Scope::Delegate) {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
+    if let Err(resp) = enforce_rate_limit(&state, &identity) {
+        return *resp;
+    }
     match bound_agent(&identity, body.agent_id.as_deref()) {
         Ok(agent) => body.agent_id = agent,
         Err(resp) => return *resp,
+    }
+    if let Err(resp) = enforce_identity_did(
+        &state,
+        body.agent_id.as_deref(),
+        peer_cert.as_ref().map(|e| &e.0),
+    ) {
+        return *resp;
     }
     let result = delegate_to_foreign_model(&state.runtime, body).await;
     let status = if is_ok_true(&result) {
@@ -296,15 +365,26 @@ async fn delegate_handler(
 async fn ingest_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     Json(mut body): Json<ForeignIngestBody>,
 ) -> impl IntoResponse {
     let identity = match require_auth(&state, &headers, Scope::Ingest) {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
+    if let Err(resp) = enforce_rate_limit(&state, &identity) {
+        return *resp;
+    }
     match bound_agent(&identity, body.agent_id.as_deref()) {
         Ok(agent) => body.agent_id = agent,
         Err(resp) => return *resp,
+    }
+    if let Err(resp) = enforce_identity_did(
+        &state,
+        body.agent_id.as_deref(),
+        peer_cert.as_ref().map(|e| &e.0),
+    ) {
+        return *resp;
     }
     let result = ingest_foreign_payload(&state.runtime, body).await;
     let status = if is_ok_true(&result) {
@@ -324,6 +404,9 @@ async fn rollback_handler(
         Ok(i) => i,
         Err(resp) => return *resp,
     };
+    if let Err(resp) = enforce_rate_limit(&state, &identity) {
+        return *resp;
+    }
     let diff_ids = match parse_rollback_diff_ids(&body) {
         Ok(ids) => ids,
         Err(message) => {
@@ -429,13 +512,24 @@ pub async fn scan_egress_response(rt: &UcbRuntime, body: &[u8]) -> Result<(), De
 async fn egress_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     Json(body): Json<EgressBody>,
 ) -> impl IntoResponse {
     let identity = match require_auth(&state, &headers, Scope::Egress) {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
+    if let Err(resp) = enforce_rate_limit(&state, &identity) {
+        return *resp;
+    }
     if let Err(resp) = bound_agent(&identity, Some(&body.agent_id)) {
+        return *resp;
+    }
+    if let Err(resp) = enforce_identity_did(
+        &state,
+        Some(&body.agent_id),
+        peer_cert.as_ref().map(|e| &e.0),
+    ) {
         return *resp;
     }
     let isolated = strip_caller_headers(&headers);
@@ -801,7 +895,11 @@ async fn compile_handler(
     headers: HeaderMap,
     Json(body): Json<CompileBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, Scope::Ingest) {
+    let identity = match require_auth(&state, &headers, Scope::Ingest) {
+        Ok(i) => i,
+        Err(resp) => return *resp,
+    };
+    if let Err(resp) = enforce_rate_limit(&state, &identity) {
         return *resp;
     }
     let compiled: Result<TaskManifestV1, _> = if let Some(src) = body
@@ -900,13 +998,26 @@ fn bind_mcp_agent(body: &mut Value, identity: &AuthIdentity) -> Result<(), Refus
 async fn mcp_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     Json(mut body): Json<Value>,
 ) -> impl IntoResponse {
     let identity = match require_auth(&state, &headers, mcp_tool_scope(&body)) {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
+    if let Err(resp) = enforce_rate_limit(&state, &identity) {
+        return *resp;
+    }
     if let Err(resp) = bind_mcp_agent(&mut body, &identity) {
+        return *resp;
+    }
+    let mcp_agent = body
+        .get("params")
+        .and_then(|p| p.get("arguments"))
+        .and_then(|a| a.get("agent_id"))
+        .and_then(Value::as_str)
+        .or_else(|| acting_agent(&identity));
+    if let Err(resp) = enforce_identity_did(&state, mcp_agent, peer_cert.as_ref().map(|e| &e.0)) {
         return *resp;
     }
     let result = handle_mcp_request(&state.runtime, body, acting_agent(&identity)).await;
@@ -1077,18 +1188,7 @@ mod tests {
     }
 
     fn fixture_config(dir: &std::path::Path) -> crate::config::UcbConfig {
-        crate::config::UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.to_path_buf(),
-            manifest_dir: dir.join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.join("sockets"),
-            predicate_profile: aep_ucb_perimeter_v1::PredicateProfile::PerimeterV1,
-            wire_limits: WireLimits::default(),
-            manifest_strict: true,
-        }
+        crate::config::UcbConfig::for_dir(dir)
     }
 
     fn write_agent_key(dir: &std::path::Path, agent_id: &str, secret: &str, scopes: &[&str]) {
@@ -1248,18 +1348,7 @@ mod tests {
         use axum::http::Request;
         use tower::ServiceExt;
         let dir = tempfile::tempdir().unwrap();
-        let config = crate::config::UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.path().to_path_buf(),
-            manifest_dir: dir.path().join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.path().join("sockets"),
-            predicate_profile: aep_ucb_perimeter_v1::PredicateProfile::PerimeterV1,
-            wire_limits: WireLimits::default(),
-            manifest_strict: true,
-        };
+        let config = crate::config::UcbConfig::for_dir(dir.path());
 
         let runtime = std::sync::Arc::new(crate::bridge::UcbRuntime::new(config).unwrap());
         let (auth, _) = crate::auth::bootstrap_auth(dir.path(), Some("k"));
@@ -1487,5 +1576,107 @@ mod tests {
             .closed
             .iter()
             .all(|w| w.id.starts_with("ucb.egress.inbound_scan.")));
+    }
+
+    /// AEP29-UCB-003: did_strict refuses missing or untrusted did:aep on ingest, egress and
+    /// delegate even with a valid API key, and per-agent rate limiting returns 429 with Retry-After.
+    #[tokio::test]
+    async fn http_enforces_did_strict_and_per_agent_rate_limits() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (sk_a, pk_a) = aep_agentmesh::did::generate_ed25519_keypair().unwrap();
+        crate::identity::register_agent_did(dir.path(), "agent-a", &sk_a, &pk_a, None).unwrap();
+        let rec = serde_json::json!({
+            "agents": [
+                {
+                    "agent_id": "agent-a",
+                    "key_id": "ka",
+                    "key_hash": aep_ucb_perimeter_v1::AuthRegistry::hash_key("sec-a"),
+                    "scopes": ["ingest", "egress", "delegate"],
+                    "did_public_hex": hex::encode(&pk_a)
+                },
+                {
+                    "agent_id": "agent-rogue",
+                    "key_id": "kr",
+                    "key_hash": aep_ucb_perimeter_v1::AuthRegistry::hash_key("sec-rogue"),
+                    "scopes": ["ingest", "egress", "delegate"]
+                }
+            ]
+        });
+        std::fs::write(dir.path().join("ucb-agent-keys.json"), rec.to_string()).unwrap();
+
+        let mut cfg = fixture_config(dir.path());
+        cfg.did_strict = true;
+        cfg.rate_limit_per_min = 60;
+        let mut rt = crate::bridge::UcbRuntime::new(cfg).unwrap();
+        rt.rate_limiter = crate::quota::AgentRateLimiter::new(60, 2);
+        let rt = Arc::new(rt);
+        let (auth, _) = crate::auth::bootstrap_auth(dir.path(), Some("op-k"));
+        let app = build_router(AppState {
+            runtime: Arc::clone(&rt),
+            auth,
+            base_path: String::new(),
+        });
+
+        // 1. Rogue agent with valid API key but no trust-anchored did:aep gets 403 on all routes.
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/ingest",
+            "sec-rogue",
+            serde_json::json!({"agent_id": "agent-rogue", "payload": {"x": 1}}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        assert!(v["error"].as_str().unwrap_or("").contains("did:aep"), "{v}");
+
+        let (st, v) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "sec-rogue",
+            serde_json::json!({"agent_id": "agent-rogue", "method": "GET", "path": "/x"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        assert!(v["error"].as_str().unwrap_or("").contains("did:aep"), "{v}");
+
+        // 2. Trusted agent-a passes DID check (fails later on missing manifest/provenance, NOT 403)
+        // and hits 429 Too Many Requests with Retry-After once burst of 2 is exhausted.
+        let (st1, _) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "sec-a",
+            serde_json::json!({"agent_id": "agent-a", "method": "GET", "path": "/x"}),
+        )
+        .await;
+        assert_ne!(st1, StatusCode::FORBIDDEN);
+        let (st2, _) = post_json(
+            &app,
+            "/ucb/v1/egress",
+            "sec-a",
+            serde_json::json!({"agent_id": "agent-a", "method": "GET", "path": "/x"}),
+        )
+        .await;
+        assert_ne!(st2, StatusCode::FORBIDDEN);
+
+        let limited = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/ucb/v1/egress")
+                    .header("content-type", "application/json")
+                    .header("x-ucb-api-key", "sec-a")
+                    .body(Body::from(
+                        r#"{"agent_id":"agent-a","method":"GET","path":"/x"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.headers().contains_key("retry-after"));
     }
 }

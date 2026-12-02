@@ -596,23 +596,45 @@ fn ingest_body(
     provenance_digest: &str,
     with_manifest: bool,
 ) -> Result<serde_json::Value, String> {
+    let payload = serde_json::json!({
+        "subject": "E2E",
+        "predicate": "attaches",
+        "object": "UCB"
+    });
+    let mut provenance = serde_json::json!({
+        "source": PROVENANCE_SOURCE,
+        "protocol": PROVENANCE_PROTOCOL,
+        "session_id": session_id,
+        "digest": provenance_digest
+    });
+    if with_manifest {
+        let ts_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let nonce = format!("e2e-{session_id}-{ts_ms}");
+        let msg = aep_ucb_perimeter_v1::provenance_signing_message(
+            PROVENANCE_SOURCE,
+            PROVENANCE_PROTOCOL,
+            session_id,
+            &payload,
+            ts_ms,
+            &nonce,
+        );
+        let sig = aep_lattice_crypto::mldsa65_sign_detached(&msg, &ctx.manifest_signer)
+            .map_err(|e| format!("provenance cannot be signed: {e}"))?;
+        provenance["timestamp_ms"] = serde_json::Value::from(ts_ms);
+        provenance["nonce"] = serde_json::Value::String(nonce);
+        provenance["signature"] = serde_json::Value::String(hex::encode(sig));
+    }
     let mut body = serde_json::json!({
         "protocol": "mcp",
         "session_id": session_id,
         "agent_id": agent_id,
         "action_path": ctx.attach_action,
         "target_id": ctx.attach_scene,
-        "provenance": {
-            "source": PROVENANCE_SOURCE,
-            "protocol": PROVENANCE_PROTOCOL,
-            "session_id": session_id,
-            "digest": provenance_digest
-        },
-        "payload": {
-            "subject": "E2E",
-            "predicate": "attaches",
-            "object": "UCB"
-        }
+        "provenance": provenance,
+        "payload": payload
     });
     if with_manifest {
         body["task_manifest"] = manifest_body(ctx)?;

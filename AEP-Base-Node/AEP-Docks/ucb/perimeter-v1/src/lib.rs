@@ -14,7 +14,7 @@ pub mod predicates;
 pub mod profile;
 pub mod scanner;
 
-pub use auth::{AgentKey, AuthError, AuthIdentity, AuthRegistry, Scope};
+pub use auth::{ct_eq, AgentKey, AuthError, AuthIdentity, AuthRegistry, Scope};
 pub use error::PredicateError;
 pub use journal::{chain_append, rollback_named, verify_chain, ChainedDiffRecord, JournalError};
 pub use limits::{reject_over_cap, WireLimits};
@@ -22,7 +22,10 @@ pub use manifest::{
     digest_canonical, egress_power_allowed, manifest_signing_message, verify_manifest_signature,
     ManifestError, ManifestSigners, SignedManifest, StrictMode, MANIFEST_SIGNATURE_CONTEXT,
 };
-pub use predicates::{validate_ingest, IngestView, PredicateVerdict, Provenance};
+pub use predicates::{
+    provenance_signing_message, validate_ingest, verify_provenance_mldsa65, IngestView,
+    PredicateVerdict, Provenance, PROVENANCE_FRESHNESS_MS, PROVENANCE_SIGNATURE_CONTEXT,
+};
 pub use profile::{parse_profile, PredicateProfile};
 pub use scanner::{DefaultScannerPack, ScannerFinding, ScannerId, ScannerPack};
 
@@ -47,6 +50,8 @@ mod tests {
             session_id: "sess-1".into(),
             digest: None,
             signature: None,
+            timestamp_ms: None,
+            nonce: None,
         };
         let payload = json!({"subject": "a", "predicate": "b", "object": "c"});
         let view = IngestView {
@@ -185,6 +190,8 @@ mod tests {
             key_id: "k1".into(),
             key_hash: AuthRegistry::hash_key("agent-secret"),
             scopes: vec![Scope::Ingest],
+            expires_at_unix: None,
+            revoked: false,
         });
         assert!(reg.authorize("agent-secret", Scope::Ingest, false).is_ok());
         assert!(reg
@@ -193,6 +200,81 @@ mod tests {
         assert!(reg
             .authorize("operator-secret", Scope::Rollback, false)
             .is_ok());
+    }
+
+    #[test]
+    fn auth_enforces_expiry_and_revocation_in_constant_time() {
+        assert!(ct_eq(b"abcdef", b"abcdef"));
+        assert!(!ct_eq(b"abcdef", b"abcdeg"));
+        assert!(!ct_eq(b"abc", b"abcd"));
+
+        let mut reg = AuthRegistry::with_operator_key("op");
+        reg.insert(AgentKey {
+            agent_id: "exp-agent".into(),
+            key_id: "k-exp".into(),
+            key_hash: AuthRegistry::hash_key("exp-secret"),
+            scopes: vec![Scope::Ingest],
+            expires_at_unix: Some(1_000),
+            revoked: false,
+        });
+        reg.insert(AgentKey {
+            agent_id: "rev-agent".into(),
+            key_id: "k-rev".into(),
+            key_hash: AuthRegistry::hash_key("rev-secret"),
+            scopes: vec![Scope::Ingest],
+            expires_at_unix: None,
+            revoked: true,
+        });
+        assert!(reg
+            .authorize_at("exp-secret", Scope::Ingest, false, 999)
+            .is_ok());
+        assert_eq!(
+            reg.authorize_at("exp-secret", Scope::Ingest, false, 1_000),
+            Err(AuthError::Expired)
+        );
+        assert_eq!(
+            reg.authorize_at("rev-secret", Scope::Ingest, false, 500),
+            Err(AuthError::Revoked)
+        );
+    }
+
+    #[test]
+    fn strict_provenance_requires_fresh_nonce_and_valid_mldsa65_signature() {
+        let key = aep_lattice_crypto::generate_sign_keypair();
+        let stranger = aep_lattice_crypto::generate_sign_keypair();
+        let payload = json!({"subject": "a", "predicate": "b", "object": "c"});
+        let now_ms = 1_700_000_000_000u64;
+
+        // Unsigned provenance is refused.
+        let unsigned = Provenance::bound("lg", "1.0", "s1");
+        assert!(verify_provenance_mldsa65(&unsigned, &payload, Some(&key.public), now_ms).is_err());
+
+        // Properly signed fresh provenance passes.
+        let mut signed_p = Provenance::bound("lg", "1.0", "s1");
+        signed_p.timestamp_ms = Some(now_ms);
+        signed_p.nonce = Some("nonce-1".into());
+        let msg = provenance_signing_message("lg", "1.0", "s1", &payload, now_ms, "nonce-1");
+        let sig = aep_lattice_crypto::mldsa65_sign_detached(&msg, &key).unwrap();
+        signed_p.signature = Some(hex::encode(sig));
+        assert!(verify_provenance_mldsa65(&signed_p, &payload, Some(&key.public), now_ms).is_ok());
+
+        // Wrong signer key fails.
+        assert!(
+            verify_provenance_mldsa65(&signed_p, &payload, Some(&stranger.public), now_ms).is_err()
+        );
+        // Tampered payload fails.
+        let tampered = json!({"subject": "evil", "predicate": "b", "object": "c"});
+        assert!(
+            verify_provenance_mldsa65(&signed_p, &tampered, Some(&key.public), now_ms).is_err()
+        );
+        // Stale timestamp outside +/- 30 s fails.
+        assert!(verify_provenance_mldsa65(
+            &signed_p,
+            &payload,
+            Some(&key.public),
+            now_ms + PROVENANCE_FRESHNESS_MS + 1
+        )
+        .is_err());
     }
 
     #[test]

@@ -144,6 +144,15 @@ On first boot without UCB_API_KEY, aep-ucb prints a key preview to stderr. Captu
 | UCB_HOST | 127.0.0.1 | Bind address |
 | UCB_BASE_PATH | empty | Optional URL prefix |
 | UCB_API_KEY | auto | Operator key for protected endpoints |
+| UCB_MANIFEST_STRICT | 1 | Require ML-DSA-65 signed non-provisional task manifests; set 0 for unsigned local dev |
+| UCB_PROVENANCE_STRICT | 1 | Require ML-DSA-65 signed provenance with +/- 30 s `timestamp_ms` and `nonce` on ingest (DENY on miss); set 0 for legacy unsigned provenance fixtures |
+| UCB_DID_STRICT | auto | Require verified, non-revoked AgentMesh `did:aep` identity (auto-enabled when trust anchors exist; set 1 to force or 0 to disable) |
+| UCB_RATE_LIMIT_PER_MIN | 120 | Per-agent token-bucket HTTP request limit (0 disables) |
+| UCB_VALIDATE_SLOTS | 4 | Total concurrent confined `aep-ucb-validate` processes (clamped 2..16) |
+| UCB_MAX_SLOTS_PER_AGENT | 1 | Maximum concurrent validator slots per single agent |
+| UCB_TLS_CERT | empty | Optional PEM server certificate path to enable HTTPS |
+| UCB_TLS_KEY | empty | Optional PEM server private key path for HTTPS |
+| UCB_TLS_CLIENT_CA | empty | Optional PEM client CA bundle to require mTLS bound to `did:aep` `mtls_cert_fingerprint` |
 | AEP_TASK_MANIFEST_DIR | AEP_DATA/ucb/manifests | Manifest store |
 | AEP_DATA | /data/aep | Data directory |
 | AEP_SOCKET_BASE | AEP_DATA/sockets | Base Node Unix sockets |

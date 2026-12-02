@@ -11,8 +11,8 @@ use crate::manifest;
 use crate::store::ManifestStore;
 use crate::translator::translate_foreign_ingest;
 use crate::validate_process::{encode_request, ValidateWaitError, ValidatorProcess};
-use aep_ucb_perimeter_v1::{reject_over_cap, ManifestSigners};
-use aep_wall_set_backpressure::DenyReport;
+use aep_ucb_perimeter_v1::{reject_over_cap, verify_provenance_mldsa65, ManifestSigners};
+use aep_wall_set_backpressure::{ClosedWall, DenyReport, CLASS_SECURITY};
 use serde_json::Value;
 use std::sync::{Arc, RwLock};
 use tokio::sync::Semaphore;
@@ -51,6 +51,10 @@ pub struct UcbRuntime {
     /// The registered manifest signer key of each agent.
     pub signers: ManifestSigners,
     pub validate_slots: Arc<Semaphore>,
+    /// Fair per-agent validator slot allocator sharing `validate_slots` (AEP29-UCB-003).
+    pub fair_pool: crate::quota::FairValidatorPool,
+    /// Per-agent HTTP token-bucket rate limiter (AEP29-UCB-003).
+    pub rate_limiter: crate::quota::AgentRateLimiter,
     /// Program that runs each ingest check in its own confined process.
     pub validator: ValidatorProcess,
     /// Rolling security grader and circuit breaker for delegated external models (AEP29-UCB-002).
@@ -73,17 +77,40 @@ impl UcbRuntime {
             &lattice,
             &crate::http::lattice_not_probed(),
         ));
+        let validate_slots = Arc::new(Semaphore::new(config.validate_slots.max(1)));
+        let fair_pool = crate::quota::FairValidatorPool::new(
+            Arc::clone(&validate_slots),
+            config.max_slots_per_agent,
+        );
+        let rate_limiter = crate::quota::AgentRateLimiter::new(
+            config.rate_limit_per_min,
+            crate::quota::DEFAULT_RATE_BURST,
+        );
         Ok(Self {
             config,
             lattice,
             journal,
             manifests,
             signers,
-            validate_slots: Arc::new(Semaphore::new(VALIDATE_SLOT_LIMIT)),
+            validate_slots,
+            fair_pool,
+            rate_limiter,
             validator: ValidatorProcess::beside_current_exe(),
             grader: crate::grader::ProposerGrader::default(),
             health,
         })
+    }
+
+    /// Look up the ML-DSA-65 signer public key of `agent_id`, checking the in-memory
+    /// map first and refreshing from `ucb-agent-keys.json` on miss so newly provisioned
+    /// or rotated keys take effect without restarting `aep-ucb`.
+    pub fn signer_for(&self, agent_id: &str) -> Option<Vec<u8>> {
+        if let Some(k) = self.signers.get(agent_id) {
+            return Some(k.to_vec());
+        }
+        load_manifest_signers(&self.config.data_dir)
+            .get(agent_id)
+            .map(ToOwned::to_owned)
     }
 
     /// The last health snapshot, from memory.
@@ -274,10 +301,17 @@ pub async fn ingest_foreign_payload(rt: &Arc<UcbRuntime>, body: ForeignIngestBod
         Ok(r) => r,
         Err(_) => return deny_to_value(DenyReport::from_error("validate join refused")),
     };
+    let agent_quota_key = body
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("anonymous");
     let validation = match rt
         .validator
-        .validate(
-            &rt.validate_slots,
+        .validate_for_agent(
+            &rt.fair_pool,
+            agent_quota_key,
             rt.config.wire_limits.validate_timeout_ms,
             &request,
         )
@@ -301,6 +335,36 @@ pub async fn ingest_foreign_payload(rt: &Arc<UcbRuntime>, body: ForeignIngestBod
         Ok(e) => e,
         Err(err) => return deny_to_value(DenyReport::from_error(&err)),
     };
+    if rt.config.did_strict {
+        if let Err(report) =
+            crate::identity::enforce_agent_did(&rt.config.data_dir, &event.agent_id)
+        {
+            return deny_to_value(report);
+        }
+    }
+    if rt.config.provenance_strict {
+        let effective = crate::ingress::effective_payload(&body);
+        let signer_key = rt.signer_for(&event.agent_id);
+        let prov_check = match body.provenance.as_ref() {
+            Some(p) => verify_provenance_mldsa65(
+                &p.to_perimeter(),
+                &effective,
+                signer_key.as_deref(),
+                now_ms(),
+            ),
+            None => Err(String::from("provenance required in strict mode")),
+        };
+        if let Err(reason) = prov_check {
+            return deny_to_value(DenyReport::from_error_and_closed(
+                &format!("P_P:{reason}"),
+                &[ClosedWall::with_class(
+                    "ucb.provenance.signature",
+                    reason,
+                    CLASS_SECURITY,
+                )],
+            ));
+        }
+    }
     let (manifest, persist_manifest) = match manifest::resolve_or_provided(
         &rt.manifests,
         &rt.signers,
@@ -554,7 +618,7 @@ mod tests {
     use crate::ingress::{ForeignIngestBody, Provenance};
     use crate::journal::persist_after_admit;
     use crate::validate_process::{decode_validation, encode_validation};
-    use aep_ucb_perimeter_v1::{PredicateProfile, ScannerId, WireLimits};
+    use aep_ucb_perimeter_v1::{ScannerId, WireLimits};
     use std::path::Path;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -696,18 +760,8 @@ mod tests {
             ..Default::default()
         };
         let dir = tempfile::tempdir().unwrap();
-        let config = UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.path().to_path_buf(),
-            manifest_dir: dir.path().join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.path().join("sockets"),
-            predicate_profile: PredicateProfile::PerimeterV1,
-            wire_limits: tight,
-            manifest_strict: true,
-        };
+        let mut config = UcbConfig::for_dir(dir.path());
+        config.wire_limits = tight;
         let rt = Arc::new(UcbRuntime::new(config).unwrap());
         let body = ForeignIngestBody {
             provenance: Some(Provenance::bound("lg", "1.0", "s1")),
@@ -850,18 +904,7 @@ mod tests {
     }
 
     fn sample_config(dir: &Path) -> UcbConfig {
-        UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.to_path_buf(),
-            manifest_dir: dir.join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.join("sockets"),
-            predicate_profile: PredicateProfile::PerimeterV1,
-            wire_limits: WireLimits::default(),
-            manifest_strict: true,
-        }
+        UcbConfig::for_dir(dir)
     }
 
     /// The manifest signer of agent-a in these tests.
@@ -869,6 +912,28 @@ mod tests {
         static KEY: std::sync::OnceLock<aep_lattice_crypto::SignKeypair> =
             std::sync::OnceLock::new();
         KEY.get_or_init(aep_lattice_crypto::generate_sign_keypair)
+    }
+
+    fn sign_provenance(
+        mut p: Provenance,
+        payload: &serde_json::Value,
+        key: &aep_lattice_crypto::SignKeypair,
+    ) -> Provenance {
+        let ts = now_ms();
+        let nonce = format!("n-{ts}");
+        let msg = aep_ucb_perimeter_v1::provenance_signing_message(
+            &p.source,
+            &p.protocol,
+            &p.session_id,
+            payload,
+            ts,
+            &nonce,
+        );
+        let sig = aep_lattice_crypto::mldsa65_sign_detached(&msg, key).expect("sign provenance");
+        p.timestamp_ms = Some(ts);
+        p.nonce = Some(nonce);
+        p.signature = Some(hex::encode(sig));
+        p
     }
 
     fn sample_ingest_body() -> ForeignIngestBody {
@@ -881,15 +946,58 @@ mod tests {
             "synthesized_by": "provided"
         });
         crate::test_support::sign_provided(&mut manifest, agent_a_key());
+        let payload = serde_json::json!({"subject": "a", "predicate": "b", "object": "c"});
+        let prov = sign_provenance(
+            Provenance::bound("lg", "1.0", "s1"),
+            &payload,
+            agent_a_key(),
+        );
         ForeignIngestBody {
-            provenance: Some(Provenance::bound("lg", "1.0", "s1")),
+            provenance: Some(prov),
             protocol: Some(String::from("lg")),
             session_id: Some(String::from("s1")),
             agent_id: Some(String::from("agent-a")),
-            payload: serde_json::json!({"subject": "a", "predicate": "b", "object": "c"}),
+            payload,
             task_manifest: Some(manifest),
             ..Default::default()
         }
+    }
+
+    /// AEP29-UCB-003: strict provenance refuses unsigned Provenance::bound by default,
+    /// accepts ML-DSA-65 signed provenance and honors provenance_strict=false opt-out.
+    #[tokio::test]
+    async fn strict_provenance_refuses_unsigned_and_accepts_signed() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime_with_fake_lattice(dir.path());
+        let dock = crate::test_support::allowing_dock(&dir.path().join("sockets/validation"));
+
+        let mut unsigned = sample_ingest_body();
+        unsigned.provenance = Some(Provenance::bound("lg", "1.0", "s1"));
+        let denied = ingest_foreign_payload(&rt, unsigned.clone()).await;
+        assert_ne!(denied.get("ok"), Some(&Value::Bool(true)));
+        assert!(denied["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("provenance signature required"));
+
+        let ok = ingest_foreign_payload(&rt, sample_ingest_body()).await;
+        assert_eq!(ok.get("ok"), Some(&Value::Bool(true)), "{ok}");
+
+        // Explicit legacy opt-out (UCB_PROVENANCE_STRICT=0) admits unsigned provenance.
+        let mut legacy_cfg = sample_config(dir.path());
+        legacy_cfg.provenance_strict = false;
+        let mut legacy_rt = UcbRuntime::new(legacy_cfg).unwrap();
+        legacy_rt
+            .signers
+            .insert("agent-a", agent_a_key().public.clone());
+        legacy_rt.lattice.socket_base = dir.path().join("sockets");
+        legacy_rt.lattice.lattice_log_bin = crate::test_support::recording_lattice_log(dir.path());
+        let mut unsigned2 = unsigned;
+        unsigned2.payload =
+            serde_json::json!({"subject": "legacy", "predicate": "b", "object": "c"});
+        let legacy_ok = ingest_foreign_payload(&Arc::new(legacy_rt), unsigned2).await;
+        dock.abort();
+        assert_eq!(legacy_ok.get("ok"), Some(&Value::Bool(true)), "{legacy_ok}");
     }
 
     /// A runtime whose aep-lattice-log is the recording stand-in, whose docks live in

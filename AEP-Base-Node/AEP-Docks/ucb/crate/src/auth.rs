@@ -6,8 +6,9 @@ use aep_ucb_perimeter_v1::{
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone)]
 pub struct AuthMaterial {
@@ -16,14 +17,63 @@ pub struct AuthMaterial {
     pub key_preview: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+struct ReloadableAuth {
+    data_dir: PathBuf,
+    operator_hash: String,
+    keys_stamp: Option<FileStamp>,
+    registry: AuthRegistry,
+}
+
+impl ReloadableAuth {
+    fn maybe_reload(&mut self) {
+        let current = file_stamp(&self.data_dir.join(AGENT_KEYS_FILE));
+        if current != self.keys_stamp {
+            self.reload_now(current);
+        }
+    }
+
+    fn reload_now(&mut self, stamp: Option<FileStamp>) {
+        let mut registry = AuthRegistry::from_operator_hash(&self.operator_hash);
+        for key in load_agent_keys(&self.data_dir) {
+            registry.insert(key);
+        }
+        self.registry = registry;
+        self.keys_stamp = stamp;
+    }
+}
+
 #[derive(Clone)]
 pub struct AuthGuard {
-    registry: Arc<AuthRegistry>,
+    inner: Arc<RwLock<ReloadableAuth>>,
 }
 
 impl AuthGuard {
     pub fn from_env_and_data_dir(data_dir: &Path, env_key: Option<&str>) -> Self {
         bootstrap_auth(data_dir, env_key).0
+    }
+
+    /// Force an immediate atomic reload of `ucb-agent-keys.json` (e.g. on SIGHUP).
+    pub fn reload(&self) {
+        let mut guard = match self.inner.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let stamp = file_stamp(&guard.data_dir.join(AGENT_KEYS_FILE));
+        guard.reload_now(stamp);
     }
 
     pub fn verify(&self, token: &str) -> bool {
@@ -34,7 +84,26 @@ impl AuthGuard {
     }
 
     pub fn authorize(&self, token: &str, scope: Scope) -> Result<AuthIdentity, AuthError> {
-        self.registry.authorize(token, scope, false)
+        let needs_reload = {
+            let guard = match self.inner.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let current = file_stamp(&guard.data_dir.join(AGENT_KEYS_FILE));
+            if current == guard.keys_stamp {
+                return guard.registry.authorize(token, scope, false);
+            }
+            true
+        };
+        if needs_reload {
+            let mut guard = match self.inner.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.maybe_reload();
+            return guard.registry.authorize(token, scope, false);
+        }
+        Err(AuthError::Refused)
     }
 }
 
@@ -163,11 +232,18 @@ fn load_agent_keys(data_dir: &Path) -> Vec<AgentKey> {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let expires_at_unix = item.get("expires_at_unix").and_then(|v| v.as_u64());
+        let revoked = item
+            .get("revoked")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         out.push(AgentKey {
             agent_id,
             key_id,
             key_hash,
             scopes,
+            expires_at_unix,
+            revoked,
         });
     }
     out
@@ -259,16 +335,23 @@ fn hash_key_from_preview(material: &serde_json::Value) -> String {
 
 pub fn bootstrap_auth(data_dir: &Path, env_key: Option<&str>) -> (AuthGuard, AuthMaterial) {
     let (operator_secret, material) = load_or_create_operator(data_dir, env_key);
-    let mut registry = if operator_secret.is_empty() {
-        AuthRegistry::from_operator_hash(&material.key_hash)
+    let operator_hash = if operator_secret.is_empty() {
+        material.key_hash.clone()
     } else {
-        AuthRegistry::with_operator_key(&operator_secret)
+        AuthRegistry::hash_key(&operator_secret)
     };
+    let mut registry = AuthRegistry::from_operator_hash(&operator_hash);
     for key in load_agent_keys(data_dir) {
         registry.insert(key);
     }
+    let keys_stamp = file_stamp(&data_dir.join(AGENT_KEYS_FILE));
     let guard = AuthGuard {
-        registry: Arc::new(registry),
+        inner: Arc::new(RwLock::new(ReloadableAuth {
+            data_dir: data_dir.to_path_buf(),
+            operator_hash,
+            keys_stamp,
+            registry,
+        })),
     };
     (guard, material)
 }
@@ -396,5 +479,58 @@ mod tests {
         let (_guard, mat) = bootstrap_auth(dir.path(), None);
         assert_eq!(mat.source, "generated");
         assert!(!dir.path().join("ucb-api-key.recovery.txt").is_file());
+    }
+
+    /// AEP29-UCB-003: hot reload picks up key revocation and expiry without restarting aep-ucb.
+    #[test]
+    fn auth_guard_hot_reloads_revoked_and_expired_keys() {
+        let dir = tempdir().unwrap();
+        let secret = "agent-hot-secret";
+        let initial = serde_json::json!({
+            "agents": [{
+                "agent_id": "agent-hot",
+                "key_id": "k1",
+                "key_hash": AuthRegistry::hash_key(secret),
+                "scopes": ["ingest"]
+            }]
+        });
+        let path = dir.path().join(AGENT_KEYS_FILE);
+        std::fs::write(&path, initial.to_string()).unwrap();
+        let (guard, _) = bootstrap_auth(dir.path(), Some("op"));
+        assert!(guard.authorize(secret, Scope::Ingest).is_ok());
+
+        // Revoke the key on disk and verify AuthGuard immediately refuses it.
+        let revoked = serde_json::json!({
+            "agents": [{
+                "agent_id": "agent-hot",
+                "key_id": "k1",
+                "key_hash": AuthRegistry::hash_key(secret),
+                "scopes": ["ingest"],
+                "revoked": true
+            }]
+        });
+        std::fs::write(&path, revoked.to_string()).unwrap();
+        guard.reload();
+        assert_eq!(
+            guard.authorize(secret, Scope::Ingest),
+            Err(AuthError::Revoked)
+        );
+
+        // Expired key is also refused.
+        let expired = serde_json::json!({
+            "agents": [{
+                "agent_id": "agent-hot",
+                "key_id": "k1",
+                "key_hash": AuthRegistry::hash_key(secret),
+                "scopes": ["ingest"],
+                "expires_at_unix": 1
+            }]
+        });
+        std::fs::write(&path, expired.to_string()).unwrap();
+        guard.reload();
+        assert_eq!(
+            guard.authorize(secret, Scope::Ingest),
+            Err(AuthError::Expired)
+        );
     }
 }

@@ -15,6 +15,10 @@ pub struct Provenance {
     pub digest: Option<String>,
     #[serde(default)]
     pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 impl Provenance {
@@ -26,6 +30,20 @@ impl Provenance {
             session_id: p.session_id,
             digest: p.digest,
             signature: p.signature,
+            timestamp_ms: p.timestamp_ms,
+            nonce: p.nonce,
+        }
+    }
+
+    pub fn to_perimeter(&self) -> PerimeterProvenance {
+        PerimeterProvenance {
+            source: self.source.clone(),
+            protocol: self.protocol.clone(),
+            session_id: self.session_id.clone(),
+            digest: self.digest.clone(),
+            signature: self.signature.clone(),
+            timestamp_ms: self.timestamp_ms,
+            nonce: self.nonce.clone(),
         }
     }
 }
@@ -80,13 +98,7 @@ pub fn validate_foreign_ingest_with_profile(
     profile: PredicateProfile,
 ) -> ValidationResult {
     let payload = effective_payload(body);
-    let mapped = body.provenance.as_ref().map(|p| PerimeterProvenance {
-        source: p.source.clone(),
-        protocol: p.protocol.clone(),
-        session_id: p.session_id.clone(),
-        digest: p.digest.clone(),
-        signature: p.signature.clone(),
-    });
+    let mapped = body.provenance.as_ref().map(Provenance::to_perimeter);
     let view = IngestView {
         provenance: mapped.as_ref(),
         payload: &payload,
@@ -185,6 +197,8 @@ mod tests {
                 session_id: "s".into(),
                 digest: None,
                 signature: None,
+                timestamp_ms: None,
+                nonce: None,
             }),
             payload: serde_json::json!({"subject": "a", "predicate": "b", "object": "c"}),
             ..Default::default()

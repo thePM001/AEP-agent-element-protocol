@@ -303,18 +303,7 @@ mod tests {
     #[tokio::test]
     async fn mcp_ingest_malformed_arguments_are_jsonrpc_invalid_params() {
         let dir = tempfile::tempdir().unwrap();
-        let config = crate::config::UcbConfig {
-            listen_host: String::from("127.0.0.1"),
-            listen_port: 8412,
-            data_dir: dir.path().to_path_buf(),
-            manifest_dir: dir.path().join("manifests"),
-            api_key: Some(String::from("k")),
-            strict_egress: true,
-            socket_base: dir.path().join("sockets"),
-            predicate_profile: aep_ucb_perimeter_v1::PredicateProfile::PerimeterV1,
-            wire_limits: aep_ucb_perimeter_v1::WireLimits::default(),
-            manifest_strict: true,
-        };
+        let config = crate::config::UcbConfig::for_dir(dir.path());
 
         let rt = std::sync::Arc::new(crate::bridge::UcbRuntime::new(config).unwrap());
         let body = json!({

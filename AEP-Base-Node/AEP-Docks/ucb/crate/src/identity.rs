@@ -9,8 +9,106 @@ use aep_agentmesh::did::{
 };
 use aep_agentmesh::tls::now_unix;
 use aep_agentmesh::{create_bundle_in, AgentMeshBundle, AgentMeshError};
+use aep_wall_set_backpressure::{ClosedWall, DenyReport, CLASS_SECURITY};
 use serde_json::Value;
+use std::fs;
 use std::path::Path;
+
+/// Relative path under `AEP_DATA` holding explicit AgentMesh DID trust anchors.
+pub const DID_TRUST_ANCHORS_FILE: &str = "agentmesh/did-trust-anchors.json";
+
+/// True when `data_dir` carries explicit DID trust anchors (either in
+/// `agentmesh/did-trust-anchors.json` or `did_public_hex` entries inside `ucb-agent-keys.json`).
+pub fn has_configured_did_anchors(data_dir: &Path) -> bool {
+    if data_dir.join(DID_TRUST_ANCHORS_FILE).is_file() {
+        return true;
+    }
+    if let Ok(text) = fs::read_to_string(data_dir.join(crate::auth::AGENT_KEYS_FILE)) {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+            if let Some(arr) = parsed.get("agents").and_then(Value::as_array) {
+                return arr.iter().any(|item| {
+                    item.get("did_public_hex")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty())
+                });
+            }
+        }
+    }
+    false
+}
+
+/// Load trust-anchored Ed25519 DID verification keys from `agentmesh/did-trust-anchors.json`
+/// and `ucb-agent-keys.json` (`did_public_hex` field).
+pub fn load_did_trust_anchors(data_dir: &Path) -> DidTrustAnchors {
+    let mut anchors = DidTrustAnchors::new();
+    let anchors_path = data_dir.join(DID_TRUST_ANCHORS_FILE);
+    if let Ok(text) = fs::read_to_string(&anchors_path) {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+            if let Some(obj) = parsed.get("pinned_keys").and_then(Value::as_object) {
+                for (agent_id, val) in obj {
+                    if let Some(hex_str) = val.as_str().map(str::trim) {
+                        if let Ok(bytes) = hex::decode(hex_str) {
+                            anchors.pin_key(agent_id, bytes);
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = parsed.get("agents").and_then(Value::as_array) {
+                for item in arr {
+                    let id = item.get("agent_id").and_then(Value::as_str).unwrap_or("");
+                    let pk = item
+                        .get("did_public_hex")
+                        .or_else(|| item.get("public_key_hex"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !id.is_empty() && !pk.is_empty() {
+                        if let Ok(bytes) = hex::decode(pk) {
+                            anchors.pin_key(id, bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(text) = fs::read_to_string(data_dir.join(crate::auth::AGENT_KEYS_FILE)) {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+            if let Some(arr) = parsed.get("agents").and_then(Value::as_array) {
+                for item in arr {
+                    let id = item.get("agent_id").and_then(Value::as_str).unwrap_or("");
+                    let pk = item
+                        .get("did_public_hex")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !id.is_empty() && !pk.is_empty() {
+                        if let Ok(bytes) = hex::decode(pk) {
+                            anchors.pin_key(id, bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    anchors
+}
+
+/// Enforce live `did:aep` verification against `data_dir` trust anchors (AEP29-UCB-003).
+/// Returns a kernel-shape `DenyReport` when the DID is missing, tampered, expired or revoked.
+pub fn enforce_agent_did(data_dir: &Path, agent_id: &str) -> Result<(), DenyReport> {
+    let anchors = load_did_trust_anchors(data_dir);
+    validate_bundle_present_in(data_dir, agent_id, &anchors).map_err(|reason| {
+        DenyReport::from_error_and_closed(
+            &format!("did:aep verification refused for {agent_id}: {reason}"),
+            &[ClosedWall::with_class(
+                "ucb.identity.did",
+                reason,
+                CLASS_SECURITY,
+            )],
+        )
+    })
+}
 
 /// Minimum length of a real cryptographic public key (32 bytes for Ed25519).
 const MIN_CRYPTO_PUBLIC_KEY_BYTES: usize = 32;

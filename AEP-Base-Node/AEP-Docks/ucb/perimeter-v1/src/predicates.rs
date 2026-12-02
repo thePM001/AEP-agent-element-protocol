@@ -4,6 +4,11 @@ use crate::scanner::{ScannerId, ScannerPack};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// Domain prefix for signed UCB ingest provenance (AEP29-UCB-003).
+pub const PROVENANCE_SIGNATURE_CONTEXT: &str = "aep-ucb-provenance-v1";
+/// Maximum allowed clock skew (+/- 30 s) on signed provenance timestamps.
+pub const PROVENANCE_FRESHNESS_MS: u64 = 30_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Provenance {
     pub source: String,
@@ -11,6 +16,10 @@ pub struct Provenance {
     pub session_id: String,
     pub digest: Option<String>,
     pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 impl Provenance {
@@ -22,8 +31,80 @@ impl Provenance {
             session_id: session_id.into(),
             digest: Some(digest),
             signature: None,
+            timestamp_ms: None,
+            nonce: None,
         }
     }
+}
+
+/// Canonical byte message signed for strict cryptographic provenance verification
+/// (AEP29-UCB-003): `aep-ucb-provenance-v1|source|protocol|session_id|payload_sha256|timestamp_ms|nonce`.
+pub fn provenance_signing_message(
+    source: &str,
+    protocol: &str,
+    session_id: &str,
+    payload: &serde_json::Value,
+    timestamp_ms: u64,
+    nonce: &str,
+) -> Vec<u8> {
+    let payload_sha256 = {
+        let mut h = Sha256::new();
+        h.update(payload.to_string().as_bytes());
+        hex::encode(h.finalize())
+    };
+    format!(
+        "{PROVENANCE_SIGNATURE_CONTEXT}|{source}|{protocol}|{session_id}|{payload_sha256}|{timestamp_ms}|{nonce}"
+    )
+    .into_bytes()
+}
+
+/// Verify strict provenance freshness, nonce and ML-DSA-65 detached signature over
+/// [`provenance_signing_message`].
+pub fn verify_provenance_mldsa65(
+    p: &Provenance,
+    payload: &serde_json::Value,
+    signer_public: Option<&[u8]>,
+    now_ms: u64,
+) -> Result<(), String> {
+    if p.source.is_empty() || p.protocol.is_empty() || p.session_id.is_empty() {
+        return Err(String::from("provenance fields missing"));
+    }
+    let expect = canonical_digest(&p.source, &p.protocol, &p.session_id);
+    if p.digest.as_deref() != Some(expect.as_str()) {
+        return Err(String::from("provenance digest mismatch"));
+    }
+    let Some(sig_hex) = p
+        .signature
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(String::from("provenance signature required in strict mode"));
+    };
+    let Some(ts) = p.timestamp_ms else {
+        return Err(String::from(
+            "provenance timestamp_ms required in strict mode",
+        ));
+    };
+    let skew = ts.abs_diff(now_ms);
+    if skew > PROVENANCE_FRESHNESS_MS {
+        return Err(format!(
+            "provenance timestamp_ms outside +/- {PROVENANCE_FRESHNESS_MS} ms window (skew {skew} ms)"
+        ));
+    }
+    let Some(nonce) = p.nonce.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(String::from("provenance nonce required in strict mode"));
+    };
+    let Some(signer) = signer_public.filter(|k| !k.is_empty()) else {
+        return Err(String::from(
+            "no provenance signer key registered for agent",
+        ));
+    };
+    let sig_bytes =
+        hex::decode(sig_hex).map_err(|_| String::from("provenance signature is not valid hex"))?;
+    let msg = provenance_signing_message(&p.source, &p.protocol, &p.session_id, payload, ts, nonce);
+    aep_lattice_crypto::mldsa65_verify_detached(&msg, &sig_bytes, signer)
+        .map_err(|_| String::from("provenance signature verification failed"))
 }
 
 pub struct IngestView<'a> {
