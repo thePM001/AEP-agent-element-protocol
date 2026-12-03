@@ -1,0 +1,45 @@
+package aep:admit@2.9.0;
+
+/// Collect-all Admit Gate and Unified Validation Envelope evaluation interface.
+interface gate {
+    /// Pre-evaluated wall input for `collect-all`.
+    record wall-input {
+        id: string,
+        closed: bool,
+        reason: string,
+    }
+
+    /// One closed wall returned in a verdict, matching `aep-kernel-types::ClosedWall`.
+    record closed-wall {
+        id: string,
+        reason: string,
+        wall-class: string,
+    }
+
+    /// Complete Admit Gate verdict. A deny is a value (`allow = false`) carrying every
+    /// closed wall, the order-independent `closed-set-key` and the canonical `DenyReport` JSON.
+    record verdict {
+        allow: bool,
+        closed-walls: list<closed-wall>,
+        closed-ids: list<string>,
+        closed-set-key: string,
+        deny-report-json: option<string>,
+    }
+
+    /// Judge one Unified Validation Envelope JSON document `{"action": ..., "snapshot": ...}`
+    /// across all 15 walls in one collect-all pass. Malformed JSON returns `allow = false`.
+    judge: func(envelope-json: string) -> verdict;
+
+    /// Collect-all AND meet over pre-evaluated walls.
+    /// When `strict` is true, an empty wall set denies (`admit.empty_wall_set`).
+    collect-all: func(walls: list<wall-input>, strict: bool) -> verdict;
+
+    /// Evaluate the compiled `writing.gap` wall family over prose text.
+    check-writing: func(text: string) -> verdict;
+}
+
+world admit {
+    import aep:host/clock@2.9.0;
+    import aep:host/policy-source@2.9.0;
+    export gate;
+}

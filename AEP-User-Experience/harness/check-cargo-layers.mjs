@@ -100,11 +100,14 @@ export const CRATE_LAYERS = {
   'aep-caw': 3,
   'aep-caw-dock': 3,
   'aep-ucb': 3,
+  'aep-wasm-admit': 3,
+  'aep-wasm-ucm': 3,
   'multi-base-node-core': 3,
 
   // Layer 4: conformance and end-to-end runners
   'aep-conformance': 4,
   'aep-end-to-end-run': 4,
+  'aep-wasm-differential': 4,
 };
 
 const SKIP_DIRS = new Set([

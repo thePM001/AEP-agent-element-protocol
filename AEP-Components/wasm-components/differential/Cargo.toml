@@ -1,0 +1,37 @@
+[package]
+name = "aep-wasm-differential"
+description = "Deterministic Wasmtime host validator and byte-for-byte differential runner for AEP 2.9 WebAssembly components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "aep_wasm_differential"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aep-wasm-differential"
+path = "src/main.rs"
+
+[dependencies]
+aep-admit = { path = "../../admit/crate" }
+aep-envelope = { path = "../../envelope/crate", default-features = false }
+aep-kernel-types = { path = "../../kernel-types/crate" }
+aep-lattice-crypto = { path = "../../lattice-crypto/crate", default-features = false }
+aep-ucm-core = { path = "../../ucm/crates/ucm-core" }
+aep-ucm-lookup = { path = "../../ucm/crates/ucm-lookup" }
+aep-ucm-receipt = { path = "../../ucm/crates/ucm-receipt" }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+wasm-encoder = "0.254.2"
+wasmparser = "0.254.2"
+wasmtime = { version = "48.0.10", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "anyhow"] }
+wasmtime-wasi = { version = "48.0.10", default-features = false, features = ["p2"] }
+
+[lints]
+workspace = true

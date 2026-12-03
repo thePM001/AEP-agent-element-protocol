@@ -830,6 +830,69 @@ function cargoLayersSection(root) {
   return { passed: result.findings.length === 0 };
 }
 
+/**
+ * Section wasm build. Verifies the WIT host interfaces stay in sync, checks the
+ * WASM build and differential scripts and checks the admit and ucm components
+ * for wasm32-wasip2. The dedicated wasm-build and wasm-differential CI suites
+ * run the full Tier 1 build, release component validation and Wasmtime diff.
+ * @param {string} root
+ * @returns {SectionResult}
+ */
+function wasmBuildSection(root) {
+  const hostWit = join(root, "AEP-Components/wit/host/host.wit");
+  const admitHostWit = join(root, "AEP-Components/wit/admit/deps/aep-host/host.wit");
+  const ucmHostWit = join(root, "AEP-Components/wit/ucm/deps/aep-host/host.wit");
+  for (const p of [hostWit, admitHostWit, ucmHostWit]) {
+    if (!existsSync(p)) {
+      console.log("wasm build: missing " + relative(root, p).split(sep).join("/"));
+      return { passed: false };
+    }
+  }
+  const hostBody = readFileSync(hostWit, "utf8");
+  if (readFileSync(admitHostWit, "utf8") !== hostBody || readFileSync(ucmHostWit, "utf8") !== hostBody) {
+    console.log("wasm build: WIT deps/aep-host/host.wit drifted from AEP-Components/wit/host/host.wit");
+    return { passed: false };
+  }
+  const scripts = [
+    "AEP-Components/wasm-components/scripts/wasm-build.sh",
+    "AEP-Components/wasm-components/scripts/wasm-differential.sh",
+  ];
+  for (const rel of scripts) {
+    const full = join(root, rel);
+    if (!existsSync(full)) {
+      console.log("wasm build: " + rel + " is missing");
+      return { passed: false };
+    }
+    const syntax = runChild(root, "bash", ["-n", full]);
+    if (syntax.status !== 0) {
+      printChildFailure("wasm build", "bash -n " + rel, syntax);
+      return { passed: false };
+    }
+  }
+  const baseTarget = process.env.CARGO_TARGET_DIR || join(root, "rust/target");
+  const wasmCheckTarget = process.env.CARGO_WASM_CHECK_TARGET_DIR || join(baseTarget, "wasm-check");
+  const args = [
+    "check",
+    "--offline",
+    "--locked",
+    "--target",
+    "wasm32-wasip2",
+    "--target-dir",
+    wasmCheckTarget,
+    "-p",
+    "aep-wasm-admit",
+    "-p",
+    "aep-wasm-ucm",
+  ];
+  const result = runChild(root, "cargo", args);
+  if (result.status !== 0) {
+    printChildFailure("wasm build", "cargo " + args.join(" "), result);
+    return { passed: false };
+  }
+  console.log("wasm build: cargo " + args.join(" "));
+  return { passed: true };
+}
+
 /** @type {Section[]} */
 export const SECTIONS = [
   { name: "registry", run: registrySection },
@@ -841,6 +904,7 @@ export const SECTIONS = [
   { name: "writing rule sites", run: writingRuleSitesSection },
   { name: "rust build", run: rustBuildSection },
   { name: "caw build", run: cawBuildSection },
+  { name: "wasm build", run: wasmBuildSection },
   { name: "links", run: linksSection },
   { name: "readme", run: readmeSection },
 ];

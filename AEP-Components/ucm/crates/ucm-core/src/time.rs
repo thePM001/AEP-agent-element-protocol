@@ -10,6 +10,23 @@ use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 use std::sync::OnceLock;
 
+#[cfg(target_arch = "wasm32")]
+struct HostTzdb {
+    version: String,
+    loader: fn(&str) -> Option<Vec<u8>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+static HOST_TZDB: OnceLock<HostTzdb> = OnceLock::new();
+
+/// Register a host-supplied read-only TZDB provider on `wasm32` targets so UCM
+/// components require zero filesystem access while matching host IANA rules byte for byte.
+#[cfg(target_arch = "wasm32")]
+pub fn set_host_tzdb(version: String, loader: fn(&str) -> Option<Vec<u8>>) {
+    let _ = HOST_TZDB.set(HostTzdb { version, loader });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_tzdb_version() -> String {
     let mut candidates = Vec::new();
     if let Ok(dir) = std::env::var("TZDIR") {
@@ -33,6 +50,15 @@ fn read_tzdb_version() -> String {
         }
     }
     String::from("jiff-tzdb")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_tzdb_version() -> String {
+    HOST_TZDB
+        .get()
+        .map(|h| h.version.clone())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| String::from("jiff-tzdb"))
 }
 
 pub fn tzdb_version() -> &'static str {
@@ -88,8 +114,23 @@ pub fn add_months(d: &Date, n: i64) -> Result<Date> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn tz(name: &str) -> Result<TimeZone> {
     TimeZone::get(name).map_err(|_| UcmError::Domain(format!("unknown time zone {name}")))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tz(name: &str) -> Result<TimeZone> {
+    if name == "UTC" || name == "Etc/UTC" {
+        return Ok(TimeZone::UTC);
+    }
+    let Some(host) = HOST_TZDB.get() else {
+        return Err(UcmError::Domain(format!("unknown time zone {name}")));
+    };
+    let Some(bytes) = (host.loader)(name) else {
+        return Err(UcmError::Domain(format!("unknown time zone {name}")));
+    };
+    TimeZone::tzif(name, &bytes).map_err(|_| UcmError::Domain(format!("unknown time zone {name}")))
 }
 
 fn secs_rat(ts: Timestamp) -> Rat {

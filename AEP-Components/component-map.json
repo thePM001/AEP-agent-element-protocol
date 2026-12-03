@@ -349,6 +349,14 @@
     {
       "folder": "AEP-Components/ucm",
       "role": "The Universal Computation Module, the exact calculation engine with signed receipts."
+    },
+    {
+      "folder": "AEP-Components/wasm-components",
+      "role": "Thin wasm32-wasip2 Component Model wrappers for Tier 1 kernel crates and the deterministic Wasmtime differential verification host."
+    },
+    {
+      "folder": "AEP-Components/wit",
+      "role": "WebAssembly Interface Types (WIT) packages defining the pure capability boundaries for AEP 2.9 kernel components."
     }
   ],
   "readiness_attribution": "Estimated by Gemini 4 Neon on 29.11.2026 (01-18) and 30.11.2026 (19-20)"

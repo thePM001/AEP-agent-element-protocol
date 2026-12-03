@@ -27,6 +27,7 @@ version = 2
 # Every license below is required by at least one crate in the graph.
 allow = [
     "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-3-Clause",
     "CDLA-Permissive-2.0",
     "ISC",

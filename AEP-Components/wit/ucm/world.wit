@@ -1,0 +1,30 @@
+package aep:ucm@2.9.0;
+
+/// Universal Computation Module evaluation, receipt verification, explain and lookup interface.
+/// JSON request and response shapes match the UCM HTTP API and conformance schemas.
+interface engine {
+    /// Evaluate a UCM-IR program and optionally issue a host-signed `ucm-receipt-v1` receipt.
+    /// Request JSON: `{"program"|"program_json", "inputs", "limits"?, "program_source"?, "session_id"?, "manifest_digest"?, "sign"?}`.
+    /// Response JSON on Ok: `{"result", "result_digest", "program_hash", "input_digest", "receipt"?, "receipt_digest"?}`.
+    /// Error JSON on Err: `{"code", "message"}`.
+    eval: func(request-json: string) -> result<string, string>;
+
+    /// Verify a signed `ucm-receipt-v1` JSON receipt (public-key ML-DSA-65 signature check and optional replay).
+    /// Request JSON: `{"receipt": {...}, "trusted_keys": [...], "replay"?: bool}`.
+    /// Response JSON on Ok: `{"receipt_id", "node_id", "trusted", "receipt_digest"}`.
+    verify: func(request-json: string) -> result<string, string>;
+
+    /// Typecheck and explain a UCM-IR program without running it.
+    /// Request JSON: `{"program"|"program_json"}`.
+    explain: func(request-json: string) -> result<string, string>;
+
+    /// System-1 tool lookup over the built-in UCM catalog.
+    /// Request JSON: `{"query": string, "k"?: u32}`.
+    lookup: func(request-json: string) -> result<string, string>;
+}
+
+world ucm {
+    import aep:host/signer@2.9.0;
+    import aep:host/tzdb@2.9.0;
+    export engine;
+}

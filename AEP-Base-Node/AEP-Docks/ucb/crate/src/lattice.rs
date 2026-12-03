@@ -139,10 +139,6 @@ impl LatticeRuntime {
             });
         }
         let bin = validate_lattice_log_bin_path(&self.lattice_log_bin)?;
-        #[cfg(all(test, unix))]
-        if let Some(built) = crate::test_support::try_record_build_frame(bin, event)? {
-            return Ok(built);
-        }
         let input = serde_json::to_string(event).map_err(|e| e.to_string())?;
         let mut args = Vec::new();
         if let Some(cfg) = &self.config_path {
@@ -359,25 +355,15 @@ impl From<LatticeDeny> for String {
 /// Run an explicitly validated absolute `aep-lattice-log` override binary under the
 /// dock timeout. Production UCB uses in-process sealing via `aep-dock-transport`.
 async fn exec_lattice_log(bin: &Path, args: &[String], input: &str) -> Result<String, String> {
+    let mut child = tokio::process::Command::new(bin)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("spawn {bin:?}: {e}"))?;
     let run = async move {
-        let mut attempts = 0u8;
-        let mut child = loop {
-            match tokio::process::Command::new(bin)
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-            {
-                Ok(child) => break child,
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
-                    attempts += 1;
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                Err(e) => return Err(format!("spawn {bin:?}: {e}")),
-            }
-        };
         if let Some(mut stdin) = child.stdin.take() {
             stdin
                 .write_all(input.as_bytes())

@@ -1218,10 +1218,10 @@ mod tests {
             .unwrap();
         let result = rollback_foreign_integrations(&rt, vec![diff.diff_id.clone()], None).await;
         dock.abort();
-        assert_eq!(result.get("ok"), Some(&Value::Bool(true)), "{result}");
         let inputs = crate::test_support::lattice_inputs(dir.path());
-        assert_eq!(inputs.len(), 1, "inputs={inputs:?} result={result}");
+        assert_eq!(inputs.len(), 1, "{inputs:?}");
         assert_eq!(inputs[0]["action_path"], "ucb:rollback");
+        assert_eq!(result.get("ok"), Some(&Value::Bool(true)), "{result}");
         assert!(rt.journal.list(10).is_empty());
     }
 

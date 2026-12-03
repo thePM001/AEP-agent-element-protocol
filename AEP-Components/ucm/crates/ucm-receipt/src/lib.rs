@@ -13,6 +13,7 @@ use aep_ucm_core::{
     canon, evaluate, input_digest, program_hash, Library, Limits, Outcome, Program,
 };
 use serde_json::{json, Map, Value as J};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use thiserror::Error;
 
@@ -100,6 +101,7 @@ impl NodeKey {
     }
 
     /// Load the key file. Create it with mode 0600 when it does not exist.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_or_create(path: &Path) -> Result<NodeKey> {
         if path.exists() {
             let raw = std::fs::read_to_string(path)
@@ -141,7 +143,7 @@ impl NodeKey {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn write_private(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -155,7 +157,7 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
         .map_err(|e| ReceiptError::Key(e.to_string()))
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn write_private(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).map_err(|e| ReceiptError::Key(e.to_string()))
 }
@@ -235,6 +237,41 @@ pub fn issue_bound(
     source: ProgramSource,
     binding: &ActionBinding,
 ) -> Result<J> {
+    let issued_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    issue_with_signer(
+        &key.node_id,
+        &key.public_hex,
+        &issued_at,
+        program,
+        inputs,
+        outcome,
+        lib,
+        source,
+        binding,
+        |msg| key.sign(msg),
+    )
+}
+
+/// Build and sign a receipt using an injected signer callback and explicit timestamp.
+/// Used by WebAssembly components so private keys remain strictly in the host (`aep:host/signer`).
+#[allow(clippy::too_many_arguments)]
+pub fn issue_with_signer<F>(
+    node_id: &str,
+    public_hex: &str,
+    issued_at: &str,
+    program: &Program,
+    inputs: &J,
+    outcome: &Outcome,
+    lib: &Library,
+    source: ProgramSource,
+    binding: &ActionBinding,
+    sign_fn: F,
+) -> Result<J>
+where
+    F: FnOnce(&[u8]) -> Result<String>,
+{
     let result = outcome.result_json();
     let mut body = Map::new();
     body.insert("ucm".into(), J::String(RECEIPT_SCHEMA.into()));
@@ -267,16 +304,9 @@ pub fn issue_bound(
     body.insert("program_source".into(), J::String(source.as_str().into()));
     body.insert("result".into(), result.clone());
     body.insert("result_digest".into(), J::String(canon::digest(&result)?));
-    body.insert("node_id".into(), J::String(key.node_id.clone()));
-    body.insert("public_key".into(), J::String(key.public_hex.clone()));
-    body.insert(
-        "issued_at".into(),
-        J::String(
-            jiff::Timestamp::now()
-                .strftime("%Y-%m-%dT%H:%M:%SZ")
-                .to_string(),
-        ),
-    );
+    body.insert("node_id".into(), J::String(node_id.to_string()));
+    body.insert("public_key".into(), J::String(public_hex.to_string()));
+    body.insert("issued_at".into(), J::String(issued_at.to_string()));
     if let Some(s) = binding
         .session_id
         .as_deref()
@@ -297,7 +327,7 @@ pub fn issue_bound(
     let receipt_id = format!("ucmr_{}", &id_digest[..32]);
     let mut signed = body;
     signed.insert("receipt_id".into(), J::String(receipt_id));
-    let sig = key.sign(canon::canonical(&J::Object(signed.clone()))?.as_bytes())?;
+    let sig = sign_fn(canon::canonical(&J::Object(signed.clone()))?.as_bytes())?;
     signed.insert("signature".into(), J::String(sig));
     Ok(J::Object(signed))
 }

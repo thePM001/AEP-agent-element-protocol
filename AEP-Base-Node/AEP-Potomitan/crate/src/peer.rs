@@ -138,6 +138,8 @@ fn restrict_mesh_peers_permissions(path: &Path) {
             let _ = fs::set_permissions(path, perms);
         }
     }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn chrono_lite_now() -> String {

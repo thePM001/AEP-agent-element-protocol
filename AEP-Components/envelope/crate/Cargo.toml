@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
 [lib]
 name = "aep_envelope"
 path = "src/lib.rs"
@@ -12,10 +16,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "aep-envelope"
 path = "src/main.rs"
+required-features = ["cli"]
 
 [dependencies]
 aep-kernel-types = { path = "../../kernel-types/crate" }
-clap = { workspace = true }
+clap = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -23,7 +28,7 @@ thiserror = { workspace = true }
 serde_yaml = "0.9"
 aep-admit = { path = "../../admit/crate" }
 aep-evaluation-chain = { path = "../../evaluation-chain/crate" }
-aep-scanners = { path = "../../scanners/crate" }
+aep-scanners = { path = "../../scanners/crate", default-features = false }
 
 [dev-dependencies]
 # Source tests read one item through the one source check.

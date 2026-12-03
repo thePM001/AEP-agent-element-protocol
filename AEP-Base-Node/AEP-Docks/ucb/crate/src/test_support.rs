@@ -1,69 +1,42 @@
 //! Test fixtures shared by the unit tests of the crate: a stand-in for
 //! aep-lattice-log that records every call and a dock that allows every frame.
 
-use std::collections::HashMap;
-use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-static RECORDING_DIRS: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
-
-fn recording_registry() -> &'static Mutex<HashMap<PathBuf, PathBuf>> {
-    RECORDING_DIRS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Register an in-process stand-in aep-lattice-log in `dir`. Every `build-frame`
-/// call appends `"build-frame"` to `calls.log` and its serialized event as one JSON
-/// line to `inputs.log`, returning a fixture frame with zero `/bin/sh` forks and
-/// zero Linux `ETXTBSY` races under parallel test load.
+/// A stand-in aep-lattice-log in `dir`. Every call appends its subcommand to
+/// `calls.log` and its standard input as one line to `inputs.log`. build-frame
+/// answers a fixture frame and record answers a ledger row.
 pub fn recording_lattice_log(dir: &Path) -> PathBuf {
     let path = dir.join("recording-lattice-log");
-    let mut reg = recording_registry()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reg.insert(path.clone(), dir.to_path_buf());
-    path
-}
-
-/// Intercept `LatticeRuntime::build_frame` in-process when `bin` was registered via
-/// [`recording_lattice_log`]. Unregistered override binaries return `Ok(None)` so
-/// subprocess timeout tests still execute the real child path.
-pub fn try_record_build_frame(
-    bin: &Path,
-    event: &crate::translator::LatticeEvent,
-) -> Result<Option<crate::lattice::BuiltFrame>, String> {
-    let reg = recording_registry()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(dir) = reg.get(bin) else {
-        return Ok(None);
-    };
     let calls = dir.join("calls.log");
     let inputs = dir.join("inputs.log");
-    let line = serde_json::to_string(event).map_err(|e| e.to_string())?;
-    let mut calls_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&calls)
-        .map_err(|e| format!("open {}: {e}", calls.display()))?;
-    calls_file
-        .write_all(b"build-frame\n")
-        .map_err(|e| format!("write {}: {e}", calls.display()))?;
-    let mut inputs_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&inputs)
-        .map_err(|e| format!("open {}: {e}", inputs.display()))?;
-    inputs_file
-        .write_all(line.as_bytes())
-        .and_then(|()| inputs_file.write_all(b"\n"))
-        .map_err(|e| format!("write {}: {e}", inputs.display()))?;
-    Ok(Some(crate::lattice::BuiltFrame {
-        frame: serde_json::json!({ "kind": "fixture" }),
-        digest: Some(String::from("abc")),
-        signer_public_hex: Some(String::from("ab")),
-    }))
+    let d = char::from(36);
+    let q = char::from(39);
+    let mut s = String::from("#!/bin/sh\ncmd=\n");
+    s.push_str(&format!("for a in \"{d}@\"; do\n"));
+    s.push_str(&format!("  case \"{d}a\" in\n"));
+    s.push_str("    build-frame) cmd=build-frame ;;\n");
+    s.push_str("    record) cmd=record ;;\n");
+    s.push_str("  esac\ndone\n");
+    s.push_str(&format!("echo \"{d}cmd\" >> {q}{}{q}\n", calls.display()));
+    s.push_str(&format!("cat >> {q}{}{q}\n", inputs.display()));
+    s.push_str(&format!("echo >> {q}{}{q}\n", inputs.display()));
+    s.push_str(&format!("if [ \"{d}cmd\" = build-frame ]; then\n"));
+    s.push_str(&format!(
+        "  printf {q}%s\\n{q} {q}{{\"frame\":{{\"kind\":\"fixture\"}},\"digest\":\"abc\",\"signer_public_hex\":\"ab\"}}{q}\n"
+    ));
+    s.push_str("  exit 0\nfi\n");
+    s.push_str(&format!("if [ \"{d}cmd\" = record ]; then\n"));
+    s.push_str(&format!(
+        "  printf {q}%s\\n{q} {q}{{\"ok\":true,\"event_id\":11,\"frame_digest\":\"abc\"}}{q}\n"
+    ));
+    s.push_str("  exit 0\nfi\nexit 1\n");
+    std::fs::write(&path, s).expect("write stand-in lattice log");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("stand-in lattice log mode");
+    path
 }
 
 /// The hex ML-DSA-65 signature of `manifest` as an operator makes it with aep-ml-dsa.
@@ -117,9 +90,7 @@ pub fn lattice_inputs(dir: &Path) -> Vec<serde_json::Value> {
 }
 
 /// A dock at `socket` that answers every frame with an Admit allow and event id 7
-/// until the returned task is aborted. `UnixListener::bind` runs synchronously before
-/// spawning so the listening socket is ready before this function returns, and each
-/// accepted connection runs in its own task with explicit write flush.
+/// until the returned task is aborted.
 pub fn allowing_dock(socket: &Path) -> tokio::task::JoinHandle<()> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent).expect("socket folder");
@@ -130,19 +101,16 @@ pub fn allowing_dock(socket: &Path) -> tokio::task::JoinHandle<()> {
             let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
-            tokio::spawn(async move {
-                let (reader, mut writer) = stream.into_split();
-                let mut reader = tokio::io::BufReader::new(reader);
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                    return;
-                }
-                let mut out =
-                    serde_json::json!({"ok": true, "event_id": 7, "digest": "abc"}).to_string();
-                out.push('\n');
-                let _ = writer.write_all(out.as_bytes()).await;
-                let _ = writer.flush().await;
-            });
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = tokio::io::BufReader::new(reader);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut out =
+                serde_json::json!({"ok": true, "event_id": 7, "digest": "abc"}).to_string();
+            out.push('\n');
+            let _ = writer.write_all(out.as_bytes()).await;
         }
     })
 }

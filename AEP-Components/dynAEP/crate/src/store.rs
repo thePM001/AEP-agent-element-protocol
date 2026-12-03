@@ -6,6 +6,7 @@
 
 use crate::causal::{canonical_json, sha256_hex, CausalEventRecord, CausalOrderingEngine};
 use crate::mtl::TemporalHistory;
+#[cfg(feature = "sqlite")]
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -224,10 +225,12 @@ impl FileCausalStore {
 }
 
 /// SQLite WAL durable causal store backed by `rusqlite`.
+#[cfg(feature = "sqlite")]
 pub struct SqliteCausalStore {
     conn: Connection,
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteCausalStore {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Ok(meta) = fs::symlink_metadata(path) {

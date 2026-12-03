@@ -56,10 +56,9 @@ pub use perception::{
     KNOWN_MODALITIES,
 };
 pub use recovery::{AgentReregister, BridgeRecoveryProtocol, RecoveryPhase, ReregisterVerdict};
-pub use store::{
-    validate_contained_path, DurableCheckpoint, EvidenceHelixLink, FileCausalStore,
-    SqliteCausalStore,
-};
+#[cfg(feature = "sqlite")]
+pub use store::SqliteCausalStore;
+pub use store::{validate_contained_path, DurableCheckpoint, EvidenceHelixLink, FileCausalStore};
 pub use system1::{
     evaluate_system1_walls, DeterministicStubEvaluator, ExtractedEntity, LoopbackSystem1Client,
     System1AuditRecord, System1Evaluator, System1MissAction, System1ReplayCache, System1Request,
@@ -1550,29 +1549,32 @@ mod tests {
             .any(|(id, _)| id == "system1.gliner2_risk"));
 
         // Persist to SQLite WAL store & run 3-phase recovery.
-        let mut sqlite = SqliteCausalStore::open_in_memory()
-            .unwrap_or_else(|e| panic!("sqlite mem failed: {e}"));
-        let cp = eng.checkpoint(clock.now_ms());
-        assert!(sqlite.save_checkpoint(&cp).is_ok());
-        assert_eq!(sqlite.event_count().unwrap_or(0), 2);
-        let loaded = sqlite.load_latest_strict().unwrap_or(None);
-        assert!(loaded.is_some());
+        #[cfg(feature = "sqlite")]
+        {
+            let mut sqlite = SqliteCausalStore::open_in_memory()
+                .unwrap_or_else(|e| panic!("sqlite mem failed: {e}"));
+            let cp = eng.checkpoint(clock.now_ms());
+            assert!(sqlite.save_checkpoint(&cp).is_ok());
+            assert_eq!(sqlite.event_count().unwrap_or(0), 2);
+            let loaded = sqlite.load_latest_strict().unwrap_or(None);
+            assert!(loaded.is_some());
 
-        let mut rec = BridgeRecoveryProtocol::new(60_000);
-        assert!(rec.begin_halt(clock.now_ms() + 100).is_ok());
-        if let Some(lcp) = loaded {
-            assert!(rec.restore_checkpoint(lcp, clock.now_ms() + 100).is_ok());
+            let mut rec = BridgeRecoveryProtocol::new(60_000);
+            assert!(rec.begin_halt(clock.now_ms() + 100).is_ok());
+            if let Some(lcp) = loaded {
+                assert!(rec.restore_checkpoint(lcp, clock.now_ms() + 100).is_ok());
+            }
+            let reg_bad = rec.reregister_agent(&AgentReregister {
+                agent_id: "agent-a".into(),
+                last_sequence: 1,
+            });
+            assert!(!reg_bad.accepted);
+            let reg_ok = rec.reregister_agent(&AgentReregister {
+                agent_id: "agent-a".into(),
+                last_sequence: 2,
+            });
+            assert!(reg_ok.accepted);
+            assert!(rec.verify_and_resume().is_ok());
         }
-        let reg_bad = rec.reregister_agent(&AgentReregister {
-            agent_id: "agent-a".into(),
-            last_sequence: 1,
-        });
-        assert!(!reg_bad.accepted);
-        let reg_ok = rec.reregister_agent(&AgentReregister {
-            agent_id: "agent-a".into(),
-            last_sequence: 2,
-        });
-        assert!(reg_ok.accepted);
-        assert!(rec.verify_and_resume().is_ok());
     }
 }

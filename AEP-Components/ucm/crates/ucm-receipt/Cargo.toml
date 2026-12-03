@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 aep-ucm-core = { path = "../ucm-core" }
-aep-lattice-crypto = { path = "../../../lattice-crypto/crate" }
+aep-lattice-crypto = { path = "../../../lattice-crypto/crate", default-features = false }
 serde_json.workspace = true
 thiserror.workspace = true
 hex.workspace = true

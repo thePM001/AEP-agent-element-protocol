@@ -7,13 +7,22 @@ authors.workspace = true
 repository.workspace = true
 description = "Linear-time Rust content scanner engine, canonical normalizer, redactor and streaming window for AEP 2.9"
 
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
+[[bin]]
+name = "aep-scanners"
+path = "src/bin/aep-scanners.rs"
+required-features = ["cli"]
+
 [lints]
 workspace = true
 
 [dependencies]
 aho-corasick.workspace = true
 base64.workspace = true
-clap.workspace = true
+clap = { workspace = true, optional = true }
 hex.workspace = true
 regex.workspace = true
 serde = { workspace = true }

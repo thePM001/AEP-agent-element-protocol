@@ -9,7 +9,9 @@ description = "Standalone dynAEP 2.0 component. Action Lattice filter, Hybrid Lo
 publish = false
 
 [features]
-default = []
+default = ["sqlite"]
+# Durable SQLite WAL causal store (native hosts; omitted on wasm32 targets).
+sqlite = ["dep:rusqlite"]
 # Opt-in ONNX GLiNER-2 / GLiNER2.5-Decide artifact verifier and native runner bridge.
 onnx-gliner2 = []
 
@@ -20,13 +22,14 @@ path = "src/lib.rs"
 [[bin]]
 name = "aep-dynaep"
 path = "src/main.rs"
+required-features = ["sqlite"]
 
 [dependencies]
 aep-kernel-types = { path = "../../kernel-types/crate" }
 aep-lattice-memory-core = { path = "../../lattice-memory/core" }
 hex = { workspace = true }
 regex = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = "0.9"

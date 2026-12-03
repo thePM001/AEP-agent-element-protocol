@@ -23,18 +23,28 @@
 //! A tunnel is streamed in both directions and never buffered. Every request leaves
 //! one event, allowed or denied, for the audit log.
 
+#[cfg(unix)]
 use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
+use std::net::{Shutdown, TcpStream};
+use std::net::{SocketAddr, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+#[cfg(unix)]
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use aep_caw_policy::route::{decide, DenyReason, PlanRoute, RouteDecision, Scheme};
-use aep_egress_address::{check_resolved, EgressPolicy};
+#[cfg(unix)]
+use aep_egress_address::check_resolved;
+use aep_egress_address::EgressPolicy;
 
 /// Largest request head the proxy reads.
 pub const MAX_HEAD_BYTES: usize = 16 * 1024;
@@ -139,6 +149,7 @@ impl Refusal {
         )
     }
 
+    #[cfg(unix)]
     fn detail(&self) -> String {
         match self {
             Self::Malformed(text) | Self::Lookup(text) | Self::Address(text) | Self::Dial(text) => {
@@ -152,6 +163,7 @@ impl Refusal {
         }
     }
 
+    #[cfg(unix)]
     fn status(&self) -> &'static str {
         match self {
             Self::Malformed(_) => "400 Bad Request",
@@ -184,7 +196,23 @@ struct Request {
     host: String,
     port: u16,
     /// For plain HTTP: the head to send to the destination, in origin form.
+    #[cfg_attr(not(unix), allow(dead_code))]
     forward_head: Option<Vec<u8>>,
+}
+
+/// Pure policy decision over a raw HTTP proxy request head with zero socket I/O.
+pub fn judge_request_head(
+    routes: &[PlanRoute],
+    head: &[u8],
+) -> Result<(Scheme, String, u16, String), Refusal> {
+    let request = parse_head(head)?;
+    match decide(routes, request.scheme, &request.host, request.port) {
+        RouteDecision::Allow { route, host } => Ok((request.scheme, host, request.port, route)),
+        RouteDecision::Deny(DenyReason::NoRoute) => Err(Refusal::NoRoute),
+        RouteDecision::Deny(DenyReason::DenyRoute(name)) => Err(Refusal::DenyRoute(name)),
+        RouteDecision::Deny(DenyReason::AddressLiteral) => Err(Refusal::AddressLiteral),
+        RouteDecision::Deny(DenyReason::InvalidHost) => Err(Refusal::InvalidHost),
+    }
 }
 
 fn malformed(text: &str) -> Refusal {
@@ -324,6 +352,7 @@ fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
 }
 
 /// Reads until the end of the request head. Returns the head and what came after it.
+#[cfg(unix)]
 fn read_head(stream: &mut UnixStream) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];
@@ -348,6 +377,7 @@ fn read_head(stream: &mut UnixStream) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
 
 /// Judges a request and dials its destination. Returns the route, the stream and
 /// the dialed address.
+#[cfg(unix)]
 fn admit(
     config: &ProxyConfig,
     request: &Request,
@@ -375,6 +405,7 @@ fn admit(
     Err(Refusal::Dial(last))
 }
 
+#[cfg(unix)]
 fn refuse(stream: &mut UnixStream, refusal: &Refusal) {
     let body = format!("aep-caw egress: {}: {}\n", refusal.name(), refusal.detail());
     let reply = format!(
@@ -388,6 +419,7 @@ fn refuse(stream: &mut UnixStream, refusal: &Refusal) {
 
 /// Copies both directions until both sides are done. Nothing is kept in memory
 /// beyond one chunk.
+#[cfg(unix)]
 fn relay(client: UnixStream, upstream: TcpStream) {
     let (Ok(mut client_read), Ok(mut upstream_write)) = (client.try_clone(), upstream.try_clone())
     else {
@@ -403,6 +435,7 @@ fn relay(client: UnixStream, upstream: TcpStream) {
     let _ = up.join();
 }
 
+#[cfg(unix)]
 fn serve(config: &ProxyConfig, mut client: UnixStream, events: &Sender<EgressEvent>) {
     let _ = client.set_read_timeout(Some(config.idle_timeout));
     let _ = client.set_write_timeout(Some(config.idle_timeout));
@@ -454,6 +487,7 @@ fn serve(config: &ProxyConfig, mut client: UnixStream, events: &Sender<EgressEve
 }
 
 /// Why the proxy cannot serve its socket.
+#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
 pub enum ProxyError {
     /// The socket cannot be bound.
@@ -467,6 +501,7 @@ pub enum ProxyError {
 }
 
 /// A running proxy on one Unix socket.
+#[cfg(unix)]
 pub struct EgressProxy {
     path: PathBuf,
     stop: Arc<AtomicBool>,
@@ -475,10 +510,12 @@ pub struct EgressProxy {
     events: Receiver<EgressEvent>,
 }
 
+#[cfg(unix)]
 struct ConnPermit {
     active: Arc<AtomicUsize>,
 }
 
+#[cfg(unix)]
 impl ConnPermit {
     fn try_acquire(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
         let cap = limit.max(1);
@@ -493,12 +530,14 @@ impl ConnPermit {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ConnPermit {
     fn drop(&mut self) {
         self.active.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
+#[cfg(unix)]
 impl EgressProxy {
     /// Binds the socket at `path` and serves it until [`EgressProxy::finish`].
     /// The path must not exist yet.

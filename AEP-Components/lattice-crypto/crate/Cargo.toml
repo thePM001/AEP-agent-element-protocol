@@ -5,9 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
 [[bin]]
 name = "aep-ml-dsa"
 path = "src/bin/aep_ml_dsa.rs"
+required-features = ["cli"]
 
 [dependencies]
 serde.workspace = true
@@ -21,7 +26,7 @@ hkdf = "0.12"
 ml-kem.workspace = true
 ml-dsa.workspace = true
 base64.workspace = true
-clap.workspace = true
+clap = { workspace = true, optional = true }
 zeroize = "1"
 
 [lints]
