@@ -51,6 +51,8 @@ members = [
     "AEP-Components/wall-set-backpressure/crate",
     "AEP-Components/dock-post-beat-collect/crate",
     "AEP-Components/dock-transport/crate",
+    "AEP-Components/dock-anchor/crate",
+    "AEP-Components/module-stage/crate",
     # The one source check: every crate that reads Rust source to prove a rule reads it here.
     "AEP-Components/source-check/crate",
     "AEP-Components/tla",

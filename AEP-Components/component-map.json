@@ -18,7 +18,9 @@
         "AEP-Components/kernel-types",
         "AEP-Components/live-entry",
         "AEP-Components/one-live-evaluation",
-        "AEP-Components/wall-set-backpressure"
+        "AEP-Components/wall-set-backpressure",
+        "AEP-Components/dock-anchor",
+        "AEP-Components/module-stage"
       ],
       "readiness_level": "Active - Hardening",
       "readiness_percent": 80,

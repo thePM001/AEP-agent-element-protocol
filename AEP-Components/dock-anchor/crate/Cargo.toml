@@ -1,0 +1,24 @@
+[package]
+name = "aep-dock-anchor"
+description = "Local 0o600 atomic HMAC-SHA256 rollback, same-revision fork, missing-head and monotonic clock anchor for AEP 2.9"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+hex.workspace = true
+hmac = "0.12"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6"
+thiserror.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

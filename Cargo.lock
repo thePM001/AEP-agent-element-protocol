@@ -276,6 +276,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-dock-anchor"
+version = "2.9.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "aep-dock-line-reader"
 version = "0.1.0"
 dependencies = [
@@ -543,6 +558,8 @@ dependencies = [
  "aes-gcm",
  "base64",
  "clap",
+ "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "hex",
  "hkdf",
  "ml-dsa",
@@ -621,6 +638,22 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "aep-module-stage"
+version = "2.9.0"
+dependencies = [
+ "aep-dock-anchor",
+ "aep-lattice-crypto",
+ "hex",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

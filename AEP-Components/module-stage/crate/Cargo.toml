@@ -1,0 +1,25 @@
+[package]
+name = "aep-module-stage"
+description = "Isolated .staging/ inert candidate staging, Data Dock port 8413 shadow replay and grant-purging recovery (Kavrix ADR 0002)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+aep-dock-anchor = { path = "../../dock-anchor/crate" }
+aep-lattice-crypto = { path = "../../lattice-crypto/crate", default-features = false }
+hex.workspace = true
+hmac = "0.12"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6"
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

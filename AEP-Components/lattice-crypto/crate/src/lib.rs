@@ -23,6 +23,13 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroize;
 
+pub mod v2;
+pub use v2::{
+    encode_canonical_aad, kem_keypair_from_seed, open_v2, seal_v2, sign_keypair_from_seed,
+    CartridgeKeyAad, PQEncryptedCapsuleV2, ScopedCapsuleAad, CANONICAL_AAD_DOMAIN,
+    CAPSULE_SIG_DOMAIN_V2, PROFILE_V2,
+};
+
 /// Lattice channel crypto profile label for envelope interop.
 pub const PROFILE: &str = "aep-lattice-channel-v1";
 pub const KEM_LABEL: &str = "ML-KEM-768";
