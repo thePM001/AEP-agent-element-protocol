@@ -27,9 +27,9 @@ const FALLBACK_RESOLVED_RE =
 const CARGO_PYPI_RE =
   /(?:build\s*=\s*"build\.rs"|git\s*=\s*"(?:https?|ssh|git):\/\/[^"]+"|\bcmdclass\s*=\s*\{[^}]{0,256}(?:install|develop))/gi;
 
-const SHARED_SUPPLY_CHAIN_RULES = scanRulesForClass("supply-chain").filter(
-  (r) => r.default_severity === "hard",
-);
+const SHARED_SUPPLY_CHAIN_RULES = scanRulesForClass("supply-chain")
+  .filter((r) => r.default_severity === "hard")
+  .map((rule) => ({ rule, pattern: compileRulePattern(rule) }));
 
 function isNonStandardRegistry(url: string): boolean {
   const lower = url.toLowerCase();
@@ -124,9 +124,9 @@ export class SupplyChainScanner implements Scanner {
 
     // 2. Fragment fallback for non-standalone JSON snippets inside prose/logs.
     if (!parsedJson) {
-      const hookRe = new RegExp(FALLBACK_HOOK_RE.source, FALLBACK_HOOK_RE.flags);
+      FALLBACK_HOOK_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
-      while ((m = hookRe.exec(content)) !== null) {
+      while ((m = FALLBACK_HOOK_RE.exec(content)) !== null) {
         const hook = m[1] ?? "install";
         const body = (m[2] ?? "").replace(/\\"/g, '"');
         if (SUSPICIOUS_SCRIPT_RE.test(body)) {
@@ -141,9 +141,9 @@ export class SupplyChainScanner implements Scanner {
         }
       }
 
-      const regRe = new RegExp(FALLBACK_RESOLVED_RE.source, FALLBACK_RESOLVED_RE.flags);
+      FALLBACK_RESOLVED_RE.lastIndex = 0;
       let rm: RegExpExecArray | null;
-      while ((rm = regRe.exec(content)) !== null) {
+      while ((rm = FALLBACK_RESOLVED_RE.exec(content)) !== null) {
         const resolved = rm[1] ?? "";
         if (isNonStandardRegistry(resolved)) {
           findings.push({
@@ -159,8 +159,8 @@ export class SupplyChainScanner implements Scanner {
     }
 
     // 3. Shared scan-rule-table supply-chain rules (piped curl|sh, git+ssh resolved).
-    for (const rule of SHARED_SUPPLY_CHAIN_RULES) {
-      const pattern = compileRulePattern(rule);
+    for (const { rule, pattern } of SHARED_SUPPLY_CHAIN_RULES) {
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {
@@ -179,9 +179,9 @@ export class SupplyChainScanner implements Scanner {
     }
 
     // 4. Cargo / PyPI build-time execution hooks.
-    const cpRe = new RegExp(CARGO_PYPI_RE.source, CARGO_PYPI_RE.flags);
+    CARGO_PYPI_RE.lastIndex = 0;
     let cm: RegExpExecArray | null;
-    while ((cm = cpRe.exec(content)) !== null) {
+    while ((cm = CARGO_PYPI_RE.exec(content)) !== null) {
       findings.push({
         scanner: this.name,
         severity: this.severity,

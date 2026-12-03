@@ -7,7 +7,10 @@ import type { Finding, Scanner, ScannerConfig } from "./types.js";
 import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
 import { redactPiiMatch } from "./redact.js";
 
-const PII_RULES = scanRulesForClass("pii");
+const PII_RULES = scanRulesForClass("pii").map((rule) => ({
+  rule,
+  pattern: compileRulePattern(rule),
+}));
 
 function luhnCheck(num: string): boolean {
   const digits = num.replace(/\D/g, "");
@@ -57,9 +60,9 @@ export class PIIScanner implements Scanner {
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
-    for (const rule of PII_RULES) {
+    for (const { rule, pattern } of PII_RULES) {
       if (rule.id === "email" && !content.includes("@")) continue;
-      const pattern = compileRulePattern(rule);
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {

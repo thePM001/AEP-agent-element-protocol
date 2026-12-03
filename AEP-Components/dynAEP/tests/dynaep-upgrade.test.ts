@@ -24,6 +24,13 @@ import {
   restoreAll,
 } from "./support/fakes.js";
 
+async function waitUntil(pred: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!pred() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   return new ReadableStream<Uint8Array>({
@@ -445,7 +452,7 @@ describe("dynAEP bridge upgrade", () => {
     });
     adapter.onEvent((e) => events.push(e));
     await adapter.start();
-    await new Promise((r) => setTimeout(r, 40));
+    await waitUntil(() => events.length >= 2 && fake.calls.length >= 2);
     await adapter.stop();
 
     expect(events).toHaveLength(2);
@@ -473,10 +480,12 @@ describe("dynAEP bridge upgrade", () => {
     });
     adapter.onEvent((e) => events.push(e));
     await adapter.start();
-    await new Promise((r) => setTimeout(r, 45));
+    await waitUntil(() => fake.calls.length >= 4 && events.length >= 2);
+    await new Promise((r) => setTimeout(r, 15));
     await adapter.stop();
 
     // Only two unique transitions (1->2 and 2->1); second 1->2 is deduplicated.
+    expect(fake.calls.length).toBeGreaterThanOrEqual(4);
     expect(events).toHaveLength(2);
   });
 

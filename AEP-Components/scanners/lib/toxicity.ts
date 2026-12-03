@@ -18,21 +18,22 @@ function escapeRegexLiteral(word: string): string {
 export class ToxicityScanner implements Scanner {
   name = "toxicity";
   private severity: ViolationSeverity;
-  private customWords: string[];
+  private customPatterns: RegExp[];
 
   constructor(config?: Partial<ToxicityScannerConfig>) {
     this.severity = config?.severity ?? "soft";
-    this.customWords = (config?.custom_words ?? []).filter((w) => w.trim().length > 0);
+    this.customPatterns = (config?.custom_words ?? [])
+      .map((w) => w.trim())
+      .filter((w) => w.length > 0)
+      .map((trimmed) => new RegExp(`\\b${escapeRegexLiteral(trimmed)}\\b`, "gi"));
   }
 
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
     // Check custom word list with word boundaries so substrings never false-positive.
-    for (const word of this.customWords) {
-      const trimmed = word.trim();
-      if (!trimmed) continue;
-      const pattern = new RegExp(`\\b${escapeRegexLiteral(trimmed)}\\b`, "gi");
+    for (const pattern of this.customPatterns) {
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {
@@ -50,8 +51,8 @@ export class ToxicityScanner implements Scanner {
     }
 
     // Check directed threat patterns.
-    for (const template of DEFAULT_THREAT_PATTERNS) {
-      const pattern = new RegExp(template.source, template.flags);
+    for (const pattern of DEFAULT_THREAT_PATTERNS) {
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {

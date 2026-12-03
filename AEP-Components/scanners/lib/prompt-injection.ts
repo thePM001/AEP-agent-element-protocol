@@ -4,7 +4,10 @@
 import type { Scanner, Finding, ScannerConfig } from "./types.js";
 import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
 
-const PROMPT_INJECTION_RULES = scanRulesForClass("prompt-injection");
+const PROMPT_INJECTION_RULES = scanRulesForClass("prompt-injection").map((rule) => ({
+  rule,
+  pattern: compileRulePattern(rule),
+}));
 
 export class PromptInjectionScanner implements Scanner {
   name = "prompt-injection";
@@ -16,8 +19,8 @@ export class PromptInjectionScanner implements Scanner {
 
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
-    for (const rule of PROMPT_INJECTION_RULES) {
-      const pattern = compileRulePattern(rule);
+    for (const { rule, pattern } of PROMPT_INJECTION_RULES) {
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {

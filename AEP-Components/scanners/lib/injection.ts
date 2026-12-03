@@ -5,7 +5,10 @@
 import type { Finding, Scanner, ScannerConfig } from "./types.js";
 import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
 
-const INJECTION_RULES = scanRulesForClass("injection");
+const INJECTION_RULES = scanRulesForClass("injection").map((rule) => ({
+  rule,
+  pattern: compileRulePattern(rule),
+}));
 
 /**
  * BM-16: heuristic denylist only - combine with DENY-on-miss policy walls.
@@ -23,8 +26,8 @@ export class InjectionScanner implements Scanner {
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
-    for (const rule of INJECTION_RULES) {
-      const pattern = compileRulePattern(rule);
+    for (const { rule, pattern } of INJECTION_RULES) {
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {

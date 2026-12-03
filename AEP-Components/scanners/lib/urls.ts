@@ -103,9 +103,9 @@ export class URLScanner implements Scanner {
     const findings: Finding[] = [];
 
     // 1. Standard HTTP(S) URLs
-    const urlRe = new RegExp(URL_PATTERN.source, URL_PATTERN.flags);
+    URL_PATTERN.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = urlRe.exec(content)) !== null) {
+    while ((match = URL_PATTERN.exec(content)) !== null) {
       const domain = extractDomain(match[0]);
       const finding = this.evaluateURL(match[0], match.index, domain);
       if (finding) {
@@ -114,9 +114,9 @@ export class URLScanner implements Scanner {
     }
 
     // 2. Dangerous non-HTTP schemes
-    const schemeRe = new RegExp(DANGEROUS_SCHEME_PATTERN.source, DANGEROUS_SCHEME_PATTERN.flags);
+    DANGEROUS_SCHEME_PATTERN.lastIndex = 0;
     let schemeMatch: RegExpExecArray | null;
-    while ((schemeMatch = schemeRe.exec(content)) !== null) {
+    while ((schemeMatch = DANGEROUS_SCHEME_PATTERN.exec(content)) !== null) {
       findings.push({
         scanner: this.name,
         severity: "hard",
@@ -130,9 +130,9 @@ export class URLScanner implements Scanner {
     const lower = content.toLowerCase();
     for (const { pattern, name, needle } of OBFUSCATED_PATTERNS) {
       if (!lower.includes(needle)) continue;
-      const obfRe = new RegExp(pattern.source, pattern.flags);
+      pattern.lastIndex = 0;
       let obfMatch: RegExpExecArray | null;
-      while ((obfMatch = obfRe.exec(content)) !== null) {
+      while ((obfMatch = pattern.exec(content)) !== null) {
         findings.push({
           scanner: this.name,
           severity: this.severity,

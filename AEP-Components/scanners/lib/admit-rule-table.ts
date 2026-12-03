@@ -28,7 +28,7 @@ export const SCAN_RULE_TABLE_VERSION = 2;
 export const SCAN_RULE_TABLE_SOURCE = "AEP-Components/scanners/rules/scan-rule-table.json";
 
 export const SCAN_RULES: ScanRule[] = [
-  {"id":"email","class":"pii","category":"pii:email","default_severity":"hard","redact":"pii","sensitivity_weight":8,"ts":{"pattern":"[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9-]{1,63}(?:\\.[a-zA-Z0-9-]{1,63}){0,6}\\.[a-zA-Z]{2,24}","flags":"g"},"admit":{"kind":"email"}},
+  {"id":"email","class":"pii","category":"pii:email","default_severity":"hard","redact":"pii","sensitivity_weight":8,"ts":{"pattern":"\\b[a-zA-Z0-9_][a-zA-Z0-9._%+-]{0,63}@[a-zA-Z0-9-]{1,63}(?:\\.[a-zA-Z0-9-]{1,63}){0,6}\\.[a-zA-Z]{2,24}\\b","flags":"g"},"admit":{"kind":"email"}},
   {"id":"phone","class":"pii","category":"pii:phone","default_severity":"hard","redact":"pii","sensitivity_weight":8,"ts":{"pattern":"(?:\\+?1[-.\\s])?(?:\\([2-9]\\d{2}\\)|\\b[2-9]\\d{2})[-.\\s]?\\d{3}[-.\\s]?\\d{4}\\b","flags":"g"},"admit":{"kind":"phone"}},
   {"id":"credit_card","class":"pii","category":"pii:credit_card","default_severity":"hard","redact":"pii","sensitivity_weight":10,"ts":{"pattern":"\\b(?:\\d{4}[-\\s]?){3}\\d{1,4}\\b","flags":"g"},"admit":{"kind":"luhn"}},
   {"id":"ssn","class":"pii","category":"pii:national_id","default_severity":"hard","redact":"pii","sensitivity_weight":10,"ts":{"pattern":"\\b\\d{3}-\\d{2}-\\d{4}\\b","flags":"g"},"admit":{"kind":"ssn"}},

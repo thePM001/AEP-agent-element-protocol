@@ -147,7 +147,7 @@ fn compile_matcher(spec: &Value) -> CompiledMatcher {
     let ci = spec.get("ci").and_then(Value::as_bool).unwrap_or(false);
     match kind {
         "email" => CompiledMatcher::Email(LazyRegex::new(
-            r"[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9-]{1,63}(?:\.[a-zA-Z0-9-]{1,63}){0,6}\.[a-zA-Z]{2,24}",
+            r"\b[a-zA-Z0-9_][a-zA-Z0-9._%+-]{0,63}@[a-zA-Z0-9-]{1,63}(?:\.[a-zA-Z0-9-]{1,63}){0,6}\.[a-zA-Z]{2,24}\b",
             false,
         )),
         "phone" => CompiledMatcher::Phone(LazyRegex::new(

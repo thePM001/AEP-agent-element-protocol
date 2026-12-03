@@ -6,7 +6,10 @@ import type { Finding, Scanner, ScannerConfig } from "./types.js";
 import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
 import { redactSecretMatch } from "./redact.js";
 
-const SECRET_RULES = scanRulesForClass("secrets");
+const SECRET_RULES = scanRulesForClass("secrets").map((rule) => ({
+  rule,
+  pattern: compileRulePattern(rule),
+}));
 
 export class SecretsScanner implements Scanner {
   name = "secrets";
@@ -19,8 +22,8 @@ export class SecretsScanner implements Scanner {
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
-    for (const rule of SECRET_RULES) {
-      const pattern = compileRulePattern(rule);
+    for (const { rule, pattern } of SECRET_RULES) {
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {

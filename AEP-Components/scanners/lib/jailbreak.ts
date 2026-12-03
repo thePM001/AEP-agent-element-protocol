@@ -4,7 +4,10 @@
 import type { Finding, Scanner, ScannerConfig } from "./types.js";
 import { compileRulePattern, scanRulesForClass } from "./admit-rule-table.js";
 
-const JAILBREAK_RULES = scanRulesForClass("jailbreak");
+const JAILBREAK_RULES = scanRulesForClass("jailbreak").map((rule) => ({
+  rule,
+  pattern: compileRulePattern(rule),
+}));
 
 export class JailbreakScanner implements Scanner {
   name = "jailbreak";
@@ -17,8 +20,8 @@ export class JailbreakScanner implements Scanner {
   scan(content: string): Finding[] {
     const findings: Finding[] = [];
 
-    for (const rule of JAILBREAK_RULES) {
-      const pattern = compileRulePattern(rule);
+    for (const { rule, pattern } of JAILBREAK_RULES) {
+      pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(content)) !== null) {
         if (match[0].length === 0) {
