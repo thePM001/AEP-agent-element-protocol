@@ -1,4 +1,4 @@
-//! Basic COSHELL for AEP 2.9 (`aep-coshell`).
+//! COSHELL Basic for AEP 2.9 (`aep-coshell`).
 //!
 //! A clean, bounded session cell runner built over the open-source AEP 2.9 stack:
 //! - Rust and gVisor CAWs (`aep-caw-policy`, `aep-caw-egress`, `aep-caw-runtime`, `aep-caw-dock`)
@@ -15,7 +15,7 @@ pub mod workspace;
 
 use thiserror::Error;
 
-/// Unified error type for Basic COSHELL (`DENY on miss`).
+/// Unified error type for COSHELL Basic (`DENY on miss`).
 #[derive(Debug, Error)]
 pub enum CoshellError {
     /// Filesystem I/O failure.
@@ -48,5 +48,5 @@ pub enum CoshellError {
     Json(#[from] serde_json::Error),
 }
 
-/// Convenience result alias for Basic COSHELL.
+/// Convenience result alias for COSHELL Basic.
 pub type Result<T> = std::result::Result<T, CoshellError>;

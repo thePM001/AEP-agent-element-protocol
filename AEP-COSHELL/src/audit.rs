@@ -1,4 +1,4 @@
-//! Hash-chained local session audit log for Basic COSHELL.
+//! Hash-chained local session audit log for COSHELL Basic.
 //!
 //! Every event line carries the SHA-256 hash of the previous line (`prev_hash`)
 //! and its own canonical `entry_hash`. Editing, deleting or reordering any line

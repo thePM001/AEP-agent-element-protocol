@@ -1,4 +1,4 @@
-//! Embedded dynAEP 2.0 action lattice, temporal authority and causal ordering for Basic COSHELL.
+//! Embedded dynAEP 2.0 action lattice, temporal authority and causal ordering for COSHELL Basic.
 //!
 //! Every cell owns an isolated `DynAepEngine` plus `CausalOrderingEngine` with
 //! `VectorClock` tracking so parent closure, temporal bounds and multi-cell order
@@ -55,7 +55,7 @@ fn make_node(action_path: &str, parents: Vec<&str>, agent_id: &str) -> LatticeNo
     }
 }
 
-/// Builds the default Basic COSHELL action lattice for one agent.
+/// Builds the default COSHELL Basic action lattice for one agent.
 ///
 /// Parent closure order:
 /// - `coshell:cell:spawn` (root)

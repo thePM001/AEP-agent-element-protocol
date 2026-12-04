@@ -362,7 +362,7 @@
     },
     {
       "folder": "AEP-COSHELL",
-      "role": "Basic COSHELL bounded session cell runner built over Rust and gVisor CAWs, AEP Base Node admission, embedded dynAEP 2.0 and AEP Workspaces."
+      "role": "COSHELL Basic bounded session cell runner built over Rust and gVisor CAWs, AEP Base Node admission, embedded dynAEP 2.0 and AEP Workspaces."
     }
   ],
   "readiness_attribution": "Estimated by Gemini 4 Neon on 29.11.2026 (01-18) and 30.11.2026 (19-20)"

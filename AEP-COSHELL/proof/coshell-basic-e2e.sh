@@ -46,4 +46,4 @@ echo "[coshell-e2e] 6. terminate cell cleanly..."
 echo "[coshell-e2e] 7. verify SHA-256 hash-chained audit log..."
 "$BIN" audit-verify --state "$STATE_DIR" --cell cell-e2e | grep -q '"verified_entries": 3'
 
-echo "[coshell-e2e] PASS: all Basic COSHELL e2e checks succeeded"
+echo "[coshell-e2e] PASS: all COSHELL Basic e2e checks succeeded"

@@ -71,7 +71,7 @@ members = [
     "AEP-CAWs-RustGvisor/aep-caw-init",
     # Default generic AEP Workspaces orchestrator harmonized with EDEs and CAWs.
     "AEP-Workspaces/crate",
-    # Basic COSHELL: bounded agent session cells built over Rust and gVisor CAWs, Base Node, dynAEP 2.0 and AEP Workspaces.
+    # COSHELL Basic: bounded agent session cells built over Rust and gVisor CAWs, Base Node, dynAEP 2.0 and AEP Workspaces.
     "AEP-COSHELL",
     # WebAssembly Component Model (wasm32-wasip2) kernel components and differential host.
     "AEP-Components/wasm-components/admit",

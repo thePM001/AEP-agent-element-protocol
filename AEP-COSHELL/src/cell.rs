@@ -1,4 +1,4 @@
-//! Minimal bounded session cell manager for Basic COSHELL.
+//! Minimal bounded session cell manager for COSHELL Basic.
 //!
 //! Coordinates cell lifecycle (`spawn`, `exec`, `deliver`, `status`, `terminate`)
 //! across `workspace`, `dynaep`, `caw` and `audit` with clean teardown guarantees.
@@ -17,7 +17,7 @@ use crate::dynaep::{
 use crate::workspace::{validate_and_bind_workspace, validate_cell_id, WorkspaceBinding};
 use crate::{CoshellError, Result};
 
-/// Lifecycle phase of a bounded Basic COSHELL session cell.
+/// Lifecycle phase of a bounded COSHELL Basic session cell.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CellPhase {
@@ -27,7 +27,7 @@ pub enum CellPhase {
     Terminated,
 }
 
-/// Persisted manifest for one Basic COSHELL session cell.
+/// Persisted manifest for one COSHELL Basic session cell.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CellRecord {
     /// Stable cell identifier (validated with `aep-workspaces`).
@@ -71,7 +71,7 @@ pub struct DeliveryReceipt {
     pub audit_seq: u64,
 }
 
-/// Options for spawning a new Basic COSHELL cell.
+/// Options for spawning a new COSHELL Basic cell.
 #[derive(Debug, Clone)]
 pub struct SpawnOptions {
     /// Unique cell identifier.
@@ -90,7 +90,7 @@ pub struct SpawnOptions {
     pub caw_vars: Vec<(String, String)>,
 }
 
-/// Manages bounded Basic COSHELL session cells rooted at `state_root`.
+/// Manages bounded COSHELL Basic session cells rooted at `state_root`.
 #[derive(Debug, Clone)]
 pub struct CellManager {
     state_root: PathBuf,

@@ -159,6 +159,15 @@ docker compose -f docker-compose.public.yml exec aep aep init claude-code
 docker compose -f docker-compose.public.yml exec aep aep init cursor
 ```
 
+### COSHELL Basic (`aep-coshell`)
+
+AEP 2.9 ships **COSHELL Basic** ([`AEP-COSHELL/`](AEP-COSHELL/), [README](AEP-COSHELL/README.md)), a bounded Apache-2.0 session cell runner that unites the Rust and gVisor CAW (11), AEP Base Node kernel dock admission (01) plus Scanners (12), embedded dynAEP 2.0 (07) and AEP Workspaces (19) into one single-shot CLI (spawn, exec, deliver, status, terminate, audit-verify and doctor) with SHA-256 hash-chained local audit logs. Adding `docker-compose.caw.yml` enables `COSHELL=1` alongside `CAW=1`. You can also test it from source:
+
+```bash
+cargo test -p aep-coshell
+bash AEP-COSHELL/proof/coshell-basic-e2e.sh
+```
+
 ### Local development (source build)
 
 ```bash
@@ -434,13 +443,13 @@ flowchart LR
 
 **What it is:** CAWs (Containerized Agentic Workflows) are the sandboxes on the host in which an agent process runs. A CAW confines the shell commands, files, network connections and processes of the agent under the written policy.
 
-**What ships in 2.9:** The Rust CAW. The program `aep-caw` runs every agent command inside gVisor (`runsc`, systrap platform) as a user that is not root, after the kernel dock of the Base Node admitted a sealed ping. Profiles, egress policies and toolsets are written in GAP (06). Every denied file, program or destination is an event in a hash chained audit log. The Go CAW of earlier releases is retired. The CI job `caw-gvisor` proves the sandbox on a GitHub runner and `THREAT_MODEL.md` Layer 4 names the check behind every claim.
+**What ships in 2.9:** The Rust CAW plus **COSHELL Basic** (`aep-coshell`). The program `aep-caw` runs every agent command inside gVisor (`runsc`, systrap platform) as a user that is not root, after the kernel dock of the Base Node admitted a sealed ping. Profiles, egress policies and toolsets are written in GAP (06). Every denied file, program or destination is an event in a hash chained audit log. COSHELL Basic wraps the Rust CAW with bounded session cell management, workspace boundary verification, embedded dynAEP 2.0 parent closure and SHA-256 hash-chained session audit logs. The Go CAW of earlier releases is retired. The CI job `caw-gvisor` proves the sandbox on a GitHub runner and `THREAT_MODEL.md` Layer 4 names the check behind every claim.
 
 **Readiness vs plan:** Active - Hardening (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rootless Rust gVisor sandbox, pinned rootfs, DNS-pinned egress and hash-chained audit are live; full command authorization at the kernel dock, read-only egress socket mount, file masks, HTTP proxy hardening, memory/CPU rlimits and intercept/mcp-security wiring remain open.
 
-**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus [`AEP-COSHELL/`](AEP-COSHELL/) for the Basic COSHELL bounded session cell runner (`aep-coshell`), `AEP-Components/isolation/`, `AEP-Components/intercept/` / `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
+**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus [`AEP-COSHELL/`](AEP-COSHELL/) for the **COSHELL Basic** bounded session cell runner (`aep-coshell`, [README](AEP-COSHELL/README.md)), `AEP-Components/isolation/`, `AEP-Components/intercept/` / `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
 
-**Run and test:** Install the pinned gVisor once with `sudo bash AEP-CAWs-RustGvisor/proof/install-runsc.sh`, then run `cargo test -p aep-caw-policy -p aep-caw-runtime -p aep-caw-egress -p aep-caw-dock`. The component README has every command: [`AEP-CAWs-RustGvisor/README.md`](AEP-CAWs-RustGvisor/README.md).
+**Run and test:** Install the pinned gVisor once with `sudo bash AEP-CAWs-RustGvisor/proof/install-runsc.sh`, then run `cargo test -p aep-caw-policy -p aep-caw-runtime -p aep-caw-egress -p aep-caw-dock -p aep-coshell` and `bash AEP-COSHELL/proof/coshell-basic-e2e.sh`. The component READMEs have every command: [`AEP-CAWs-RustGvisor/README.md`](AEP-CAWs-RustGvisor/README.md) and [`AEP-COSHELL/README.md`](AEP-COSHELL/README.md).
 
 ## 12 / Scanners
 

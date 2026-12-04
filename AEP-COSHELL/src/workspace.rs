@@ -1,4 +1,4 @@
-//! AEP Workspaces and EDE workspace boundary pairing for Basic COSHELL.
+//! AEP Workspaces and EDE workspace boundary pairing for COSHELL Basic.
 //!
 //! Ensures every cell workspace excludes `.git` metadata, credential directories
 //! (`.ssh`, `.gnupg`), private key files (`*.pem`, `*.key`) and symlinks so an

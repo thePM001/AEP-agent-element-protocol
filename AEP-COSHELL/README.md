@@ -1,10 +1,10 @@
-# Basic COSHELL (`aep-coshell`)
+# COSHELL Basic (`aep-coshell`)
 
 Status: reference. Stability: evolving.
 
 ## What it is
 
-Basic COSHELL (`aep-coshell`) is a bounded session cell runner built strictly on top of the open-source AEP 2.9 components:
+COSHELL Basic (`aep-coshell`) is a bounded session cell runner built strictly on top of the open-source AEP 2.9 components:
 
 - **Rust and gVisor CAWs (`AEP-CAWs-RustGvisor/`)**: creates isolated session sandboxes from GAP profiles, enforces deny-by-default egress via `aep-caw-egress` and runs each command inside its own gVisor `runsc` container.
 - **AEP Base Node admission (`AEP-Base-Node/` and `AEP-Components/scanners/`)**: gates every execution through `aep-caw-dock` sealed `root:ping` (`DENY on miss`) and scans commands plus delivered text artifacts with `aep-scanners`.
@@ -40,7 +40,7 @@ aep-coshell doctor       --state <dir> [--caw-data <dir>] [--base-node <dir>]
 
 ## Limits
 
-- Basic COSHELL does not run a network server, multi-tenant cluster or external memory database. Every CLI invocation is single-shot and stores local session state under `--state`.
+- COSHELL Basic does not run a network server, multi-tenant cluster or external memory database. Every CLI invocation is single-shot and stores local session state under `--state`.
 - Execution requires a configured `aep-caw` data directory with compiled GAP profiles, a pinned Linux amd64 gVisor `runsc` binary and a running AEP Base Node validation dock socket.
 
 ## Run and test

@@ -1,4 +1,4 @@
-//! Basic COSHELL CLI (`aep-coshell`) for AEP 2.9.
+//! COSHELL Basic CLI (`aep-coshell`) for AEP 2.9.
 //!
 //! ```text
 //! aep-coshell spawn        --state <dir> --cell <id> --agent <id> --profile <id> --workspace <dir> [--lane <name>] [--caw-data <dir>] [--var K=V]...

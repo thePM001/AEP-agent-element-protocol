@@ -1,6 +1,6 @@
 [package]
 name = "aep-coshell"
-description = "Basic COSHELL for AEP 2.9: bounded agent session cells built over Rust and gVisor CAWs, AEP Base Node admission, embedded dynAEP 2.0 and AEP Workspaces."
+description = "COSHELL Basic for AEP 2.9: bounded agent session cells built over Rust and gVisor CAWs, AEP Base Node admission, embedded dynAEP 2.0 and AEP Workspaces."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

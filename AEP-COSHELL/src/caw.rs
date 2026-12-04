@@ -1,4 +1,4 @@
-//! Rust and gVisor CAW plus Base Node dock admission for Basic COSHELL.
+//! Rust and gVisor CAW plus Base Node dock admission for COSHELL Basic.
 //!
 //! Wraps `aep-caw-policy`, `aep-caw-egress`, `aep-caw-runtime`, `aep-caw-dock`
 //! and `aep-scanners` so every command runs inside an isolated gVisor sandbox
