@@ -24,6 +24,7 @@ services:
   aep:
     environment:
       CAW: "1"
+      COSHELL: "1"
       CAW_PROFILES: "${CAW_PROFILES:-restricted coding-agent compiled-runtime agent-sandbox dev-multi-repo}"
     security_opt:
       - seccomp=unconfined

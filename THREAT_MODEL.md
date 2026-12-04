@@ -134,6 +134,7 @@ Out of scope: an attacker with root on the Base Node host, a compromised kernel 
 | CW-9 | A rule that a sandbox cannot express is applied in a weaker form. | The engine refuses the session and names the rule. | `AEP-CAWs-RustGvisor/aep-caw-policy/tests/plan.rs::a_decision_other_than_allow_or_deny_is_refused_with_its_rule`, `AEP-CAWs-RustGvisor/aep-caw-policy/tests/plan.rs::a_part_of_the_write_or_read_operations_is_refused` |
 | CW-10 | A secret of the caller reaches the command through the environment. | The environment of a command is built from nothing. | `AEP-CAWs-RustGvisor/aep-caw-runtime/src/bundle.rs::the_environment_is_built_from_nothing` |
 | CW-11 | A profile record is changed after the GAP compiler wrote it. | The record carries a sha256 digest and the engine refuses a record that does not match it. | `AEP-CAWs-RustGvisor/aep-caw-policy/tests/record.rs::one_changed_character_breaks_the_digest` |
+| CW-12 | A Basic COSHELL cell workspace exposes `.git` metadata or private keys or delivers artifacts before execution. | `aep-coshell` refuses forbidden workspace entries and symlinks, enforces embedded `aep-dynaep` parent closure and chains every audit record with SHA-256. | `AEP-COSHELL/src/workspace.rs::rejects_git_and_private_keys_and_binds_clean_workspace`, `AEP-COSHELL/src/dynaep.rs::enforces_parent_closure_and_vector_clock`, `AEP-COSHELL/src/audit.rs::hash_chain_verifies_and_detects_tampering` |
 
 **Residual risk.**
 

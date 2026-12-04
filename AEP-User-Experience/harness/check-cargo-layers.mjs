@@ -101,6 +101,7 @@ export const CRATE_LAYERS = {
   'aep-base-node': 3,
   'aep-caw': 3,
   'aep-caw-dock': 3,
+  'aep-coshell': 3,
   'aep-ucb': 3,
   'aep-wasm-admit': 3,
   'aep-wasm-ucm': 3,

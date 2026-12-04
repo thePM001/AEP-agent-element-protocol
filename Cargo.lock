@@ -267,6 +267,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-coshell"
+version = "2.9.0"
+dependencies = [
+ "aep-caw-dock",
+ "aep-caw-egress",
+ "aep-caw-policy",
+ "aep-caw-runtime",
+ "aep-dynaep",
+ "aep-egress-address",
+ "aep-scanners",
+ "aep-workspaces",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aep-covenant"
 version = "0.1.0"
 dependencies = [

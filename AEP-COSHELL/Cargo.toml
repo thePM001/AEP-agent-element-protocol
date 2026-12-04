@@ -1,0 +1,43 @@
+[package]
+name = "aep-coshell"
+description = "Basic COSHELL for AEP 2.9: bounded agent session cells built over Rust and gVisor CAWs, AEP Base Node admission, embedded dynAEP 2.0 and AEP Workspaces."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+# Opt-in ONNX GLiNER-2 / GLiNER2.5-Decide verification forwarded to aep-dynaep.
+onnx-gliner2 = ["aep-dynaep/onnx-gliner2"]
+
+[lib]
+name = "aep_coshell"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aep-coshell"
+path = "src/main.rs"
+
+[dependencies]
+aep-caw-dock = { path = "../AEP-CAWs-RustGvisor/aep-caw-dock" }
+aep-caw-egress = { path = "../AEP-CAWs-RustGvisor/aep-caw-egress" }
+aep-caw-policy = { path = "../AEP-CAWs-RustGvisor/aep-caw-policy" }
+aep-caw-runtime = { path = "../AEP-CAWs-RustGvisor/aep-caw-runtime" }
+aep-dynaep = { path = "../AEP-Components/dynAEP/crate", default-features = false }
+aep-egress-address = { path = "../AEP-Components/egress-address/crate" }
+aep-scanners = { path = "../AEP-Components/scanners/crate" }
+aep-workspaces = { path = "../AEP-Workspaces/crate" }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -438,7 +438,7 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rootless Rust gVisor sandbox, pinned rootfs, DNS-pinned egress and hash-chained audit are live; full command authorization at the kernel dock, read-only egress socket mount, file masks, HTTP proxy hardening, memory/CPU rlimits and intercept/mcp-security wiring remain open.
 
-**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus `AEP-Components/isolation/`, `AEP-Components/intercept/` / `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
+**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus [`AEP-COSHELL/`](AEP-COSHELL/) for the Basic COSHELL bounded session cell runner (`aep-coshell`), `AEP-Components/isolation/`, `AEP-Components/intercept/` / `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
 
 **Run and test:** Install the pinned gVisor once with `sudo bash AEP-CAWs-RustGvisor/proof/install-runsc.sh`, then run `cargo test -p aep-caw-policy -p aep-caw-runtime -p aep-caw-egress -p aep-caw-dock`. The component README has every command: [`AEP-CAWs-RustGvisor/README.md`](AEP-CAWs-RustGvisor/README.md).
 
