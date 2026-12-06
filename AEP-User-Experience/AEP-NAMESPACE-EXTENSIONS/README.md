@@ -1,11 +1,11 @@
-# AEP-Extensions
+# AEP-NAMESPACE-EXTENSIONS
 
 Unified signed WebAssembly extension contract shared across AEP 2.9 Base Node and AEP 3.0 AX Runspaces.
 
 ## Directory layout
 
 ```text
-AEP-Extensions/
+AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/
 ├── README.md
 ├── aep-extension-loader/          # Signed wasm_extension manifest validator and loader
 │   ├── Cargo.toml
@@ -19,9 +19,9 @@ AEP-Extensions/
 
 ## Security boundary
 
-Every extension under `AEP-Extensions/` executes inside `aep-wasm-sandbox` (`AEP-Components/wasm/crate`) with bounded linear memory pages plus bounded Wasmtime fuel plus wall-clock epoch interruption. Extensions require an `extension.gaplune` manifest carrying a SHA-256 binary pin and a FIPS 204 ML-DSA-65 detached signature from a registered trusted signer. Unsigned or untrusted or tampered or fuel-exhausting modules hit deterministic DENY on miss.
+Every extension under `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` executes inside `aep-wasm-sandbox` (`AEP-Components/wasm/crate`) with bounded linear memory pages plus bounded Wasmtime fuel plus wall-clock epoch interruption. Extensions require an `extension.gaplune` manifest carrying a SHA-256 binary pin and a FIPS 204 ML-DSA-65 detached signature from a registered trusted signer. Unsigned or untrusted or tampered or fuel-exhausting modules hit deterministic DENY on miss.
 
-`AEP-Extensions/` carries zero proprietary AEP 3.0 Runspaces engine code.
+`AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` carries zero proprietary AEP 3.0 Runspaces engine code.
 
 ## Reference extension
 

@@ -14,8 +14,8 @@ This open-source crate contains zero proprietary engine code. It validates the l
 
 ## Paired Open-Source Contracts
 
-- Signed WebAssembly extensions: [`AEP-Extensions/README.md`](../../AEP-Extensions/README.md)
-- Dual-language `openRunspace` client SDKs: [`AEP-SDKs/README.md`](../../AEP-SDKs/README.md) and [`AEP-SDKs/README.md`](../../AEP-SDKs/README.md)
+- Signed WebAssembly extensions: [`AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md`](../../AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md)
+- Dual-language `openRunspace` connectors: [`AEP-User-Experience/AEP-FA-CONNECTORS/README.md`](../../AEP-User-Experience/AEP-FA-CONNECTORS/README.md)
 
 ## Build and Test
 

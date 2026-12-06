@@ -52,6 +52,18 @@ bash AEP-Workspaces/proof/workspace-e2e.sh
 
 See [`docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for optimum lane design, `verify_commands` authoring and step-by-step host deployment.
 
+## AEP Namespace Extensions
+
+Path: [`AEP-NAMESPACE-EXTENSIONS/`](AEP-NAMESPACE-EXTENSIONS/README.md)
+
+Signed ML-DSA-65 WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall executing inside bounded `aep-wasm-sandbox` memory and fuel limits.
+
+## AEP FA Connectors
+
+Path: [`AEP-FA-CONNECTORS/`](AEP-FA-CONNECTORS/README.md)
+
+Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client connectors with dual HTTP/MCP and cartridge-dock transports.
+
 ## Legacy 2.9 harness
 
 Retained at repo root for reference only.

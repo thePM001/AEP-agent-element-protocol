@@ -614,8 +614,6 @@ Four folders under `AEP-Components/` serve more than one component:
 | Directory | Role |
 |-----------|------|
 | [`AEP-Base-Node/`](AEP-Base-Node/) | Kernel: daemon, registry, Potomitan mesh, Agent Control Hub, `.aep-cart` v2 `cartridge-dock` and docks with UCB |
-| [`AEP-Extensions/`](AEP-Extensions/) | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall |
-| [`AEP-SDKs/`](AEP-SDKs/) | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client SDKs with dual HTTP/MCP and cartridge-dock transports |
 | [`AEP-Components/`](AEP-Components/) | Protocol components, EDEs (component 20) and the component map |
 | [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) | Rust CAW host sandboxes running agent commands inside gVisor, component 11 |
 | [`AEP-Workspaces/`](AEP-Workspaces/) | Declarative multi-repository workspaces and atomic EDE plus CAW orchestration, component 19 |
@@ -688,8 +686,8 @@ Operator guides:
 | [`AEP-Base-Node/AEP-Agent-Control-Hub/README.md`](AEP-Base-Node/AEP-Agent-Control-Hub/README.md) | GAP capability profiles and CAW sandbox routing on Base Node |
 | [`AEP-Base-Node/AEP-Docks/README.md`](AEP-Base-Node/AEP-Docks/README.md) | Socket docks, UCB and UCD |
 | [`AEP-Base-Node/cartridge-dock/README.md`](AEP-Base-Node/cartridge-dock/README.md) | `.aep-cart` v2 Wasmtime `48.0.11` cartridge docking bridge and offline Biscuit lease contract |
-| [`AEP-Extensions/README.md`](AEP-Extensions/README.md) | Signed ML-DSA-65 WebAssembly extension contract and `ucb-schema-validator` example |
-| [`AEP-SDKs/README.md`](AEP-SDKs/README.md) | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client SDKs |
+| [`AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md`](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) | Signed ML-DSA-65 WebAssembly extension contract and `ucb-schema-validator` example |
+| [`AEP-User-Experience/AEP-FA-CONNECTORS/README.md`](AEP-User-Experience/AEP-FA-CONNECTORS/README.md) | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client SDKs |
 | [`AEP-Policy-System/README.md`](AEP-Policy-System/README.md) | Policy files, presets and builders |
 | [`AEP-Policy-System/SETUP.md`](AEP-Policy-System/SETUP.md) | Live Admit GAP node setup |
 | [`AEP-Policy-System/schema-builder/README.md`](AEP-Policy-System/schema-builder/README.md) | Schema Builder |

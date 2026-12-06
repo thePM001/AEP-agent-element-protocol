@@ -354,7 +354,7 @@
     },
     {
       "folder": "AEP-Components/wasm",
-      "role": "Deterministic Wasmtime sandbox with memory plus fuel and epoch limits used by signed AEP-Extensions walls."
+      "role": "Deterministic Wasmtime sandbox with memory plus fuel and epoch limits used by signed AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS walls."
     },
     {
       "folder": "AEP-Components/wasm-components",

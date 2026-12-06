@@ -1,5 +1,5 @@
 //! Unified signed `wasm_extension` manifest validator and wall loader for
-//! `AEP-Extensions/` across AEP 2.9 Base Node and AEP 3.0 AX Runspaces.
+//! `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` across AEP 2.9 Base Node and AEP 3.0 AX Runspaces.
 //!
 //! Enforces strict GAPLUNE manifest validation, FIPS 204 ML-DSA-65 signature
 //! verification, SHA-256 binary pinning and bounded memory and fuel sandboxing
@@ -260,7 +260,7 @@ impl ExtensionManifest {
 }
 
 /// Validates that a public `community-extension-template.json` schema aligns with
-/// the unified `AEP-Extensions/` contract.
+/// the unified `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` contract.
 pub fn validate_community_template_alignment(template_json: &str) -> Result<(), ExtensionError> {
     let val: serde_json::Value = serde_json::from_str(template_json)
         .map_err(|e| ExtensionError::InvalidManifest(format!("template JSON parse: {e}")))?;
@@ -268,9 +268,9 @@ pub fn validate_community_template_alignment(template_json: &str) -> Result<(), 
         .get("path")
         .and_then(|v| v.as_str())
         .ok_or_else(|| ExtensionError::InvalidManifest("template missing path".into()))?;
-    if path != "AEP-Extensions/" {
+    if path != "AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/" {
         return Err(ExtensionError::InvalidManifest(format!(
-            "template path must be AEP-Extensions/, got {path}"
+            "template path must be AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/, got {path}"
         )));
     }
     let ext_contract = val.get("extension_contract").ok_or_else(|| {
@@ -371,7 +371,7 @@ fn map_sandbox_error(err: SandboxError) -> ExtensionError {
     }
 }
 
-/// Strict DENY-on-miss loader for signed `AEP-Extensions/` `wasm_extension` walls.
+/// Strict DENY-on-miss loader for signed `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` `wasm_extension` walls.
 pub struct WasmExtensionLoader {
     signers: TrustedSignerRegistry,
 }
@@ -614,7 +614,7 @@ mod tests {
         let aligned = r#"{
             "manifest_version": "1",
             "id": "community-extension-template",
-            "path": "AEP-Extensions/",
+            "path": "AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/",
             "extension_contract": {
                 "kind": "wasm_extension",
                 "signature_algorithm": "ML-DSA-65"

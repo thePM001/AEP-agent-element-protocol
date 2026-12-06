@@ -3,8 +3,8 @@
   "id": "community-extension-template",
   "version": "2.9.0",
   "kind": "template",
-  "path": "AEP-Extensions/",
-  "description": "Template for signed community wasm_extension walls under AEP-Extensions across AEP 2.9 and AEP 3.0.",
+  "path": "AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/",
+  "description": "Template for signed community wasm_extension walls under AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS across AEP 2.9 and AEP 3.0.",
   "requires": [],
   "capabilities": [
     "wasm_extension"
@@ -18,12 +18,12 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Copy this template and create extension.gaplune under AEP-Extensions/ to add custom signed WASM extensions.",
+    "summary": "Copy this template and create extension.gaplune under AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/ to add custom signed WASM extensions.",
     "use_when": [
       "building custom signed wasm_extension validation walls or UCB adapters"
     ],
     "avoid_when": [
-      "placing unsigned native dynamic libraries or proprietary Runspace engine logic in AEP-Extensions"
+      "placing unsigned native dynamic libraries or proprietary Runspace engine logic in AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS"
     ],
     "pairs_with": []
   },
@@ -49,7 +49,7 @@
     "description": "Replace with your signed wasm_extension description"
   },
   "install_steps": [
-    "Create AEP-Extensions/<extension-id>/ with extension.gaplune and a wasm32-unknown-unknown module",
+    "Create AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/<extension-id>/ with extension.gaplune and a wasm32-unknown-unknown module",
     "Pin wasm_sha256 and sign the canonical transcript with ML-DSA-65",
     "Load through aep-extension-loader over AEP-Components/wasm/crate"
   ],

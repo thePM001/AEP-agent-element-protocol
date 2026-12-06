@@ -76,8 +76,8 @@ members = [
     "AEP-COSHELL-BASIC",
     # WebAssembly Component Model (wasm32-wasip2) kernel components and differential host.
     "AEP-Components/wasm/crate",
-    "AEP-Extensions/aep-extension-loader",
-    "AEP-SDKs/rust/aep-runspace-sdk",
+    "AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/aep-extension-loader",
+    "AEP-User-Experience/AEP-FA-CONNECTORS/rust/aep-runspace-sdk",
     "AEP-Components/wasm-components/admit",
     "AEP-Components/wasm-components/ucm",
     "AEP-Components/wasm-components/differential",

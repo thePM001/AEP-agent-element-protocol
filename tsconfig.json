@@ -17,7 +17,6 @@
     "AEP-User-Experience/**/*.ts",
     "AEP-User-Experience/**/*.mjs",
     "AEP-User-Experience/**/*.js",
-    "AEP-SDKs/**/*.ts",
     "*.ts",
     "*.mjs",
     "*.js"
