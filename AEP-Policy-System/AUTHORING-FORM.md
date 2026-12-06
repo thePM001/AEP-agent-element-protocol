@@ -5,6 +5,7 @@ One authoring form feeds the Admit layer. That form is GAP.
 | Form | Path | Reaches the Admit layer | Read by |
 |------|------|------|------|
 | GAP | `AEP-Policy-System/reference/*.gap` | yes | `aep-admit` and `aep-policy-system-admit` |
+| AI-generated WASM extension wall | `AEP-Policy-System/policy-builder/` -> `kind: "wasm_extension"` | yes (when `wasm_kernel` is enabled in Base Node / NLA Baseplate) | `aep-base-node` (`wasm_kernel::extensions`) |
 | Policy YAML | `AEP-Policy-System/*.policy.yaml` | no | The host lattice engine |
 | Rego rules | `AEP-Policy-System/*.rego` | no | The host lattice engine |
 

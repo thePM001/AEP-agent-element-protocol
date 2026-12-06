@@ -60,3 +60,78 @@ export const DEFAULT_POLICY_BUILDER_CONFIG: PolicyBuilderConfig = {
   confidenceThreshold: 0.8,
   requireManifest: true,
 };
+
+/** Numeric ceiling or floor bound on a payload field for an AI-authored WASM Admit wall. */
+export interface WasmWallNumericBound {
+  field: string;
+  min?: number;
+  max?: number;
+}
+
+/**
+ * Structured specification produced by AI policy authoring to compile a custom
+ * Base Node `wasm_extension` Admit wall without hand-writing WebAssembly or Rust.
+ */
+export interface AiWasmWallSpec {
+  id: string;
+  name: string;
+  description: string;
+  forbiddenTerms?: string[];
+  forbiddenActions?: string[];
+  requiredFields?: string[];
+  allowedValues?: Record<string, (string | number | boolean)[]>;
+  numericBounds?: WasmWallNumericBound[];
+  excludedPairs?: Array<{
+    firstField: string;
+    firstValue: string;
+    secondField: string;
+    secondValue: string;
+  }>;
+  maxFuel?: number;
+  maxMemoryBytes?: number;
+}
+
+/** Component registry manifest matching `ExtensionWallManifest` in Base Node. */
+export interface WasmExtensionWallManifest {
+  manifest_version: "1";
+  id: string;
+  kind: "wasm_extension";
+  version: string;
+  description: string;
+  authored_by: "policy-builder-ai";
+  implementation: {
+    language: "javascript";
+    source_file: string;
+    wasm_artifact: string;
+    sha256: string;
+    signature_file: string;
+  };
+  extension_contract: {
+    wit_package: "aep:extension-wall@2.9.0";
+    wall_id: string;
+    max_fuel: number;
+    max_memory_bytes: number;
+    max_table_elements: number;
+    max_wasm_stack_bytes: number;
+  };
+}
+
+/** Conformance fixture emitted alongside every generated WASM extension wall. */
+export interface WasmExtensionWallFixture {
+  name: string;
+  envelopeJson: string;
+  expectClosed: boolean;
+}
+
+/** Complete AI-generated custom Admit wall bundle ready for `jco componentize` and Base Node load. */
+export interface WasmExtensionWallProposal {
+  wallId: string;
+  slug: string;
+  invariantId: string;
+  description: string;
+  jsSource: string;
+  manifest: WasmExtensionWallManifest;
+  fixtures: WasmExtensionWallFixture[];
+  confidence: number;
+  derivedFrom: "invariant" | "ai_spec";
+}

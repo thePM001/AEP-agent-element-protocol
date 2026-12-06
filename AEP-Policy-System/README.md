@@ -8,7 +8,7 @@ This folder belongs to component 06 (GAP) and the README of the whole component 
 |------|------|
 | `reference/` | The reference policy lattice in GAP: writing, security, deployment, governance, budget, network egress, computed claims and the compliance modules for the EU AI Act, GDPR, HIPAA, ISO 42001, NIST AI RMF and SOC 2. These files load as live Admit walls |
 | `*.gap` in this folder | Further GAP policies, for example `lattice-channel-mandatory.gap` and `public-plain-english.gap` |
-| `*.policy.yaml` | Presets for the host layer: `strict-production`, `full-governance`, `coding-agent`, `multi-agent`, `content-safety`, `covenant-only`, `readonly-auditor`, `aep-builder` and `network-egress-no-smtp`. The Admit layer does not read them |
+| `*.policy.yaml` | Presets for the host layer: `strict-production`, `full-governance`, `coding-agent`, `multi-agent`, `content-safety`, `covenant-only`, `readonly-auditor`, `aep-builder` plus `network-egress-no-smtp`. The Admit layer does not read them |
 | `aep-policy.rego`, `aep-memory-policy.rego` | Rego files for the host layer. The Admit layer does not read them |
 
 ## Documents
@@ -23,7 +23,7 @@ This folder belongs to component 06 (GAP) and the README of the whole component 
 
 | Path | Role |
 |------|------|
-| [`policy-builder/`](policy-builder/README.md) | The Policy Builder: invariant detection from data, Rego rule generation, coverage tracking and impact projection |
+| [`policy-builder/`](policy-builder/README.md) | The Policy Builder: invariant detection from data, Rego rule generation, AI-authored `wasm_extension` custom Admit wall generation, coverage tracking and impact projection |
 | [`schema-builder/`](schema-builder/README.md) | The Schema Builder: schema creation and validation from data with MLE estimation, spectral analysis, permissiveness scoring and module detection. It is a study tool and the Docker image does not start it |
 
 ## Run and test

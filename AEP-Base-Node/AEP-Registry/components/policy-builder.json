@@ -4,7 +4,7 @@
   "version": "2.9.0",
   "kind": "tooling",
   "path": "AEP-Policy-System/policy-builder/",
-  "description": "Invariant detection and Rego rule generation from schema analysis.",
+  "description": "Invariant detection, Rego rule generation and AI-authored wasm_extension Admit wall generation from schema and policy analysis.",
   "requires": [
     "schema-builder"
   ],
@@ -14,6 +14,7 @@
   "capabilities": [
     "policy:invariant-detect",
     "policy:rego-generate",
+    "policy:wasm-wall-generate",
     "policy:coverage"
   ],
   "actions": [
@@ -22,6 +23,12 @@
       "description": "Validate policy proposal",
       "runtime": "gateway",
       "method": "validatePolicyProposal"
+    },
+    {
+      "id": "build_wasm_wall",
+      "description": "Generate an AI-authored wasm_extension Admit wall component, manifest and conformance fixtures",
+      "runtime": "policy-builder",
+      "method": "buildWasmWallFromSpec"
     }
   ],
   "setup_hooks": [],

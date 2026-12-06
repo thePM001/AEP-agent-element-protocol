@@ -208,6 +208,25 @@ export UCB_API_KEY=...
 - Do not set `AEP_LATTICE_STRICT=0` in production.
 - Prefer UCD for controlled egress airlock when outbound HTTP is required.
 
+### 2.9 WebAssembly kernel mode (activated via NLA Baseplate)
+
+Operators activate the optional sandboxed WebAssembly kernel inside **NLA Baseplate** instead of hand-editing Base Node flags. Native Rust remains the default engine until WebAssembly kernel mode is switched on.
+
+- **Desktop / Control Canvas activation:** open NLA Baseplate Settings -> `BASE NODE` tab -> switch **WASM kernel** on and set the per-call **WASM fuel** and **WASM memory** caps.
+- **Server CLI activation:** run `baseplate wasm-kernel --enable --fuel 200000000 --memory-mb 64` (or `--disable` to return to native mode).
+- NLA Baseplate synchronizes the `base_node.wasm_kernel` configuration block (`enabled`, `components_dir`, `extensions_registry_dir`, `extensions_dir`, `pinned_digests`, `limits`) into Base Node configuration automatically.
+- **Signature and digest pinning (mandatory):** every kernel component (`admit`, `envelope`, `policy`, `ucm`, `lattice`) under `$AEP_DATA/components/` must carry both a detached ML-DSA-65 `.wasm.sig` verified against `trusted_signing_keys` and a constant-time SHA-256 digest pin in `pinned_digests`. Never leave `allow_unsigned_dev` enabled in production.
+- **Host-owned signing:** private signing keys never enter any WebAssembly component. Signing remains strictly on the host through `aep:host/signer@2.9.0`.
+- **Deterministic execution and capability ceiling:** Wasmtime runs with NaN canonicalization enabled, threads compiled out, relaxed SIMD disabled and strict fuel, memory, table and stack limits. Any `wasi:filesystem/*` or `wasi:sockets/*` import is refused at load time and any trap or fuel exhaustion produces DENY.
+
+### 2.10 AI-authored custom Admit walls (Policy System)
+
+Operators do not hand-write Rust, WAT or WebAssembly to add custom Admit walls. Custom `wasm_extension` Admit walls are authored by AI through the **AEP Policy System** (`AEP-Policy-System/policy-builder/` via `PolicyBuilder.buildWasmWalls` and `PolicyBuilder.buildWasmWallFromSpec`) or added in plain English from the NLA Baseplate policy wall editor.
+
+- The Policy System generates an injection-safe `aep:extension-wall@2.9.0` component source, a `kind: "wasm_extension"` registry manifest with clamped fuel and memory caps and allow/deny conformance fixtures automatically.
+- Compile and pin the generated wall with `jco componentize`, run its conformance fixtures and verify the SHA-256 digest before enabling it in production.
+- Every `wasm_extension` wall runs inside the same single collect-all Admit pass as the built-in walls with zero host imports, zero filesystem access, zero socket access and zero key access. Any trap or fuel exhaustion closes the wall as DENY without altering any built-in wall verdict.
+
 ## 3. Secure profiles
 
 ### Profile A: Lab / single operator laptop
@@ -244,6 +263,8 @@ export UCB_API_KEY=...
 7. Run an interactive shell on a multi-user host without Origin policy and token.
 8. Claim ML-DSA trust-bundle authenticity without configured crypto verify.
 9. Disable CAW for coding agents and still claim host ELS.
+10. Enable WebAssembly kernel mode with `allow_unsigned_dev` on or without SHA-256 digest pins and ML-DSA-65 `.wasm.sig` verification.
+11. Load a custom `wasm_extension` Admit wall without running its Policy System conformance fixtures and import allowlist verification.
 
 ## 5. Verification checklist
 
@@ -253,6 +274,7 @@ export UCB_API_KEY=...
 # Workers reach AEP only via Path A (Base Node/lattice) or Path B (UCB)
 # UCB without key returns 401 when UCB is enabled
 # CAW: a silent kernel dock refuses the command with exit 126
+# WebAssembly kernel mode (when enabled via NLA Baseplate): all 5 components carry valid .wasm.sig and SHA-256 pins; wasm-differential passes
 ```
 
 ## 6. Mapping to source
@@ -261,10 +283,11 @@ export UCB_API_KEY=...
 | --- | --- |
 | Reference architecture diagram | `AEP-User-Experience/docs/architecture/aep-28-architecture.png` (source `.mmd`) |
 | Base Node kernel. TypeScript dynAEP is not product Admit | `AEP-Base-Node/`, `AEP-Components/dynAEP/` |
+| Base Node WebAssembly kernel runtime and extension walls | `AEP-Base-Node/AEP-Crate/src/wasm_kernel/`, `AEP-Components/wasm-components/` |
+| AI-authored custom Admit walls (Policy System) | `AEP-Policy-System/policy-builder/lib/wasm-wall-generator.ts` |
 | dynAEP config | `AEP-Components/dynAEP/CONFIG.md` |
 | Dock admit / plain reject | `AEP-Base-Node/AEP-Crate/src/docking/mod.rs` |
 | Lattice client | `AEP-Components/lattice-channels/lib/lattice-transport.mjs` |
-
 | UCB auth | `AEP-Base-Node/AEP-Docks/ucb/crate/src/auth.rs`, `http.rs` |
 | Policy | `AEP-Policy-System/lattice-channel-mandatory.gap` |
 
@@ -290,4 +313,4 @@ Sign key, dock key and seal key refuses are usually mode and provision repairs. 
 
 ## 11. Multi-repository organization with AEP Workspaces
 
-Teams running coding agents across multiple repositories or services should deploy **AEP Workspaces** ([`AEP-Workspaces/README.md`](../../AEP-Workspaces/README.md)) on top of Base Node, `aep-ede` and `aep-caw`. Follow [`AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for topology initialization, exclusive repository ownership, per-lane `verify_commands` inside gVisor, live `check` validation and SHA-256 ledger auditing.
+Teams running coding agents across multiple repositories or services should deploy **AEP Workspaces** ([`AEP-Workspaces/README.md`](../../AEP-Workspaces/README.md)) on top of Base Node with `aep-ede` plus `aep-caw`. Follow [`AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for topology initialization, exclusive repository ownership, per-lane `verify_commands` inside gVisor, live `check` validation and SHA-256 ledger auditing.
