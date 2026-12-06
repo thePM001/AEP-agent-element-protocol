@@ -7,6 +7,16 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+default = ["native"]
+native = [
+    "dep:aep-lattice-crypto",
+    "dep:base64",
+    "dep:clap",
+    "dep:ring",
+    "dep:rusqlite",
+]
+
 [lib]
 name = "aep_evidence_ledger"
 path = "src/lib.rs"
@@ -14,14 +24,15 @@ path = "src/lib.rs"
 [[bin]]
 name = "aep-evidence-ledger"
 path = "src/main.rs"
+required-features = ["native"]
 
 [dependencies]
-aep-lattice-crypto = { path = "../../lattice-crypto/crate" }
-base64.workspace = true
-clap.workspace = true
+aep-lattice-crypto = { path = "../../lattice-crypto/crate", optional = true }
+base64 = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
 hex.workspace = true
-ring = "0.17"
-rusqlite.workspace = true
+ring = { version = "0.17", optional = true }
+rusqlite = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

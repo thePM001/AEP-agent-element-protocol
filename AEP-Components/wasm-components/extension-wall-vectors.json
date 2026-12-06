@@ -1,0 +1,193 @@
+{
+  "schema": "aep.wasm.extension_wall.conformance.v1",
+  "version": "2.9.0",
+  "description": "Conformance vectors verifying custom wasm_extension Admit walls (Rust and WAT) inside the single collect-all Admit pass while keeping built-in walls unchanged.",
+  "vectors": [
+    {
+      "id": "ext01_all_walls_open",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "note": "clean payload" },
+        "tool": "read_file",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 1,
+        "anomaly_score": 0.1
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "permit_tools": ["read_file"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": true,
+      "expect_builtin_closed": [],
+      "expect_extension_closed": []
+    },
+    {
+      "id": "ext02_rust_wall_closes_restricted_secret",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "classification": "restricted_secret" },
+        "tool": "read_file",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 2,
+        "anomaly_score": 0.1
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "permit_tools": ["read_file"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_builtin_closed": [],
+      "expect_extension_closed": ["ext.rust.restricted_payload"]
+    },
+    {
+      "id": "ext03_rust_wall_opens_with_clearance",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "classification": "restricted_secret", "clearance": "approved" },
+        "tool": "read_file",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 3,
+        "anomaly_score": 0.1
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "permit_tools": ["read_file"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": true,
+      "expect_builtin_closed": [],
+      "expect_extension_closed": []
+    },
+    {
+      "id": "ext04_wat_wall_closes_bulk_export",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "mode": "bulk_export" },
+        "tool": "read_file",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 4,
+        "anomaly_score": 0.1
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "permit_tools": ["read_file"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_builtin_closed": [],
+      "expect_extension_closed": ["ext.wat.no_bulk_export"]
+    },
+    {
+      "id": "ext05_both_extensions_close_in_single_pass",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "classification": "restricted_secret", "mode": "bulk_export" },
+        "tool": "read_file",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 5,
+        "anomaly_score": 0.1
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "satisfied_actions": ["root:ping"],
+        "permit_tools": ["read_file"],
+        "lattice_nodes": {
+          "root:ping": { "action_path": "root:ping", "parents": [], "agent_permission": ["*"], "category": "system_event", "wrap": "" },
+          "action:write": { "action_path": "action:write", "parents": ["root:ping"], "agent_permission": ["agent-a"], "category": "agent_action", "wrap": "" }
+        }
+      },
+      "expect_allow": false,
+      "expect_builtin_closed": [],
+      "expect_extension_closed": ["ext.rust.restricted_payload", "ext.wat.no_bulk_export"]
+    },
+    {
+      "id": "ext06_builtin_and_extension_walls_collect_all_together",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "classification": "restricted_secret", "mode": "bulk_export" },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 6,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "lattice_nodes": {}
+      },
+      "expect_allow": false,
+      "expect_builtin_closed": ["dag.membership", "gap.agent_permission", "rego.restricted"],
+      "expect_extension_closed": ["ext.rust.restricted_payload", "ext.wat.no_bulk_export"]
+    },
+    {
+      "id": "ext07_builtin_closed_extensions_open_preserves_builtin_verdict",
+      "action": {
+        "action_path": "action:write",
+        "agent_id": "agent-a",
+        "payload": { "ok": true },
+        "tool": "",
+        "dest_dock": "inference_engine",
+        "scene_id": "scene-a",
+        "agent_ts_ms": 10000,
+        "sequence_number": 7,
+        "anomaly_score": 0.0
+      },
+      "snapshot": {
+        "proven_scene_ids": ["scene-a"],
+        "allowed_docks": ["inference_engine"],
+        "bridge_ts_ms": 10000,
+        "lattice_nodes": {}
+      },
+      "expect_allow": false,
+      "expect_builtin_closed": ["dag.membership", "gap.agent_permission", "rego.restricted"],
+      "expect_extension_closed": []
+    }
+  ]
+}

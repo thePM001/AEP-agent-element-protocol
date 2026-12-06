@@ -1,0 +1,22 @@
+[package]
+name = "aep-wasm-example-wall-rust"
+description = "Example Rust custom Admit wall WebAssembly component of kind wasm_extension implementing aep:extension-wall@2.9.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "0.57.1", default-features = false, features = ["macros", "realloc", "std"] }
+
+[lints]
+workspace = true

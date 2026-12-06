@@ -79,7 +79,12 @@ members = [
     "AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/aep-extension-loader",
     "AEP-User-Experience/AEP-FA-CONNECTORS/rust/aep-runspace-sdk",
     "AEP-Components/wasm-components/admit",
+    "AEP-Components/wasm-components/envelope",
+    "AEP-Components/wasm-components/policy",
     "AEP-Components/wasm-components/ucm",
+    "AEP-Components/wasm-components/lattice",
+    "AEP-Components/wasm-components/evidence-ledger",
+    "AEP-Components/wasm-components/example-wall-rust",
     "AEP-Components/wasm-components/differential",
 ]
 # The default build is the single Base Node kernel. The multi base node is an

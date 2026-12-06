@@ -1,0 +1,32 @@
+package aep:lattice@2.9.0;
+
+/// Public-key-only Lattice capsule and channel frame verification interface.
+/// Private keys never enter this component; only public keys are read via `aep:host/keys`.
+interface verifier {
+    /// Structured verification outcome. A failure returns `valid = false` as a value.
+    record verify-outcome {
+        valid: bool,
+        reason: option<string>,
+        frame-digest: option<string>,
+        kem-fingerprint: option<string>,
+    }
+
+    /// Verify a `PQEncryptedCapsule` JSON signature against a trusted host public key
+    /// with optional canonical binding bytes.
+    verify-capsule: func(capsule-json: string, key-id: string, binding: option<list<u8>>) -> verify-outcome;
+
+    /// Verify a `LatticeChannelFrame` JSON signature and frame header binding against
+    /// a trusted host public key, returning the canonical frame digest on success.
+    verify-frame: func(frame-json: string, key-id: string) -> verify-outcome;
+
+    /// Compute the deterministic canonical SHA-256 hex digest of a `LatticeChannelFrame` JSON.
+    frame-digest: func(frame-json: string) -> result<string, string>;
+
+    /// Verify a detached ML-DSA-65 signature over arbitrary payload bytes using a host public key.
+    verify-detached: func(payload: list<u8>, signature: list<u8>, key-id: string) -> verify-outcome;
+}
+
+world lattice {
+    import aep:host/keys@2.9.0;
+    export verifier;
+}

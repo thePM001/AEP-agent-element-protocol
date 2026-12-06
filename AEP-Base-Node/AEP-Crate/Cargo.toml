@@ -15,6 +15,16 @@ path = "src/main.rs"
 name = "aep-lattice-log"
 path = "src/bin/aep-lattice-log.rs"
 
+[features]
+default = []
+wasm-kernel = [
+    "dep:wasmtime",
+    "dep:wasmtime-wasi",
+    "dep:wasmparser",
+    "dep:aep-ucm-core",
+    "dep:aep-ucm-receipt",
+]
+
 [dependencies]
 aep-kernel-types = { path = "../../AEP-Components/kernel-types/crate" }
 aep-lattice-channel = { path = "../../AEP-Components/lattice-channels/crate" }
@@ -51,9 +61,16 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 axum.workspace = true
 tower-http.workspace = true
+aep-ucm-core = { path = "../../AEP-Components/ucm/crates/ucm-core", optional = true }
+aep-ucm-receipt = { path = "../../AEP-Components/ucm/crates/ucm-receipt", optional = true }
+wasmparser = { version = "0.254.2", optional = true }
+wasmtime = { version = "48.0.11", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "anyhow"], optional = true }
+wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2"], optional = true }
 
 [dev-dependencies]
 aep-kernel-types = { path = "../../AEP-Components/kernel-types/crate" }
+wasm-encoder = "0.254.2"
+wat = "1.254.0"
 
 anyhow.workspace = true
 aep-admit-channel-order-walls = { path = "../../AEP-Components/admit-channel-order-walls/crate" }

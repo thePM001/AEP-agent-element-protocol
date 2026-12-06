@@ -18,12 +18,17 @@ path = "src/main.rs"
 
 [dependencies]
 aep-admit = { path = "../../admit/crate" }
+aep-dynaep = { path = "../../dynAEP/crate", default-features = false }
 aep-envelope = { path = "../../envelope/crate", default-features = false }
+aep-evaluation-chain = { path = "../../evaluation-chain/crate" }
+aep-evidence-ledger = { path = "../../evidence-ledger/crate", default-features = false }
 aep-kernel-types = { path = "../../kernel-types/crate" }
+aep-lattice-channel = { path = "../../lattice-channels/crate" }
 aep-lattice-crypto = { path = "../../lattice-crypto/crate", default-features = false }
 aep-ucm-core = { path = "../../ucm/crates/ucm-core" }
 aep-ucm-lookup = { path = "../../ucm/crates/ucm-lookup" }
 aep-ucm-receipt = { path = "../../ucm/crates/ucm-receipt" }
+gap-schema-profile-v13 = { path = "../../gap-schema-profile-v13/crate" }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

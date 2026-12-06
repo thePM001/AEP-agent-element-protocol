@@ -1,0 +1,45 @@
+{
+  "manifest_version": "1",
+  "id": "example-wall-wat",
+  "version": "2.9.0",
+  "kind": "wasm_extension",
+  "path": "AEP-Components/wasm-components/example-wall-wat",
+  "description": "Example WebAssembly Text Format (WAT) custom Admit wall of kind wasm_extension blocking envelopes containing bulk_export.",
+  "requires": [],
+  "capabilities": [
+    "wasm_extension",
+    "admit_wall"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 1,
+    "min_disk_mb": 1,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Reference second-language (WAT) custom Admit wall implementing aep:extension-wall@2.9.0 with zero imports.",
+    "use_when": [
+      "authoring a custom Admit wall outside Rust without forking the AEP 2.9 kernel"
+    ],
+    "avoid_when": [
+      "modifying built-in Admit walls"
+    ],
+    "pairs_with": []
+  },
+  "implementation": {
+    "language": "wat",
+    "wit_world": "aep:extension-wall/extension-wall@2.9.0",
+    "wasm_artifact": "example_wall_wat.wasm",
+    "wat_source": "wall.wat"
+  },
+  "extension_contract": {
+    "kind": "wasm_extension",
+    "wall_id": "ext.wat.no_bulk_export",
+    "max_fuel": 10000000,
+    "max_memory_bytes": 1048576,
+    "max_table_elements": 1024,
+    "max_wasm_stack_bytes": 65536
+  }
+}

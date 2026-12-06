@@ -18,6 +18,9 @@ pub mod lattice_log;
 pub mod lattice_memory;
 pub mod side_channel_monitor;
 pub mod task_manifest;
+#[cfg(feature = "wasm-kernel")]
+pub mod wasm_kernel;
+pub mod wasm_kernel_config;
 
 use aep_agentmesh::{create_bundle, AgentMeshBundle, AgentMeshError, LedgerMeshRecord};
 use aep_lattice_channel::{

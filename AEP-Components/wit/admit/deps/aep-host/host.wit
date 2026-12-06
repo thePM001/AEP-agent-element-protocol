@@ -41,3 +41,10 @@ interface tzdb {
     /// Return raw TZif bytes for one validated IANA zone name (for example `Europe/Zurich`).
     get-tzif: func(iana-name: string) -> option<list<u8>>;
 }
+
+/// Host-owned read-only public key lookup for verification components.
+/// Only public verifying keys are exposed; private keys never leave the native host.
+interface keys {
+    /// Return raw ML-DSA-65 public key bytes for one trusted key identifier.
+    get-public-key: func(key-id: string) -> option<list<u8>>;
+}

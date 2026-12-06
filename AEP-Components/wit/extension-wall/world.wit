@@ -1,0 +1,18 @@
+package aep:extension-wall@2.9.0;
+
+/// Builder-supplied Admit wall contract for registry components of kind `wasm_extension`.
+/// Extension walls receive only the envelope JSON, never see private keys and never write
+/// the ledger. Traps, resource limit violations or fuel exhaustion count as a closed wall.
+interface wall {
+    record wall-verdict {
+        id: string,
+        closed: bool,
+        reason: string,
+    }
+
+    evaluate: func(envelope-json: string) -> wall-verdict;
+}
+
+world extension-wall {
+    export wall;
+}

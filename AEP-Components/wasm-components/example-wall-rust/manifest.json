@@ -1,0 +1,44 @@
+{
+  "manifest_version": "1",
+  "id": "example-wall-rust",
+  "version": "2.9.0",
+  "kind": "wasm_extension",
+  "path": "AEP-Components/wasm-components/example-wall-rust",
+  "description": "Example Rust custom Admit wall of kind wasm_extension blocking unapproved restricted_secret payloads and admin:drop_database.",
+  "requires": [],
+  "capabilities": [
+    "wasm_extension",
+    "admit_wall"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 4,
+    "min_disk_mb": 1,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Reference Rust custom Admit wall implementing aep:extension-wall@2.9.0.",
+    "use_when": [
+      "authoring a custom Admit wall in Rust without forking the AEP 2.9 kernel"
+    ],
+    "avoid_when": [
+      "modifying built-in Admit walls"
+    ],
+    "pairs_with": []
+  },
+  "implementation": {
+    "language": "rust",
+    "wit_world": "aep:extension-wall/extension-wall@2.9.0",
+    "wasm_artifact": "aep_wasm_example_wall_rust.wasm"
+  },
+  "extension_contract": {
+    "kind": "wasm_extension",
+    "wall_id": "ext.rust.restricted_payload",
+    "max_fuel": 50000000,
+    "max_memory_bytes": 16777216,
+    "max_table_elements": 4096,
+    "max_wasm_stack_bytes": 131072
+  }
+}

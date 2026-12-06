@@ -1,0 +1,45 @@
+{
+  "manifest_version": "1",
+  "id": "example-wall-js",
+  "version": "2.9.0",
+  "kind": "wasm_extension",
+  "path": "AEP-Components/wasm-components/example-wall-js",
+  "description": "Example JavaScript custom Admit wall of kind wasm_extension compiled via jco componentize.",
+  "requires": [],
+  "capabilities": [
+    "wasm_extension",
+    "admit_wall"
+  ],
+  "actions": [],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 16,
+    "min_disk_mb": 16,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Reference JavaScript custom Admit wall implementing aep:extension-wall@2.9.0 via jco componentize.",
+    "use_when": [
+      "authoring a custom Admit wall in JavaScript or TypeScript without forking the AEP 2.9 kernel"
+    ],
+    "avoid_when": [
+      "modifying built-in Admit walls"
+    ],
+    "pairs_with": []
+  },
+  "implementation": {
+    "language": "javascript",
+    "wit_world": "aep:extension-wall/extension-wall@2.9.0",
+    "wasm_artifact": "example_wall_js.wasm",
+    "source": "wall.js"
+  },
+  "extension_contract": {
+    "kind": "wasm_extension",
+    "wall_id": "ext.js.no_bulk_export",
+    "max_fuel": 200000000,
+    "max_memory_bytes": 67108864,
+    "max_table_elements": 10000,
+    "max_wasm_stack_bytes": 262144
+  }
+}

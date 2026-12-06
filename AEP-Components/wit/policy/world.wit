@@ -1,0 +1,33 @@
+package aep:policy@2.9.0;
+
+/// Pure GAP v1.3 profile validation and dynAEP causal-admit evaluation interface.
+/// Imports zero host interfaces.
+interface evaluator {
+    /// Parsed and schema-validated GAP v1.3 profile summary.
+    record gap-profile {
+        valid: bool,
+        error: option<string>,
+        document-count: u32,
+        permission-count: u32,
+        canonical-json: option<string>,
+    }
+
+    /// Collect-all dynAEP evaluation verdict over an event sequence.
+    record dynaep-verdict {
+        allow: bool,
+        closed-ids: list<string>,
+        closed-reasons: list<string>,
+        deny-report-json: option<string>,
+        events-checked: u32,
+    }
+
+    /// Parse and validate one or more GAP v1.3 documents against the canonical schema profile.
+    load-gap: func(text: string) -> gap-profile;
+
+    /// Evaluate a JSON payload `{"snapshot": ..., "events": [...]}` through dynAEP collect-all admit.
+    dynaep-check: func(events-json: string) -> dynaep-verdict;
+}
+
+world policy {
+    export evaluator;
+}

@@ -1,0 +1,34 @@
+package aep:envelope@2.9.0;
+
+/// Unified Validation Envelope collection and evaluation interface.
+interface collector {
+    /// Outcome of one wall evaluated in the single collect-all pass.
+    record wall-outcome {
+        id: string,
+        closed: bool,
+        reason: string,
+        wall-class: string,
+    }
+
+    /// Complete collected envelope verdict and 15-row evaluation-chain projection.
+    /// A deny is returned as a value (`allow = false`); malformed input never panics.
+    record collected-envelope {
+        allow: bool,
+        action-path: string,
+        bridge-ts-ms: s64,
+        walls: list<wall-outcome>,
+        closed-ids: list<string>,
+        closed-set-key: string,
+        deny-report-json: option<string>,
+        evaluation-chain-json: string,
+    }
+
+    /// Collect and evaluate all envelope walls for a proposal JSON (`EnvelopeAction`)
+    /// against a snapshot context JSON (`Snapshot`) in one collect-all pass.
+    collect: func(proposal-json: string, context-json: string) -> collected-envelope;
+}
+
+world envelope {
+    import aep:host/clock@2.9.0;
+    export collector;
+}

@@ -2,6 +2,8 @@
 //! byte-for-byte differential verification harness for AEP 2.9 WebAssembly components.
 
 pub mod admit_diff;
+pub mod evidence_ledger_diff;
+pub mod extra_diff;
 pub mod ucm_diff;
 
 use aep_lattice_crypto::{mldsa65_sign_detached, SignKeypair};
@@ -32,6 +34,42 @@ pub mod ucm_world {
     wasmtime::component::bindgen!({
         world: "ucm",
         path: "../../wit/ucm",
+    });
+}
+
+/// Generated host bindings for `aep:envelope@2.9.0`.
+#[allow(clippy::all)]
+pub mod envelope_world {
+    wasmtime::component::bindgen!({
+        world: "envelope",
+        path: "../../wit/envelope",
+    });
+}
+
+/// Generated host bindings for `aep:policy@2.9.0`.
+#[allow(clippy::all)]
+pub mod policy_world {
+    wasmtime::component::bindgen!({
+        world: "policy",
+        path: "../../wit/policy",
+    });
+}
+
+/// Generated host bindings for `aep:lattice@2.9.0`.
+#[allow(clippy::all)]
+pub mod lattice_world {
+    wasmtime::component::bindgen!({
+        world: "lattice",
+        path: "../../wit/lattice",
+    });
+}
+
+/// Generated host bindings for `aep:evidence-ledger@2.9.0`.
+#[allow(clippy::all)]
+pub mod evidence_ledger_world {
+    wasmtime::component::bindgen!({
+        world: "evidence-ledger",
+        path: "../../wit/evidence-ledger",
     });
 }
 
@@ -66,28 +104,44 @@ const ALLOWED_BASE_WASI_IMPORTS: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComponentKind {
     Admit,
+    Envelope,
+    Policy,
     Ucm,
+    Lattice,
+    EvidenceLedger,
 }
 
 impl ComponentKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Admit => "admit",
+            Self::Envelope => "envelope",
+            Self::Policy => "policy",
             Self::Ucm => "ucm",
+            Self::Lattice => "lattice",
+            Self::EvidenceLedger => "evidence-ledger",
         }
     }
 
     pub fn required_export(self) -> &'static str {
         match self {
             Self::Admit => "aep:admit/gate@2.9.0",
+            Self::Envelope => "aep:envelope/collector@2.9.0",
+            Self::Policy => "aep:policy/evaluator@2.9.0",
             Self::Ucm => "aep:ucm/engine@2.9.0",
+            Self::Lattice => "aep:lattice/verifier@2.9.0",
+            Self::EvidenceLedger => "aep:evidence-ledger/verifier@2.9.0",
         }
     }
 
     pub fn allowed_host_imports(self) -> &'static [&'static str] {
         match self {
             Self::Admit => &["aep:host/clock@2.9.0", "aep:host/policy-source@2.9.0"],
+            Self::Envelope => &["aep:host/clock@2.9.0"],
+            Self::Policy => &[],
             Self::Ucm => &["aep:host/signer@2.9.0", "aep:host/tzdb@2.9.0"],
+            Self::Lattice => &["aep:host/keys@2.9.0"],
+            Self::EvidenceLedger => &[],
         }
     }
 }
@@ -377,6 +431,116 @@ pub fn create_admit_linker(engine: &Engine) -> Result<Linker<AdmitHostState>, Ho
     Ok(linker)
 }
 
+/// Host state for `aep:envelope@2.9.0`.
+pub struct EnvelopeHostState {
+    pub table: ResourceTable,
+    pub wasi: WasiCtx,
+    pub now_ms: i64,
+    pub now_rfc3339: String,
+}
+
+impl EnvelopeHostState {
+    pub fn new(now_ms: i64, now_rfc3339: impl Into<String>) -> Self {
+        Self {
+            table: ResourceTable::new(),
+            wasi: WasiCtx::builder().build(),
+            now_ms,
+            now_rfc3339: now_rfc3339.into(),
+        }
+    }
+}
+
+impl WasiView for EnvelopeHostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl envelope_world::aep::host::clock::Host for EnvelopeHostState {
+    fn now_ms(&mut self) -> i64 {
+        self.now_ms
+    }
+
+    fn now_rfc3339(&mut self) -> String {
+        self.now_rfc3339.clone()
+    }
+}
+
+/// Host state for `aep:policy@2.9.0` (imports zero host capabilities).
+pub struct PolicyHostState {
+    pub table: ResourceTable,
+    pub wasi: WasiCtx,
+}
+
+impl PolicyHostState {
+    pub fn new() -> Self {
+        Self {
+            table: ResourceTable::new(),
+            wasi: WasiCtx::builder().build(),
+        }
+    }
+}
+
+impl Default for PolicyHostState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WasiView for PolicyHostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+/// Host state for `aep:lattice@2.9.0` (public keys only; zero private keys).
+pub struct LatticeHostState {
+    pub table: ResourceTable,
+    pub wasi: WasiCtx,
+    pub public_keys: BTreeMap<String, Vec<u8>>,
+}
+
+impl LatticeHostState {
+    pub fn new() -> Self {
+        Self {
+            table: ResourceTable::new(),
+            wasi: WasiCtx::builder().build(),
+            public_keys: BTreeMap::new(),
+        }
+    }
+
+    pub fn register_public_key(&mut self, key_id: impl Into<String>, public_key: Vec<u8>) {
+        self.public_keys.insert(key_id.into(), public_key);
+    }
+}
+
+impl Default for LatticeHostState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WasiView for LatticeHostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl lattice_world::aep::host::keys::Host for LatticeHostState {
+    fn get_public_key(&mut self, key_id: String) -> Option<Vec<u8>> {
+        self.public_keys.get(&key_id).cloned()
+    }
+}
+
 /// Build the strict linker for `aep:ucm@2.9.0`. Refuses any undeclared import.
 pub fn create_ucm_linker(engine: &Engine) -> Result<Linker<UcmHostState>, HostError> {
     let mut linker = Linker::<UcmHostState>::new(engine);
@@ -385,6 +549,37 @@ pub fn create_ucm_linker(engine: &Engine) -> Result<Linker<UcmHostState>, HostEr
         &mut linker,
         |s| s,
     )
+    .map_err(|e| HostError::Runtime(e.to_string()))?;
+    Ok(linker)
+}
+
+/// Build the strict linker for `aep:envelope@2.9.0`. Refuses any undeclared import.
+pub fn create_envelope_linker(engine: &Engine) -> Result<Linker<EnvelopeHostState>, HostError> {
+    let mut linker = Linker::<EnvelopeHostState>::new(engine);
+    add_restricted_wasi_sync(&mut linker)?;
+    envelope_world::Envelope::add_to_linker::<
+        EnvelopeHostState,
+        wasmtime::component::HasSelf<EnvelopeHostState>,
+    >(&mut linker, |s| s)
+    .map_err(|e| HostError::Runtime(e.to_string()))?;
+    Ok(linker)
+}
+
+/// Build the strict linker for `aep:policy@2.9.0`. Refuses any undeclared import.
+pub fn create_policy_linker(engine: &Engine) -> Result<Linker<PolicyHostState>, HostError> {
+    let mut linker = Linker::<PolicyHostState>::new(engine);
+    add_restricted_wasi_sync(&mut linker)?;
+    Ok(linker)
+}
+
+/// Build the strict linker for `aep:lattice@2.9.0`. Refuses any undeclared import.
+pub fn create_lattice_linker(engine: &Engine) -> Result<Linker<LatticeHostState>, HostError> {
+    let mut linker = Linker::<LatticeHostState>::new(engine);
+    add_restricted_wasi_sync(&mut linker)?;
+    lattice_world::Lattice::add_to_linker::<
+        LatticeHostState,
+        wasmtime::component::HasSelf<LatticeHostState>,
+    >(&mut linker, |s| s)
     .map_err(|e| HostError::Runtime(e.to_string()))?;
     Ok(linker)
 }

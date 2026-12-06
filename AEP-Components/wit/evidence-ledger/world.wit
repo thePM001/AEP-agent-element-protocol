@@ -1,0 +1,28 @@
+package aep:evidence-ledger@2.9.0;
+
+/// Pure RFC 6962 Evidence Ledger Merkle proof verifier interface.
+/// Zero host imports; safe to run offline in browsers via `jco` or in Wasmtime.
+interface verifier {
+    /// Compute the RFC 6962 Merkle Tree Hash (64 lowercase hex chars) over UTF-8 leaves.
+    compute-root: func(leaves: list<string>) -> string;
+
+    /// Verify an RFC 6962 inclusion proof (`L:<hex>` / `R:<hex>` steps) for `leaf` against `root`.
+    verify-inclusion: func(leaf: string, proof: list<string>, root: string) -> bool;
+
+    /// Verify an RFC 6962 append-only consistency proof from `(old-root, old-size)` to `(new-root, new-size)`.
+    verify-consistency: func(
+        old-root: string,
+        old-size: u32,
+        new-root: string,
+        new-size: u32,
+        proof: list<string>,
+    ) -> bool;
+
+    /// Verify a JSON Evidence Ledger proof bundle containing an inclusion proof and optional
+    /// consistency proof. Returns JSON status on Ok or structured JSON error on Err.
+    verify-bundle: func(bundle-json: string) -> result<string, string>;
+}
+
+world evidence-ledger {
+    export verifier;
+}

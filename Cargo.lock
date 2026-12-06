@@ -143,6 +143,8 @@ dependencies = [
  "aep-one-live-evaluation",
  "aep-potomitan",
  "aep-source-check",
+ "aep-ucm-core",
+ "aep-ucm-receipt",
  "aep-wall-set-backpressure",
  "aes-gcm",
  "anyhow",
@@ -163,6 +165,11 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "wasm-encoder 0.254.2",
+ "wasmparser 0.254.2",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wat",
 ]
 
 [[package]]
@@ -935,12 +942,17 @@ name = "aep-wasm-differential"
 version = "2.9.0"
 dependencies = [
  "aep-admit",
+ "aep-dynaep",
  "aep-envelope",
+ "aep-evaluation-chain",
+ "aep-evidence-ledger",
  "aep-kernel-types",
+ "aep-lattice-channel",
  "aep-lattice-crypto",
  "aep-ucm-core",
  "aep-ucm-lookup",
  "aep-ucm-receipt",
+ "gap-schema-profile-v13",
  "hex",
  "serde",
  "serde_json",
@@ -949,6 +961,59 @@ dependencies = [
  "wasmparser 0.254.2",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "aep-wasm-envelope"
+version = "2.9.0"
+dependencies = [
+ "aep-envelope",
+ "aep-evaluation-chain",
+ "aep-kernel-types",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "aep-wasm-evidence-ledger"
+version = "2.9.0"
+dependencies = [
+ "aep-evidence-ledger",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "aep-wasm-example-wall-rust"
+version = "2.9.0"
+dependencies = [
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "aep-wasm-lattice"
+version = "2.9.0"
+dependencies = [
+ "aep-lattice-channel",
+ "aep-lattice-crypto",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "aep-wasm-policy"
+version = "2.9.0"
+dependencies = [
+ "aep-dynaep",
+ "aep-kernel-types",
+ "gap-schema-profile-v13",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
 ]
 
 [[package]]

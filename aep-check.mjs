@@ -840,22 +840,30 @@ function cargoLayersSection(root) {
  */
 function wasmBuildSection(root) {
   const hostWit = join(root, "AEP-Components/wit/host/host.wit");
-  const admitHostWit = join(root, "AEP-Components/wit/admit/deps/aep-host/host.wit");
-  const ucmHostWit = join(root, "AEP-Components/wit/ucm/deps/aep-host/host.wit");
-  for (const p of [hostWit, admitHostWit, ucmHostWit]) {
+  const vendoredHostWits = [
+    join(root, "AEP-Components/wit/admit/deps/aep-host/host.wit"),
+    join(root, "AEP-Components/wit/envelope/deps/aep-host/host.wit"),
+    join(root, "AEP-Components/wit/ucm/deps/aep-host/host.wit"),
+    join(root, "AEP-Components/wit/lattice/deps/aep-host/host.wit"),
+  ];
+  for (const p of [hostWit, ...vendoredHostWits]) {
     if (!existsSync(p)) {
       console.log("wasm build: missing " + relative(root, p).split(sep).join("/"));
       return { passed: false };
     }
   }
   const hostBody = readFileSync(hostWit, "utf8");
-  if (readFileSync(admitHostWit, "utf8") !== hostBody || readFileSync(ucmHostWit, "utf8") !== hostBody) {
-    console.log("wasm build: WIT deps/aep-host/host.wit drifted from AEP-Components/wit/host/host.wit");
-    return { passed: false };
+  for (const p of vendoredHostWits) {
+    if (readFileSync(p, "utf8") !== hostBody) {
+      console.log("wasm build: WIT " + relative(root, p).split(sep).join("/") + " drifted from AEP-Components/wit/host/host.wit");
+      return { passed: false };
+    }
   }
   const scripts = [
     "AEP-Components/wasm-components/scripts/wasm-build.sh",
     "AEP-Components/wasm-components/scripts/wasm-differential.sh",
+    "AEP-Components/wasm-components/scripts/wasm-browser-build.sh",
+    "AEP-Components/wasm-components/example-wall-js/build.sh",
   ];
   for (const rel of scripts) {
     const full = join(root, rel);
@@ -882,7 +890,17 @@ function wasmBuildSection(root) {
     "-p",
     "aep-wasm-admit",
     "-p",
+    "aep-wasm-envelope",
+    "-p",
+    "aep-wasm-policy",
+    "-p",
     "aep-wasm-ucm",
+    "-p",
+    "aep-wasm-lattice",
+    "-p",
+    "aep-wasm-evidence-ledger",
+    "-p",
+    "aep-wasm-example-wall-rust",
   ];
   const result = runChild(root, "cargo", args);
   if (result.status !== 0) {

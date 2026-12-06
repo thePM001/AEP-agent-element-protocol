@@ -3,6 +3,7 @@ use aep_base_node::dock_event;
 use aep_base_node::dock_keys::{load_or_create_dock_kem, AgentSignKeyStore};
 use aep_base_node::dock_log::{DockEvent, LogConfig};
 use aep_base_node::lattice_memory::MemoryReport;
+use aep_base_node::wasm_kernel_config::WasmKernelConfig;
 use aep_base_node::{
     bootstrap_contracts_from_lrps, drain_docking_servers, health, now_unix, open_lattice_db,
     record_lattice_event, run_docking_servers, sockets_exist, BaseNodeHealth, DockingRuntime,
@@ -55,6 +56,8 @@ struct BaseNodeConfigSection {
     internet_up: bool,
     #[serde(default)]
     mesh_peers: u32,
+    #[serde(default)]
+    wasm_kernel: WasmKernelConfig,
 }
 
 #[derive(Debug, Parser)]
@@ -113,6 +116,7 @@ struct ResolvedConfig {
     mesh_peers: u32,
     correctwriting_en_priority: u8,
     lrps: Vec<String>,
+    wasm_kernel: WasmKernelConfig,
 }
 
 fn arg_present(flag: &str) -> bool {
@@ -136,6 +140,7 @@ fn resolve_config(cli: &Cli) -> Result<ResolvedConfig, Box<dyn std::error::Error
         mesh_peers: cli.mesh_peers,
         correctwriting_en_priority: CORRECTWRITING_EN_PRIORITY,
         lrps: Vec::new(),
+        wasm_kernel: WasmKernelConfig::default(),
     };
 
     if let Some(path) = &cli.config {
@@ -148,6 +153,7 @@ fn resolve_config(cli: &Cli) -> Result<ResolvedConfig, Box<dyn std::error::Error
             resolved.correctwriting_en_priority = file.base_node.correctwriting_en_priority;
         }
         resolved.lrps = file.base_node.lrps;
+        resolved.wasm_kernel = file.base_node.wasm_kernel;
     }
 
     if arg_present("--socket-base") {
@@ -521,6 +527,27 @@ async fn run() -> Result<u8, Box<dyn std::error::Error>> {
         return Ok(verify_memory(&lattice_db));
     }
     if cli.daemon {
+        #[cfg(feature = "wasm-kernel")]
+        if cfg.wasm_kernel.enabled {
+            let data_dir = data_dir_for(&lattice_db);
+            let _kernel = aep_base_node::wasm_kernel::BaseNodeWasmKernel::load_from_config(
+                &data_dir,
+                &cfg.wasm_kernel,
+                None,
+            )?;
+            info!(
+                component = COMPONENT_ID,
+                components = cfg.wasm_kernel.pinned_digests.len(),
+                "verified signed wasm-kernel components"
+            );
+        }
+        #[cfg(not(feature = "wasm-kernel"))]
+        if cfg.wasm_kernel.enabled {
+            return Err(
+                "base-node.json enables wasm_kernel, but aep-base-node was built without --features wasm-kernel"
+                    .into(),
+            );
+        }
         return run_daemon(&cfg, &lattice_db).await;
     }
 

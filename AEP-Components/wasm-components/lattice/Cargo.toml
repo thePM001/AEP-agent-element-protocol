@@ -1,0 +1,25 @@
+[package]
+name = "aep-wasm-lattice"
+description = "Thin wasm32-wasip2 Component Model wrapper for public-key-only AEP 2.9 Lattice capsule and channel verification (aep:lattice@2.9.0)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+aep-lattice-channel = { path = "../../lattice-channels/crate" }
+aep-lattice-crypto = { path = "../../lattice-crypto/crate", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "0.57.1", default-features = false, features = ["macros", "realloc", "std"] }
+
+[lints]
+workspace = true

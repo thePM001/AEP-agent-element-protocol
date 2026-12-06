@@ -1,0 +1,50 @@
+package aep:host@2.9.0;
+
+/// Host-owned wall clock capability for pure kernel components.
+interface clock {
+    /// Current host wall clock in Unix epoch milliseconds.
+    now-ms: func() -> s64;
+
+    /// Current host UTC timestamp formatted as RFC 3339 seconds (`YYYY-MM-DDTHH:MM:SSZ`).
+    now-rfc3339: func() -> string;
+}
+
+/// Host-owned read-only policy source capability.
+interface policy-source {
+    /// Fetch a named policy document (such as `writing.gap`) from the host store.
+    get-policy: func(name: string) -> option<string>;
+}
+
+/// Host-owned ML-DSA-65 receipt signer.
+/// Private keys stay strictly inside the native host and never enter a WASM component.
+interface signer {
+    /// Public signing identity and timestamp for the active host key.
+    record signer-identity {
+        node-id: string,
+        public-key-hex: string,
+        issued-at: string,
+    }
+
+    /// Read the active host signing identity before canonicalizing a receipt body.
+    identity: func() -> result<signer-identity, string>;
+
+    /// Sign canonical JCS receipt bytes with the host ML-DSA-65 private key.
+    /// Returns the detached signature encoded as lowercase hex.
+    sign-receipt: func(payload: list<u8>) -> result<string, string>;
+}
+
+/// Host-owned read-only IANA TZDB provider so UCM components need zero filesystem access.
+interface tzdb {
+    /// Active IANA tzdb version string (for example `2026f`).
+    version: func() -> string;
+
+    /// Return raw TZif bytes for one validated IANA zone name (for example `Europe/Zurich`).
+    get-tzif: func(iana-name: string) -> option<list<u8>>;
+}
+
+/// Host-owned read-only public key lookup for verification components.
+/// Only public verifying keys are exposed; private keys never leave the native host.
+interface keys {
+    /// Return raw ML-DSA-65 public key bytes for one trusted key identifier.
+    get-public-key: func(key-id: string) -> option<list<u8>>;
+}

@@ -108,6 +108,11 @@ export const CRATE_LAYERS = {
   'aep-coshell': 3,
   'aep-ucb': 3,
   'aep-wasm-admit': 3,
+  'aep-wasm-envelope': 3,
+  'aep-wasm-evidence-ledger': 3,
+  'aep-wasm-example-wall-rust': 3,
+  'aep-wasm-lattice': 3,
+  'aep-wasm-policy': 3,
   'aep-wasm-ucm': 3,
   'multi-base-node-core': 3,
 
