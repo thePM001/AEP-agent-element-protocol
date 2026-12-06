@@ -54,6 +54,17 @@ flowchart LR
 
 AEP 2.9 is a reference protocol library: a set of working components a builder attaches to a system. The Base Node is the kernel. Every other folder is a protocol component, a runtime installer or a document.
 
+## Four foundational shells and integration layers
+
+Before the 20 main protocol components, four overarching layers bind AEP 2.9 to live agent sessions, policy hyperlattices, signed extensions and external connectors:
+
+| Layer | What it is | Home folder | README |
+|-------|------------|-------------|--------|
+| COSHELL Basic | Bounded Apache-2.0 agent session cell runner (`aep-coshell`) uniting gVisor CAW (11), Base Node dock admission (01), Scanners (12), dynAEP 2.0 (07) and AEP Workspaces (19) with hash-chained local audit logs | `AEP-COSHELL-BASIC/` | [README](AEP-COSHELL-BASIC/README.md) |
+| Hyperlattice Wrap | Policy hyperlattice and custom sub-lattice wrap governing cross-component policy composition and runtime policy envelopes over dynAEP (07) and GAP (06) | `AEP-Components/hyperlattice/` | [README](AEP-Components/hyperlattice/README.md) |
+| AEP Namespace Extensions | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall running inside bounded `aep-wasm-sandbox` memory and fuel limits | `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` | [README](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) |
+| AEP FA Connectors | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client connectors over dual HTTP/MCP and `.aep-cart` v2 cartridge-dock transports | `AEP-User-Experience/AEP-FA-CONNECTORS/` | [README](AEP-User-Experience/AEP-FA-CONNECTORS/README.md) |
+
 ## 20 main components
 
 The numbers and names follow the AEP page at https://aep.newlisbon.agency. The data file [`AEP-Components/component-map.json`](AEP-Components/component-map.json) lists every folder of each component.
@@ -617,8 +628,9 @@ Four folders under `AEP-Components/` serve more than one component:
 | [`AEP-Components/`](AEP-Components/) | Protocol components, EDEs (component 20) and the component map |
 | [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) | Rust CAW host sandboxes running agent commands inside gVisor, component 11 |
 | [`AEP-Workspaces/`](AEP-Workspaces/) | Declarative multi-repository workspaces and atomic EDE plus CAW orchestration, component 19 |
+| [`AEP-COSHELL-BASIC/`](AEP-COSHELL-BASIC/) | Bounded Apache-2.0 agent session cell runner (`aep-coshell`) |
 | [`AEP-Policy-System/`](AEP-Policy-System/) | GAP policies, presets, Policy Builder and Schema Builder |
-| [`AEP-User-Experience/`](AEP-User-Experience/) | Harness, operator documents and examples |
+| [`AEP-User-Experience/`](AEP-User-Experience/) | Harness, operator documents, examples, AEP-NAMESPACE-EXTENSIONS and AEP-FA-CONNECTORS |
 | [`AEP-Research-Paper/`](https://github.com/thePM001/AEP-agent-element-protocol/blob/main/AEP-Research-Paper/) | DAL-AEP research paper assets (PDF + OTS proof) |
 | [`docker/`](docker/) | Container entrypoint and runtime dependencies |
 | [`rust/`](rust/) | Build output folder of the Rust workspace |
