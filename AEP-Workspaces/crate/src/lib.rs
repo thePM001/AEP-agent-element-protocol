@@ -5,9 +5,11 @@
 //! and `aep-base-node` strictly across their existing trust boundaries.
 
 pub mod check;
+pub mod control;
 pub mod ident;
 pub mod init;
 pub mod ledger;
+pub mod machine;
 pub mod manifest;
 pub mod orchestrator;
 

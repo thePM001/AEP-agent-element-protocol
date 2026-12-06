@@ -2,11 +2,14 @@
 
 use aep_workspaces::check::check_topology;
 use aep_workspaces::init::{init_topology, InitTemplate};
-use aep_workspaces::ledger::{list_records, read_and_verify_ledger};
+use aep_workspaces::ledger::{
+    list_records, read_and_verify_ledger, read_control_state, ControlState,
+};
 use aep_workspaces::manifest::load_topology;
 use aep_workspaces::orchestrator::{
-    close_work, diff_work, exec_work, open_work, promote_work, scan_work, verify_work, OpenRequest,
-    RunnerBins, SystemRunner,
+    close_work, diff_work, exec_work, open_work, pause_workspace, promote_work, resume_workspace,
+    scan_work, verify_work, workspace_status, ControlRequest, OpenRequest, RunnerBins,
+    SystemRunner,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
@@ -70,6 +73,9 @@ enum Cmd {
         /// Registered agent identifier.
         #[arg(long)]
         agent: String,
+        /// Optional repeatable declarative path-glob reservations (e.g. --owns-paths src/auth/**).
+        #[arg(long = "owns-paths", value_name = "GLOB")]
+        owns_paths: Vec<String>,
     },
     /// Run a command inside the paired CAW gVisor sandbox.
     Exec {
@@ -97,6 +103,32 @@ enum Cmd {
     },
     /// Expire an unpromoted draft and close the paired work session.
     Close { work_id: String },
+    /// Freeze the local workspace topology (blocks open and promote while active drafts drain).
+    Pause {
+        /// Human-readable reason for pausing the workspace.
+        #[arg(long, default_value = "operator maintenance")]
+        reason: String,
+        /// Operator or actor identifier recording the pause.
+        #[arg(long, default_value = "operator")]
+        actor: String,
+        /// Optional explicit target epoch for causal merge (concurrent pause beats resume).
+        #[arg(long)]
+        epoch: Option<u64>,
+    },
+    /// Unfreeze a paused local workspace topology so open and promote are allowed again.
+    Resume {
+        /// Human-readable reason for resuming the workspace.
+        #[arg(long, default_value = "operator resume")]
+        reason: String,
+        /// Operator or actor identifier recording the resume.
+        #[arg(long, default_value = "operator")]
+        actor: String,
+        /// Optional explicit target epoch for causal merge (refused if dominated by a pause).
+        #[arg(long)]
+        epoch: Option<u64>,
+    },
+    /// Inspect workspace pause control state and active draft sessions.
+    Status,
     /// Verify the SHA-256 hash chain of workspace-ledger.jsonl.
     LedgerCheck,
 }
@@ -162,6 +194,20 @@ fn run(
         }
         Cmd::List => {
             let loaded = load_topology(root)?;
+            let ledger_dir = Path::new(&loaded.topology.ledger_dir);
+            match read_control_state(ledger_dir) {
+                ControlState::DefaultActive => println!("control: active (epoch=0)"),
+                ControlState::Valid(rec) => println!(
+                    "control: {} (epoch={} actor={} reason={})",
+                    rec.mode.as_str(),
+                    rec.epoch,
+                    rec.actor,
+                    rec.reason
+                ),
+                ControlState::Corrupt { detail } => {
+                    println!("control: paused (corrupt; DENY on miss: {detail})")
+                }
+            }
             println!("workspaces ({}):", loaded.workspaces.len());
             for (ws_id, (_, ws)) in &loaded.workspaces {
                 let lanes: Vec<&str> = ws.lanes.keys().map(String::as_str).collect();
@@ -175,15 +221,21 @@ fn run(
             let records = list_records(Path::new(&loaded.topology.ledger_dir))?;
             println!("sessions ({}):", records.len());
             for r in records {
+                let owns = if r.owns_paths.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | owns_paths={}", r.owns_paths.join(","))
+                };
                 println!(
-                    "  {} | ws={} lane={} repo={} state={:?} draft={} caw={}",
+                    "  {} | ws={} lane={} repo={} state={:?} draft={} caw={}{}",
                     r.work_id,
                     r.workspace_id,
                     r.lane,
                     r.repository,
                     r.state,
                     r.ede_draft_id,
-                    r.caw_session_id
+                    r.caw_session_id,
+                    owns
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -194,6 +246,7 @@ fn run(
             branch,
             lane,
             agent,
+            owns_paths,
         } => {
             let rec = open_work(
                 root,
@@ -203,6 +256,7 @@ fn run(
                     branch: &branch,
                     lane: &lane,
                     agent_id: &agent,
+                    owns_paths,
                 },
                 runner,
                 bins,
@@ -211,6 +265,9 @@ fn run(
             println!("ede_draft_id: {}", rec.ede_draft_id);
             println!("caw_session_id: {}", rec.caw_session_id);
             println!("tree_path: {}", rec.tree_path);
+            if !rec.owns_paths.is_empty() {
+                println!("owns_paths: {}", rec.owns_paths.join(","));
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Exec {
@@ -256,6 +313,84 @@ fn run(
         Cmd::Close { work_id } => {
             let rec = close_work(root, &work_id, runner, bins)?;
             println!("work_id: {} state={:?}", rec.work_id, rec.state);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Pause {
+            reason,
+            actor,
+            epoch,
+        } => {
+            let rec = pause_workspace(
+                root,
+                &ControlRequest {
+                    reason: &reason,
+                    actor: &actor,
+                    epoch,
+                },
+            )?;
+            println!("mode: {}", rec.mode.as_str());
+            println!("epoch: {}", rec.epoch);
+            println!("actor: {}", rec.actor);
+            println!("reason: {}", rec.reason);
+            println!("updated_utc: {}", rec.updated_utc);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Resume {
+            reason,
+            actor,
+            epoch,
+        } => {
+            let rec = resume_workspace(
+                root,
+                &ControlRequest {
+                    reason: &reason,
+                    actor: &actor,
+                    epoch,
+                },
+            )?;
+            println!("mode: {}", rec.mode.as_str());
+            println!("epoch: {}", rec.epoch);
+            println!("actor: {}", rec.actor);
+            println!("reason: {}", rec.reason);
+            println!("updated_utc: {}", rec.updated_utc);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Status => {
+            let status = workspace_status(root)?;
+            match &status.control {
+                ControlState::DefaultActive => {
+                    println!("mode: active");
+                    println!("paused: false");
+                    println!("corrupt: false");
+                    println!("epoch: 0");
+                }
+                ControlState::Valid(rec) => {
+                    println!("mode: {}", rec.mode.as_str());
+                    println!("paused: {}", status.control.is_paused());
+                    println!("corrupt: false");
+                    println!("epoch: {}", rec.epoch);
+                    println!("actor: {}", rec.actor);
+                    println!("reason: {}", rec.reason);
+                    println!("updated_utc: {}", rec.updated_utc);
+                }
+                ControlState::Corrupt { detail } => {
+                    println!("mode: paused");
+                    println!("paused: true");
+                    println!("corrupt: true");
+                    println!("detail: {detail}");
+                }
+            }
+            println!("workspaces: {}", status.workspaces);
+            println!("active_sessions: {}", status.active_sessions);
+            println!("total_sessions: {}", status.total_sessions);
+            for r in &status.records {
+                if r.state.is_active() {
+                    println!(
+                        "  active {} | ws={} lane={} repo={} state={:?}",
+                        r.work_id, r.workspace_id, r.lane, r.repository, r.state
+                    );
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::LedgerCheck => {

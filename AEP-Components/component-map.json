@@ -353,6 +353,10 @@
       "role": "The Universal Computation Module, the exact calculation engine with signed receipts."
     },
     {
+      "folder": "AEP-Components/wasm",
+      "role": "Deterministic Wasmtime sandbox with memory plus fuel and epoch limits used by signed AEP-Extensions walls."
+    },
+    {
       "folder": "AEP-Components/wasm-components",
       "role": "Thin wasm32-wasip2 Component Model wrappers for Tier 1 kernel crates and the deterministic Wasmtime differential verification host."
     },
@@ -361,7 +365,7 @@
       "role": "WebAssembly Interface Types (WIT) packages defining the pure capability boundaries for AEP 2.9 kernel components."
     },
     {
-      "folder": "AEP-COSHELL",
+      "folder": "AEP-COSHELL-BASIC",
       "role": "COSHELL Basic bounded session cell runner built over Rust and gVisor CAWs, AEP Base Node admission, embedded dynAEP 2.0 and AEP Workspaces."
     }
   ],

@@ -1,0 +1,13 @@
+{
+  "name": "@aep/sdk",
+  "version": "2.9.0",
+  "description": "Strict TypeScript openRunspace SDK over dual native AEP 3.0 AX HTTP/MCP and docked AEP 2.9 Cartridge Dock transports",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ]
+}

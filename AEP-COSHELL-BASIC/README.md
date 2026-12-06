@@ -2,6 +2,8 @@
 
 Status: reference. Stability: evolving.
 
+![COSHELL Basic architecture](AEP_2.9_COSHELL_BASIC.jpg)
+
 ## What it is
 
 COSHELL Basic (`aep-coshell`) is a bounded session cell runner built strictly on top of the open-source AEP 2.9 components:
@@ -14,15 +16,15 @@ COSHELL Basic (`aep-coshell`) is a bounded session cell runner built strictly on
 
 ## Layout
 
-- `AEP-COSHELL/Cargo.toml` - crate manifest for `aep-coshell` (`[lints] workspace = true`)
-- `AEP-COSHELL/src/lib.rs` - crate root and unified `CoshellError`
-- `AEP-COSHELL/src/cell.rs` - bounded session cell lifecycle manager (`spawn`, `exec`, `deliver`, `status`, `terminate`)
-- `AEP-COSHELL/src/caw.rs` - Rust and gVisor CAW, Base Node dock admission and `aep-scanners` checks
-- `AEP-COSHELL/src/dynaep.rs` - embedded `aep-dynaep` 2.0 Action Lattice and `CausalOrderingEngine` integration
-- `AEP-COSHELL/src/workspace.rs` - `AEP-Workspaces` identifier checks and workspace boundary digest binding
-- `AEP-COSHELL/src/audit.rs` - tamper-evident SHA-256 session audit chain
-- `AEP-COSHELL/src/main.rs` - CLI entry point (`aep-coshell`)
-- `AEP-COSHELL/proof/coshell-basic-e2e.sh` - end-to-end verification script
+- `AEP-COSHELL-BASIC/Cargo.toml` - crate manifest for `aep-coshell` (`[lints] workspace = true`)
+- `AEP-COSHELL-BASIC/src/lib.rs` - crate root and unified `CoshellError`
+- `AEP-COSHELL-BASIC/src/cell.rs` - bounded session cell lifecycle manager (`spawn`, `exec`, `deliver`, `status`, `terminate`)
+- `AEP-COSHELL-BASIC/src/caw.rs` - Rust and gVisor CAW, Base Node dock admission and `aep-scanners` checks
+- `AEP-COSHELL-BASIC/src/dynaep.rs` - embedded `aep-dynaep` 2.0 Action Lattice and `CausalOrderingEngine` integration
+- `AEP-COSHELL-BASIC/src/workspace.rs` - `AEP-Workspaces` identifier checks and workspace boundary digest binding
+- `AEP-COSHELL-BASIC/src/audit.rs` - tamper-evident SHA-256 session audit chain
+- `AEP-COSHELL-BASIC/src/main.rs` - CLI entry point (`aep-coshell`)
+- `AEP-COSHELL-BASIC/proof/coshell-basic-e2e.sh` - end-to-end verification script
 
 ## Interfaces
 
@@ -48,7 +50,7 @@ aep-coshell doctor       --state <dir> [--caw-data <dir>] [--base-node <dir>]
 ```bash
 cargo test -p aep-coshell
 cargo clippy -p aep-coshell --all-targets
-bash AEP-COSHELL/proof/coshell-basic-e2e.sh
+bash AEP-COSHELL-BASIC/proof/coshell-basic-e2e.sh
 ```
 
 ## Related documents

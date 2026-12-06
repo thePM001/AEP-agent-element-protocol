@@ -49,7 +49,14 @@ const WORKSPACE_DEF_KEYS = new Set([
   "policies",
   "wrap_coverage",
   "quotas",
+  "machine_requirements",
   "does_not",
+]);
+
+const WORKSPACE_MACHINE_REQ_KEYS = new Set([
+  "min_free_disk_gb",
+  "min_ram_gb",
+  "min_cpu_cores",
 ]);
 
 const WORKSPACE_LANE_KEYS = new Set([
@@ -746,6 +753,33 @@ export function validateWorkspaceDefinitionDoc(doc, knownProfiles = null) {
   if (Array.isArray(doc.policies)) {
     for (const pol of doc.policies) {
       if (!isSafeWorkspaceRelPath(pol)) errors.push(`invalid policy path: ${String(pol)}`);
+    }
+  }
+  if (doc.machine_requirements !== undefined) {
+    if (!isObject(doc.machine_requirements)) {
+      errors.push("machine_requirements must be an object");
+    } else {
+      const reqKeys = Object.keys(doc.machine_requirements);
+      if (reqKeys.length === 0) {
+        errors.push(
+          "machine_requirements must declare at least one threshold (min_free_disk_gb, min_ram_gb or min_cpu_cores)",
+        );
+      }
+      for (const mk of reqKeys) {
+        if (!WORKSPACE_MACHINE_REQ_KEYS.has(mk)) {
+          errors.push(`machine_requirements has unknown key: ${mk}`);
+          continue;
+        }
+        const val = doc.machine_requirements[mk];
+        if (
+          typeof val !== "number"
+          || !Number.isInteger(val)
+          || !Number.isSafeInteger(val)
+          || val <= 0
+        ) {
+          errors.push(`machine_requirements.${mk} must be a positive integer`);
+        }
+      }
     }
   }
   return { valid: errors.length === 0, errors };

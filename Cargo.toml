@@ -15,6 +15,7 @@ members = [
     "AEP-Components/conformance/crate",
     "AEP-Base-Node/AEP-Docks/ucb/crate",
     "AEP-Base-Node/AEP-Docks/ucb/perimeter-v1",
+    "AEP-Base-Node/cartridge-dock",
     "AEP-Components/admit/crate",
     "AEP-Components/covenant/crate",
     "AEP-Components/ede/crate",
@@ -72,8 +73,11 @@ members = [
     # Default generic AEP Workspaces orchestrator harmonized with EDEs and CAWs.
     "AEP-Workspaces/crate",
     # COSHELL Basic: bounded agent session cells built over Rust and gVisor CAWs, Base Node, dynAEP 2.0 and AEP Workspaces.
-    "AEP-COSHELL",
+    "AEP-COSHELL-BASIC",
     # WebAssembly Component Model (wasm32-wasip2) kernel components and differential host.
+    "AEP-Components/wasm/crate",
+    "AEP-Extensions/aep-extension-loader",
+    "AEP-SDKs/rust/aep-runspace-sdk",
     "AEP-Components/wasm-components/admit",
     "AEP-Components/wasm-components/ucm",
     "AEP-Components/wasm-components/differential",

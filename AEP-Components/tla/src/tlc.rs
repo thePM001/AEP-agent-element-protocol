@@ -237,6 +237,21 @@ fn run_tlc_in_dir(tool: Tool, dir: &Path, meta: &Path, file_name: &str, cfg_name
     classify_with_duration(output.status.success(), &text, duration_ms)
 }
 
+/// Model check `tla` (`.tla` or `.tla.md`) with an explicit `.cfg` file.
+pub fn check_model_with_cfg(tla: &Path, cfg: &Path) -> Outcome {
+    let Ok(raw) = std::fs::read_to_string(tla) else {
+        return Outcome::Fail("tlc-path");
+    };
+    let Some(tla_text) = crate::extract_tla_source(tla, &raw) else {
+        return Outcome::Fail("tlc-path");
+    };
+    let Ok(cfg_text) = std::fs::read_to_string(cfg) else {
+        return Outcome::Fail("tlc-path");
+    };
+    let module = crate::model_stem(tla);
+    check_model_text(&module, &tla_text, &cfg_text)
+}
+
 /// Model check `tla` (`.tla` or `.tla.md`) with its sibling `.cfg`.
 pub fn check_model(tla: &Path) -> Outcome {
     if crate::is_literate_tla_path(tla) {

@@ -3,39 +3,55 @@
   "id": "community-extension-template",
   "version": "2.9.0",
   "kind": "template",
-  "path": "AEP-Base-Node/AEP-Registry/components/",
-  "description": "Template for community WASM protocol extensions from the canonical tree.",
+  "path": "AEP-Extensions/",
+  "description": "Template for signed community wasm_extension walls under AEP-Extensions across AEP 2.9 and AEP 3.0.",
   "requires": [],
-  "capabilities": [],
+  "capabilities": [
+    "wasm_extension"
+  ],
   "actions": [],
   "setup_hooks": [],
   "resource_requirements": {
-    "min_memory_mb": 0,
-    "min_disk_mb": 0,
+    "min_memory_mb": 4,
+    "min_disk_mb": 1,
     "requires_internet": false,
     "gpu_required": false
   },
   "cca": {
-    "summary": "Copy this template to add custom extensions.",
+    "summary": "Copy this template and create extension.gaplune under AEP-Extensions/ to add custom signed WASM extensions.",
     "use_when": [
-      "building custom extensions"
+      "building custom signed wasm_extension validation walls or UCB adapters"
     ],
-    "avoid_when": [],
+    "avoid_when": [
+      "placing unsigned native dynamic libraries or proprietary Runspace engine logic in AEP-Extensions"
+    ],
     "pairs_with": []
   },
   "implementation": {
     "source": "canonical-tree"
+  },
+  "extension_contract": {
+    "schema_id": "gaplune.aep.extension.manifest.v1",
+    "kind": "wasm_extension",
+    "manifest_file": "extension.gaplune",
+    "signature_algorithm": "ML-DSA-65",
+    "hash_algorithm": "SHA-256",
+    "sandbox_crate": "AEP-Components/wasm/crate",
+    "max_memory_pages": 64,
+    "max_fuel": 1000000,
+    "timeout_ms": 2000
   },
   "composer_node": {
     "type": "wasm_policy",
     "label": "My WASM Extension",
     "short": "MX",
     "color": "#94a3b8",
-    "description": "Replace with your extension description"
+    "description": "Replace with your signed wasm_extension description"
   },
   "install_steps": [
-    "Copy AEP-Base-Node/AEP-Registry/components/community-extension-template.json",
-    "Add entry to AEP-Base-Node/AEP-Registry/catalog.json"
+    "Create AEP-Extensions/<extension-id>/ with extension.gaplune and a wasm32-unknown-unknown module",
+    "Pin wasm_sha256 and sign the canonical transcript with ML-DSA-65",
+    "Load through aep-extension-loader over AEP-Components/wasm/crate"
   ],
   "role": "internal"
 }

@@ -22,6 +22,7 @@
 //! key (identity.rs), passes its agent profile from the operator folder (profile.rs),
 //! holds the lock of the draft and asks the EDE lifecycle wall of dynAEP.
 
+pub mod content_wall;
 pub mod forge;
 pub mod git;
 pub mod hoststage;
@@ -439,25 +440,7 @@ fn findings(r: &Record, from: &str, tree: &str, list: &[git::Entry]) -> Vec<Stri
                 continue;
             }
         };
-        if !is_prose(&e.path) {
-            continue;
-        }
-        if std::str::from_utf8(&bytes).is_err() {
-            out.push(format!("{}: prose file that is not UTF-8 text", e.path));
-            continue;
-        }
-        match git::added_lines(r, from, tree, &e.path) {
-            Ok(lines) => {
-                for (n, line) in lines {
-                    for w in aep_admit::compile_writing_walls(&line) {
-                        if w.closed {
-                            out.push(format!("{}:{}: {} {}", e.path, n, w.id, w.reason));
-                        }
-                    }
-                }
-            }
-            Err(x) => out.push(format!("{}: {}", e.path, x)),
-        }
+        content_wall::scan_blob(r, from, tree, &e.path, &bytes, is_prose(&e.path), &mut out);
     }
     out
 }

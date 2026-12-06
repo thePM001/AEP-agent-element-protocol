@@ -309,3 +309,45 @@ fn apalache_solver_missing_tool_obeys_off_warn_strict() {
     assert_eq!(strict.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&strict.stdout).contains("apalache-missing"));
 }
+
+#[test]
+fn models_header_drift_denies_and_vacuous_buggy_cfg_denies() {
+    let d = Scratch::new("drift-vacuity");
+    d.write("Cargo.toml", "[workspace]\n");
+    d.write("AEP-Components/.keep", "");
+    d.write(
+        "AEP-Components/tla/Good.tla",
+        "\\* Models: AEP-Components/missing_source.rs\n---- MODULE Good ----\nVARIABLES x\nInit == x = 0\nNext == x' = 1 - x\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nTypeOK == x \\in {0, 1}\nFlips == []<>(x = 1)\n====\n",
+    );
+    d.write("AEP-Components/tla/Good.cfg", GOOD_CFG);
+
+    let drift_out = d
+        .bin()
+        .env("AEP_TLA_PROFILE", "off")
+        .arg("AEP-Components/tla/Good.tla")
+        .output()
+        .expect("run drift");
+    assert_eq!(drift_out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&drift_out.stdout).contains("models-header-drift"));
+
+    if aep_tla_verify::tlc::available() {
+        let v = Scratch::new("vacuous-buggy");
+        let valid_tla = "---- MODULE Good ----\nEXTENDS Naturals\nVARIABLES x\nInit == x = 0\nNext == x' = 1 - x\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nTypeOK == x \\in {0, 1}\nFlips == []<>(x = 1)\n====\n";
+        v.write("Good.tla", valid_tla);
+        v.write("Good.cfg", GOOD_CFG);
+        // Deliberately vacuous buggy config (same passing Spec!) must be denied by strict TLC.
+        v.write("Good_Buggy.cfg", GOOD_CFG);
+        let vac = v
+            .bin()
+            .env("AEP_TLA_PROFILE", "strict")
+            .arg("Good.tla")
+            .output()
+            .expect("run vacuous");
+        assert_eq!(vac.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&vac.stdout).contains("vacuous-buggy-cfg"),
+            "stdout: {}",
+            String::from_utf8_lossy(&vac.stdout)
+        );
+    }
+}

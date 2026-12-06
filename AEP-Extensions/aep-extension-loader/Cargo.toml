@@ -1,0 +1,26 @@
+[package]
+name = "aep-extension-loader"
+description = "Unified AEP-Extensions GAPLUNE manifest validator and signed ML-DSA-65 wasm_extension wall loader over aep-wasm-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "aep_extension_loader"
+path = "src/lib.rs"
+
+[dependencies]
+aep-lattice-crypto = { path = "../../AEP-Components/lattice-crypto/crate", default-features = false }
+aep-wasm-sandbox = { path = "../../AEP-Components/wasm/crate" }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+wat = "1.254.0"
+
+[lints]
+workspace = true

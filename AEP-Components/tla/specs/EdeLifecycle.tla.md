@@ -2,8 +2,11 @@
 
 Literate TLA+ module for Component 20 (`aep-ede` Enforced Draft Environment). Proves that promotion requires matching scan and verify verdicts on the exact current tree digest, edits invalidate stale proofs and a promoted draft cannot be edited or promoted twice.
 
+Models: AEP-Components/ede/crate/src/lib.rs, AEP-Components/ede/crate/src/store.rs
+
 ```tla
 ---- MODULE EdeLifecycle ----
+\* Models: AEP-Components/ede/crate/src/lib.rs, AEP-Components/ede/crate/src/store.rs
 \* Formal lifecycle model for AEP 2.9 Enforced Draft Environments (Component 20).
 EXTENDS Naturals
 
@@ -116,6 +119,21 @@ Next ==
   \/ Reset
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
+
+\* Intentional buggy transition used strictly by EdeLifecycle_Buggy.cfg
+\* to prove PromoteRequiresVerifiedTree is non-vacuous.
+BuggyPromoteStale ==
+  /\ phase = "edited"
+  /\ promoteCount = 0
+  /\ phase' = "promoted"
+  /\ promoteCount' = promoteCount + 1
+  /\ UNCHANGED <<treeDigest, scannedDigest, verifiedDigest, scanAllow, verifyAllow>>
+
+BuggyNext ==
+  \/ Next
+  \/ BuggyPromoteStale
+
+BuggySpec == Init /\ [][BuggyNext]_vars /\ WF_vars(Next)
 
 PromoteRequiresVerifiedTree ==
   phase = "promoted" =>

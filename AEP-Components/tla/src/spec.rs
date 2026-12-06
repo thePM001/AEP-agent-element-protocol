@@ -25,6 +25,97 @@ pub fn sibling_cfg_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Discover optional paired `<Stem>_Fixed.cfg` and `<Stem>_Buggy*.cfg` vacuity
+/// configurations sitting beside `path`.
+pub fn sibling_vacuity_cfgs(path: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let stem = model_stem(path);
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let fixed_name = format!("{stem}_Fixed.cfg");
+    let fixed_candidate = dir.join(&fixed_name);
+    let fixed = fixed_candidate.is_file().then_some(fixed_candidate);
+    let buggy_prefix = format!("{stem}_Buggy");
+    let mut buggy = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_file() {
+                continue;
+            }
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with(&buggy_prefix) && name.ends_with(".cfg") {
+                    buggy.push(p);
+                }
+            }
+        }
+    }
+    buggy.sort();
+    (fixed, buggy)
+}
+
+/// Extract repo-relative source file paths declared by `Models:` or `\* Models:`
+/// headers in a `.tla` or `.tla.md` file.
+pub fn parse_models_header(raw: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("\\* Models:")
+            .or_else(|| trimmed.strip_prefix("Models:"));
+        let Some(rest) = rest else {
+            continue;
+        };
+        for item in rest.split(',') {
+            let cleaned = item.trim().trim_matches('`');
+            if !cleaned.is_empty() && seen.insert(cleaned.to_string()) {
+                out.push(cleaned.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Walk upward from `start` to locate the enclosing repository root.
+pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
+    let abs = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let mut cur = if abs.is_file() {
+        abs.parent().map(Path::to_path_buf)
+    } else {
+        Some(abs)
+    };
+    while let Some(dir) = cur {
+        if dir.join("Cargo.toml").is_file() && dir.join("AEP-Components").is_dir() {
+            return Some(dir);
+        }
+        cur = dir.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+/// Validate every path declared in a `Models:` header against `repo_root`.
+/// Returns any invalid or missing paths; an empty vector means zero drift.
+pub fn validate_models_header(raw: &str, repo_root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for rel in parse_models_header(raw) {
+        let p = Path::new(&rel);
+        let invalid = p.is_absolute()
+            || rel.contains('\\')
+            || p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+        if invalid {
+            problems.push(format!("invalid-model-path:{rel}"));
+            continue;
+        }
+        if !repo_root.join(p).is_file() {
+            problems.push(format!("missing-model-path:{rel}"));
+        }
+    }
+    problems
+}
+
 /// Extract TLA+ source from either a raw `.tla` file or the first fenced
 /// `tla` block of a literate `.tla.md` specification.
 pub fn extract_tla_source(path: &Path, raw: &str) -> Option<String> {

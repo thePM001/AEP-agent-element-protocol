@@ -296,8 +296,8 @@
       "kind": "template",
       "bundled": false,
       "default_enabled": false,
-      "path": "AEP-Base-Node/AEP-Registry/components/",
-      "description": "Template for custom WASM or protocol extensions.",
+      "path": "AEP-Extensions/",
+      "description": "Template for signed community wasm_extension walls under AEP-Extensions across AEP 2.9 and AEP 3.0.",
       "manifest": "AEP-Base-Node/AEP-Registry/components/community-extension-template.json",
       "role": "internal"
     },

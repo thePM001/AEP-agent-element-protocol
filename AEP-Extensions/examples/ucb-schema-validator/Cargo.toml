@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "ucb-schema-validator"
+description = "Reference signed wasm_extension implementing a deterministic typed UCB schema validator wall across AEP 2.9 and AEP 3.0"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "ucb_schema_validator"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

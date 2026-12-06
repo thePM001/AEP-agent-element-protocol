@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 /// Every shipped TLA+ model relative to `AEP-Components/tla`.
-const MODEL_REGISTRY: [(&str, &str); 14] = [
+const MODEL_REGISTRY: [(&str, &str); 15] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
@@ -20,6 +20,10 @@ const MODEL_REGISTRY: [(&str, &str); 14] = [
     (
         "UnifiedValidationEnvelope",
         "specs/UnifiedValidationEnvelope.tla.md",
+    ),
+    (
+        "WorkspaceOrchestrator",
+        "specs/WorkspaceOrchestrator.tla.md",
     ),
     ("WrapComplete", "WrapComplete.tla"),
 ];
@@ -207,4 +211,50 @@ fn lattice_memory_model_pins_positive_bounds_and_crate_coupling() {
     assert!(scopes >= 2);
     assert!(max_seq >= 2);
     let _ = std::any::type_name::<aep_lattice_memory::LogBackend>();
+}
+
+#[test]
+fn workspace_orchestrator_pins_bounds_and_vacuity_files() {
+    let cfg = read(&model_dir().join("specs/WorkspaceOrchestrator.cfg"));
+    let max_active = cfg_constant(&cfg, "MaxActive");
+    let max_ops = cfg_constant(&cfg, "MaxOps");
+    assert!((1..=2).contains(&max_active));
+    assert!(max_ops >= 2);
+}
+
+#[test]
+fn models_headers_resolve_without_drift_and_reject_stale_paths() {
+    let root = model_dir();
+    let repo_root = aep_tla_verify::find_repo_root(&root)
+        .unwrap_or_else(|| panic!("failed to locate repo root from {}", root.display()));
+    for rel in [
+        "specs/WorkspaceOrchestrator.tla.md",
+        "specs/EdeLifecycle.tla.md",
+    ] {
+        let path = root.join(rel);
+        let raw = read(&path);
+        let declared = aep_tla_verify::parse_models_header(&raw);
+        assert!(
+            !declared.is_empty(),
+            "{rel}: expected non-empty Models: header"
+        );
+        let drift = aep_tla_verify::validate_models_header(&raw, &repo_root);
+        assert!(drift.is_empty(), "{rel}: Models header drift: {drift:?}");
+
+        let (fixed, buggy) = aep_tla_verify::sibling_vacuity_cfgs(&path);
+        assert!(fixed.is_some(), "{rel}: expected sibling *_Fixed.cfg");
+        assert!(
+            !buggy.is_empty(),
+            "{rel}: expected at least one sibling *_Buggy*.cfg"
+        );
+    }
+
+    // Negative check: stale or escaping paths in a Models: header must be caught.
+    let stale = "\\* Models: AEP-Workspaces/crate/src/does_not_exist.rs, ../escape.rs\n";
+    let problems = aep_tla_verify::validate_models_header(stale, &repo_root);
+    assert_eq!(
+        problems.len(),
+        2,
+        "expected 2 drift errors, got {problems:?}"
+    );
 }

@@ -22,6 +22,7 @@ export const SCRIPT_FILES = [
   "AEP-Policy-System/**/*.{ts,mts,cts,mjs,js,cjs}",
   "AEP-Base-Node/**/*.{ts,mts,cts,mjs,js,cjs}",
   "AEP-User-Experience/**/*.{ts,mts,cts,mjs,js,cjs}",
+  "AEP-SDKs/**/*.{ts,mts,cts,mjs,js,cjs}",
 ];
 
 export default tseslint.config(

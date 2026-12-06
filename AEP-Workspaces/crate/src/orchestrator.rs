@@ -1,13 +1,18 @@
 //! Harmonized EDE + CAW session lifecycle orchestrator.
 
+pub use crate::control::{
+    pause_workspace, resume_workspace, workspace_status, ControlRequest, WorkspaceStatus,
+};
 use crate::ident::{
     is_valid_agent_id, is_valid_branch, is_valid_lane, is_valid_repo, is_valid_workspace_id,
     new_work_id, unix_now,
 };
 use crate::ledger::{
-    append_ledger, compute_tree_digest, list_records, load_record, save_record, WorkRecord,
-    WorkState,
+    append_ledger_locked, compute_tree_digest, globs_overlap, list_records_locked, load_record,
+    load_record_locked, lock_workspace, normalize_owns_paths, read_control_state_locked,
+    save_record_locked, sync_reservations_index_locked, WorkRecord, WorkState,
 };
+pub use crate::machine::{check_machine_requirements, MachineProbe, SystemMachineProbe};
 use crate::manifest::{load_topology, LaneConfig, LoadedTopology, WorkspaceManifest};
 use crate::{Result, WorkspaceError};
 use std::path::Path;
@@ -85,6 +90,8 @@ pub struct OpenRequest<'a> {
     pub branch: &'a str,
     pub lane: &'a str,
     pub agent_id: &'a str,
+    /// Optional repeatable declarative path-glob reservations scoped to `repository` and `branch`.
+    pub owns_paths: Vec<String>,
 }
 
 /// Outcome of `aep-workspace verify <work_id>`.
@@ -207,6 +214,17 @@ pub fn open_work(
     runner: &dyn ToolRunner,
     bins: &RunnerBins,
 ) -> Result<WorkRecord> {
+    open_work_with_probe(root, req, runner, bins, &SystemMachineProbe)
+}
+
+/// Same as [`open_work`] with an injectable [`MachineProbe`] for deterministic testing.
+pub fn open_work_with_probe(
+    root: &Path,
+    req: &OpenRequest<'_>,
+    runner: &dyn ToolRunner,
+    bins: &RunnerBins,
+    probe: &dyn MachineProbe,
+) -> Result<WorkRecord> {
     if !is_valid_workspace_id(req.workspace_id) {
         return Err(WorkspaceError::InvalidIdent {
             kind: "workspace_id",
@@ -238,6 +256,8 @@ pub fn open_work(
         });
     }
 
+    let owns_paths = normalize_owns_paths(&req.owns_paths)?;
+
     let loaded = load_topology(root)?;
     let (ws, lane) = resolve_ws_and_lane(&loaded, req.workspace_id, req.lane)?;
     require_verb(req.workspace_id, req.lane, lane, "ede.seed")?;
@@ -254,7 +274,12 @@ pub fn open_work(
     }
 
     let ledger_dir = Path::new(&loaded.topology.ledger_dir);
-    let existing = list_records(ledger_dir)?;
+    if let Some(reqs) = &ws.machine_requirements {
+        check_machine_requirements(req.workspace_id, reqs, ledger_dir, probe)?;
+    }
+    let lock = lock_workspace(ledger_dir)?;
+    read_control_state_locked(&lock).ensure_writable("open")?;
+    let existing = list_records_locked(&lock)?;
     let active_count = existing
         .iter()
         .filter(|r| r.workspace_id == req.workspace_id && r.state.is_active())
@@ -264,6 +289,26 @@ pub fn open_work(
             "workspace {} reached max_active_drafts quota ({})",
             req.workspace_id, ws.quotas.max_active_drafts
         )));
+    }
+
+    if !owns_paths.is_empty() {
+        for held in existing.iter().filter(|r| {
+            r.state.is_active()
+                && r.repository.eq_ignore_ascii_case(req.repository)
+                && r.branch == req.branch
+                && !r.owns_paths.is_empty()
+        }) {
+            for req_glob in &owns_paths {
+                for held_glob in &held.owns_paths {
+                    if globs_overlap(req_glob, held_glob) {
+                        return Err(WorkspaceError::PolicyDenied(format!(
+                            "path glob '{}' overlaps active reservation '{}' held by work session {} on {}@{}",
+                            req_glob, held_glob, held.work_id, held.repository, held.branch
+                        )));
+                    }
+                }
+            }
+        }
     }
 
     // Step 1: seed EDE draft outside the sandbox.
@@ -361,10 +406,12 @@ pub fn open_work(
             updated_utc: now,
             closed_utc: Some(now),
             state: WorkState::RolledBack,
+            owns_paths: Vec::new(),
         };
-        let _ = save_record(ledger_dir, &rollback_rec);
-        let _ = append_ledger(
-            ledger_dir,
+        let _ = save_record_locked(&lock, &rollback_rec);
+        let _ = sync_reservations_index_locked(&lock);
+        let _ = append_ledger_locked(
+            &lock,
             "rolled_back",
             &work_id,
             req.workspace_id,
@@ -416,10 +463,22 @@ pub fn open_work(
         updated_utc: now,
         closed_utc: None,
         state: WorkState::Open,
+        owns_paths,
     };
-    save_record(ledger_dir, &rec)?;
-    append_ledger(
-        ledger_dir,
+    save_record_locked(&lock, &rec)?;
+    sync_reservations_index_locked(&lock)?;
+    let open_detail = if rec.owns_paths.is_empty() {
+        format!("repo={} branch={}", req.repository, req.branch)
+    } else {
+        format!(
+            "repo={} branch={} owns_paths={}",
+            req.repository,
+            req.branch,
+            rec.owns_paths.join(",")
+        )
+    };
+    append_ledger_locked(
+        &lock,
         "open",
         &work_id,
         req.workspace_id,
@@ -427,9 +486,31 @@ pub fn open_work(
         req.agent_id,
         &draft_id,
         &caw_session_id,
-        &format!("repo={} branch={}", req.repository, req.branch),
+        &open_detail,
     )?;
     Ok(rec)
+}
+
+fn run_caw_exec(
+    base_node_data: &str,
+    caw_session_id: &str,
+    limit: u64,
+    command: &[String],
+    runner: &dyn ToolRunner,
+    bins: &RunnerBins,
+) -> Result<ToolOutput> {
+    let mut args = vec![
+        "exec".to_string(),
+        "--data".to_string(),
+        base_node_data.to_string(),
+        "--session".to_string(),
+        caw_session_id.to_string(),
+        "--time-limit".to_string(),
+        limit.to_string(),
+        "--run".to_string(),
+    ];
+    args.extend(command.iter().cloned());
+    runner.run(&bins.caw_bin, &args, None)
 }
 
 /// Run one command inside the paired CAW gVisor sandbox for `work_id`.
@@ -458,18 +539,14 @@ pub fn exec_work(
     let limit = time_limit_override
         .map(|v| v.min(lane.time_limit_secs))
         .unwrap_or(lane.time_limit_secs);
-    let mut args = vec![
-        "exec".to_string(),
-        "--data".to_string(),
-        loaded.topology.base_node_data.clone(),
-        "--session".to_string(),
-        rec.caw_session_id.clone(),
-        "--time-limit".to_string(),
-        limit.to_string(),
-        "--run".to_string(),
-    ];
-    args.extend(command.iter().cloned());
-    runner.run(&bins.caw_bin, &args, None)
+    run_caw_exec(
+        &loaded.topology.base_node_data,
+        &rec.caw_session_id,
+        limit,
+        command,
+        runner,
+        bins,
+    )
 }
 
 /// Run `aep-ede diff` outside the sandbox for `work_id`.
@@ -496,7 +573,8 @@ pub fn scan_work(
 ) -> Result<WorkRecord> {
     let loaded = load_topology(root)?;
     let ledger_dir = Path::new(&loaded.topology.ledger_dir);
-    let mut rec = load_record(ledger_dir, work_id)?;
+    let lock = lock_workspace(ledger_dir)?;
+    let mut rec = load_record_locked(&lock, work_id)?;
     if !rec.state.is_active() {
         return Err(WorkspaceError::PolicyDenied(format!(
             "work session {work_id} is not active"
@@ -529,9 +607,9 @@ pub fn scan_work(
         rec.state = WorkState::Scanned;
     }
     rec.updated_utc = unix_now();
-    save_record(ledger_dir, &rec)?;
-    append_ledger(
-        ledger_dir,
+    save_record_locked(&lock, &rec)?;
+    append_ledger_locked(
+        &lock,
         "scanned",
         &rec.work_id,
         &rec.workspace_id,
@@ -553,41 +631,65 @@ pub fn verify_work(
 ) -> Result<VerifyOutcome> {
     let loaded = load_topology(root)?;
     let ledger_dir = Path::new(&loaded.topology.ledger_dir);
-    let mut rec = load_record(ledger_dir, work_id)?;
-    if !rec.state.is_active() {
-        return Err(WorkspaceError::PolicyDenied(format!(
-            "work session {work_id} is not active"
-        )));
-    }
-    let (_, lane) = resolve_ws_and_lane(&loaded, &rec.workspace_id, &rec.lane)?;
-    let tree_digest = compute_tree_digest(Path::new(&rec.tree_path))?;
 
-    for (idx, raw_cmd) in lane.verify_commands.iter().enumerate() {
+    // Phase 1: snapshot active session metadata under the workspace lock, then drop the lock so
+    // parallel verify commands execute concurrently inside their paired CAW sandboxes.
+    let (tree_path, caw_session_id, verify_commands, time_limit_secs) = {
+        let lock = lock_workspace(ledger_dir)?;
+        let rec = load_record_locked(&lock, work_id)?;
+        if !rec.state.is_active() {
+            return Err(WorkspaceError::PolicyDenied(format!(
+                "work session {work_id} is not active"
+            )));
+        }
+        let (_, lane) = resolve_ws_and_lane(&loaded, &rec.workspace_id, &rec.lane)?;
+        (
+            rec.tree_path,
+            rec.caw_session_id,
+            lane.verify_commands.clone(),
+            lane.time_limit_secs,
+        )
+    };
+
+    // Phase 2: compute pre-verify digest and run each declared verification command unlocked.
+    let tree_digest = compute_tree_digest(Path::new(&tree_path))?;
+    for (idx, raw_cmd) in verify_commands.iter().enumerate() {
         let argv = split_command_argv(raw_cmd)?;
-        let out = exec_work(root, work_id, None, &argv, runner, bins)?;
+        let out = run_caw_exec(
+            &loaded.topology.base_node_data,
+            &caw_session_id,
+            time_limit_secs,
+            &argv,
+            runner,
+            bins,
+        )?;
         if out.exit_code != 0 {
-            rec.last_verify_digest = None;
-            rec.verify_commands_passed = idx;
-            rec.updated_utc = unix_now();
-            if rec.state == WorkState::Verified {
-                rec.state = if rec.last_scan_id.is_some() {
-                    WorkState::Scanned
-                } else {
-                    WorkState::Open
-                };
+            let lock = lock_workspace(ledger_dir)?;
+            let mut rec = load_record_locked(&lock, work_id)?;
+            if rec.state.is_active() {
+                rec.last_verify_digest = None;
+                rec.verify_commands_passed = idx;
+                rec.updated_utc = unix_now();
+                if rec.state == WorkState::Verified {
+                    rec.state = if rec.last_scan_id.is_some() {
+                        WorkState::Scanned
+                    } else {
+                        WorkState::Open
+                    };
+                }
+                save_record_locked(&lock, &rec)?;
+                append_ledger_locked(
+                    &lock,
+                    "verify_failed",
+                    &rec.work_id,
+                    &rec.workspace_id,
+                    &rec.lane,
+                    &rec.agent_id,
+                    &rec.ede_draft_id,
+                    &rec.caw_session_id,
+                    &format!("cmd={raw_cmd} exit={}", out.exit_code),
+                )?;
             }
-            save_record(ledger_dir, &rec)?;
-            append_ledger(
-                ledger_dir,
-                "verify_failed",
-                &rec.work_id,
-                &rec.workspace_id,
-                &rec.lane,
-                &rec.agent_id,
-                &rec.ede_draft_id,
-                &rec.caw_session_id,
-                &format!("cmd={raw_cmd} exit={}", out.exit_code),
-            )?;
             return Err(WorkspaceError::VerifyFailed(format!(
                 "command '{raw_cmd}' exited {}: {}",
                 out.exit_code,
@@ -596,24 +698,33 @@ pub fn verify_work(
         }
     }
 
-    let post_digest = compute_tree_digest(Path::new(&rec.tree_path))?;
+    let post_digest = compute_tree_digest(Path::new(&tree_path))?;
+
+    // Phase 3: reload under the single workspace lock, re-check active state and commit atomically.
+    let lock = lock_workspace(ledger_dir)?;
+    let mut rec = load_record_locked(&lock, work_id)?;
+    if !rec.state.is_active() {
+        return Err(WorkspaceError::PolicyDenied(format!(
+            "work session {work_id} is not active"
+        )));
+    }
     if post_digest != tree_digest {
         rec.last_verify_digest = None;
         rec.updated_utc = unix_now();
-        save_record(ledger_dir, &rec)?;
+        save_record_locked(&lock, &rec)?;
         return Err(WorkspaceError::VerifyFailed(
             "draft working tree mutated during verification".to_string(),
         ));
     }
 
-    let passed = lane.verify_commands.len();
+    let passed = verify_commands.len();
     rec.last_verify_digest = Some(tree_digest.clone());
     rec.verify_commands_passed = passed;
     rec.state = WorkState::Verified;
     rec.updated_utc = unix_now();
-    save_record(ledger_dir, &rec)?;
-    append_ledger(
-        ledger_dir,
+    save_record_locked(&lock, &rec)?;
+    append_ledger_locked(
+        &lock,
         "verified",
         &rec.work_id,
         &rec.workspace_id,
@@ -646,7 +757,9 @@ pub fn promote_work(
     }
     let loaded = load_topology(root)?;
     let ledger_dir = Path::new(&loaded.topology.ledger_dir);
-    let mut rec = load_record(ledger_dir, work_id)?;
+    let lock = lock_workspace(ledger_dir)?;
+    read_control_state_locked(&lock).ensure_writable("promote")?;
+    let mut rec = load_record_locked(&lock, work_id)?;
     if !rec.state.is_active() {
         return Err(WorkspaceError::PolicyDenied(format!(
             "work session {work_id} is not active"
@@ -703,9 +816,10 @@ pub fn promote_work(
     rec.state = WorkState::Promoted;
     rec.updated_utc = now;
     rec.closed_utc = Some(now);
-    save_record(ledger_dir, &rec)?;
-    append_ledger(
-        ledger_dir,
+    save_record_locked(&lock, &rec)?;
+    sync_reservations_index_locked(&lock)?;
+    append_ledger_locked(
+        &lock,
         "promoted",
         &rec.work_id,
         &rec.workspace_id,
@@ -727,7 +841,8 @@ pub fn close_work(
 ) -> Result<WorkRecord> {
     let loaded = load_topology(root)?;
     let ledger_dir = Path::new(&loaded.topology.ledger_dir);
-    let mut rec = load_record(ledger_dir, work_id)?;
+    let lock = lock_workspace(ledger_dir)?;
+    let mut rec = load_record_locked(&lock, work_id)?;
     if !rec.state.is_active() {
         return Err(WorkspaceError::PolicyDenied(format!(
             "work session {work_id} is already closed"
@@ -752,9 +867,10 @@ pub fn close_work(
     rec.state = WorkState::Closed;
     rec.updated_utc = now;
     rec.closed_utc = Some(now);
-    save_record(ledger_dir, &rec)?;
-    append_ledger(
-        ledger_dir,
+    save_record_locked(&lock, &rec)?;
+    sync_reservations_index_locked(&lock)?;
+    append_ledger_locked(
+        &lock,
         "closed",
         &rec.work_id,
         &rec.workspace_id,

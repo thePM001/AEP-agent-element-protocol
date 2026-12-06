@@ -636,9 +636,76 @@ describe("AEP Workspaces GAP validation", () => {
     const def = parsed.runtime.find((d) => d.kind === "aep.workspace.definition");
     expect(topo).toBeDefined();
     expect(def).toBeDefined();
+    expect(def.machine_requirements).toEqual({
+      min_free_disk_gb: 2,
+      min_ram_gb: 1,
+      min_cpu_cores: 1,
+    });
     expect(validateWorkspaceTopologyDoc(topo)).toEqual({ valid: true, errors: [] });
     const profiles = new Set(Object.keys(compileMountProfilesFromGap()));
     expect(validateWorkspaceDefinitionDoc(def, profiles)).toEqual({ valid: true, errors: [] });
+  });
+
+  it("validates optional machine_requirements strictly in workspace definitions", () => {
+    const baseDef = {
+      kind: "aep.workspace.definition",
+      schema_id: "aep.workspace.v1",
+      workspace_id: "default",
+      role: "app workspace",
+      repositories: ["owner/example-app"],
+      lanes: {
+        dev: {
+          caw_profile: "ede-draft",
+          allowed_ede_verbs: ["ede.seed", "ede.scan"],
+          require_clean_scan: true,
+          require_green_verify: true,
+          verify_commands: ["cargo test --offline"],
+          time_limit_secs: 600,
+        },
+      },
+      wrap_coverage: "workspaces/default/wrap-coverage.yaml",
+      quotas: { max_active_drafts: 4, draft_quota_bytes: 8589934592 },
+    };
+    const profiles = new Set(["ede-draft"]);
+
+    // Omitted block passes cleanly.
+    expect(validateWorkspaceDefinitionDoc(baseDef, profiles)).toEqual({ valid: true, errors: [] });
+
+    // Partial and full positive-integer blocks pass cleanly.
+    expect(
+      validateWorkspaceDefinitionDoc({ ...baseDef, machine_requirements: { min_ram_gb: 999999 } }, profiles),
+    ).toEqual({ valid: true, errors: [] });
+    expect(
+      validateWorkspaceDefinitionDoc(
+        {
+          ...baseDef,
+          machine_requirements: { min_free_disk_gb: 10, min_ram_gb: 16, min_cpu_cores: 4 },
+        },
+        profiles,
+      ),
+    ).toEqual({ valid: true, errors: [] });
+
+    // Invalid blocks are strictly rejected.
+    const invalidCases = [
+      [null, "machine_requirements must be an object"],
+      [[], "machine_requirements must be an object"],
+      ["8gb", "machine_requirements must be an object"],
+      [{}, "machine_requirements must declare at least one threshold"],
+      [{ min_gpu_count: 1 }, "machine_requirements has unknown key: min_gpu_count"],
+      [{ min_free_disk_gb: 0 }, "machine_requirements.min_free_disk_gb must be a positive integer"],
+      [{ min_ram_gb: -8 }, "machine_requirements.min_ram_gb must be a positive integer"],
+      [{ min_cpu_cores: 2.5 }, "machine_requirements.min_cpu_cores must be a positive integer"],
+      [{ min_ram_gb: "16" }, "machine_requirements.min_ram_gb must be a positive integer"],
+      [{ min_cpu_cores: true }, "machine_requirements.min_cpu_cores must be a positive integer"],
+    ];
+    for (const [mreq, expectedErr] of invalidCases) {
+      const res = validateWorkspaceDefinitionDoc({ ...baseDef, machine_requirements: mreq }, profiles);
+      expect(res.valid, `expected invalid for ${JSON.stringify(mreq)}`).toBe(false);
+      expect(
+        res.errors.some((e) => e.includes(expectedErr)),
+        `expected error matching '${expectedErr}' for ${JSON.stringify(mreq)}, got ${JSON.stringify(res.errors)}`,
+      ).toBe(true);
+    }
   });
 
   it("refuses unknown keys, path traversal, unknown CAW profiles and bad EDE verbs", () => {

@@ -5,8 +5,10 @@ use crate::ident::{
     is_valid_workspace_id,
 };
 use crate::{Result, WorkspaceError};
+use serde::de::{DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +29,38 @@ fn default_true() -> bool {
 
 fn default_time_limit_secs() -> u64 {
     600
+}
+
+fn deserialize_some<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// Optional declarative local machine pre-open capacity thresholds.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MachineRequirements {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub min_free_disk_gb: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub min_ram_gb: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub min_cpu_cores: Option<u64>,
 }
 
 /// Top-level fleet topology manifest (`aep-workspaces.gap`).
@@ -83,6 +117,12 @@ pub struct WorkspaceManifest {
     pub policies: Vec<String>,
     pub wrap_coverage: String,
     pub quotas: WorkspaceQuotas,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub machine_requirements: Option<MachineRequirements>,
     #[serde(default)]
     pub does_not: Vec<String>,
 }
@@ -102,6 +142,166 @@ fn read_text(path: &Path) -> Result<String> {
     })
 }
 
+fn format_yaml_key(key: &serde_yaml::Value) -> String {
+    match key {
+        serde_yaml::Value::String(s) => s.clone(),
+        serde_yaml::Value::Number(n) => n.to_string(),
+        serde_yaml::Value::Bool(b) => b.to_string(),
+        serde_yaml::Value::Null => "null".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Strict YAML `DeserializeSeed` rejecting duplicate mapping keys anywhere in a document
+/// and reporting the exact dotted key path of the collision.
+struct UniqueYamlValue {
+    path: String,
+}
+
+impl UniqueYamlValue {
+    fn root() -> Self {
+        Self {
+            path: String::new(),
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for UniqueYamlValue {
+    type Value = serde_yaml::Value;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueYamlValue {
+    type Value = serde_yaml::Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any valid YAML value without duplicate mapping keys")
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::Null)
+    }
+
+    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::Null)
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        self.deserialize(deserializer)
+    }
+
+    fn visit_bool<E>(self, v: bool) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::Number(v.into()))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::Number(v.into()))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::Number(v.into()))
+    }
+
+    fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::String(v.to_string()))
+    }
+
+    fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+        Ok(serde_yaml::Value::String(v))
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut out = Vec::new();
+        let mut idx = 0usize;
+        while let Some(elem) = seq.next_element_seed(UniqueYamlValue {
+            path: if self.path.is_empty() {
+                format!("[{idx}]")
+            } else {
+                format!("{}[{idx}]", self.path)
+            },
+        })? {
+            out.push(elem);
+            idx += 1;
+        }
+        Ok(serde_yaml::Value::Sequence(out))
+    }
+
+    fn visit_map<M>(self, mut access: M) -> std::result::Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut map = serde_yaml::Mapping::new();
+        while let Some(key) = access.next_key_seed(UniqueYamlValue {
+            path: if self.path.is_empty() {
+                "<key>".to_string()
+            } else {
+                format!("{}.<key>", self.path)
+            },
+        })? {
+            let seg = format_yaml_key(&key);
+            let child_path = if self.path.is_empty() {
+                seg
+            } else {
+                format!("{}.{seg}", self.path)
+            };
+            if map.contains_key(&key) {
+                return Err(serde::de::Error::custom(format!(
+                    "duplicate YAML key at '{child_path}'"
+                )));
+            }
+            let val = access.next_value_seed(UniqueYamlValue { path: child_path })?;
+            map.insert(key, val);
+        }
+        Ok(serde_yaml::Value::Mapping(map))
+    }
+
+    fn visit_enum<A>(self, data: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: EnumAccess<'de>,
+    {
+        let (tag, variant) = data.variant::<String>()?;
+        let value = variant.newtype_variant_seed(UniqueYamlValue { path: self.path })?;
+        Ok(serde_yaml::Value::Tagged(Box::new(
+            serde_yaml::value::TaggedValue {
+                tag: serde_yaml::value::Tag::new(tag),
+                value,
+            },
+        )))
+    }
+}
+
+/// Parse all YAML documents in `raw` while strictly refusing duplicate mapping keys.
+pub fn parse_yaml_documents_strict(path: &Path, raw: &str) -> Result<Vec<serde_yaml::Value>> {
+    let mut docs = Vec::new();
+    for doc in serde_yaml::Deserializer::from_str(raw) {
+        let val =
+            UniqueYamlValue::root()
+                .deserialize(doc)
+                .map_err(|e| WorkspaceError::Manifest {
+                    path: path.display().to_string(),
+                    detail: format!("yaml parse error: {e}"),
+                })?;
+        docs.push(val);
+    }
+    Ok(docs)
+}
+
 /// Extract the runtime YAML document matching `expected_kind` from a single or multi-document `.gap` file.
 fn parse_runtime_doc<T: for<'de> Deserialize<'de>>(
     path: &Path,
@@ -109,11 +309,7 @@ fn parse_runtime_doc<T: for<'de> Deserialize<'de>>(
     expected_kind: &str,
 ) -> Result<T> {
     let mut matched: Option<serde_yaml::Value> = None;
-    for doc in serde_yaml::Deserializer::from_str(raw) {
-        let val = serde_yaml::Value::deserialize(doc).map_err(|e| WorkspaceError::Manifest {
-            path: path.display().to_string(),
-            detail: format!("yaml parse error: {e}"),
-        })?;
+    for val in parse_yaml_documents_strict(path, raw)? {
         if val.is_null() {
             continue;
         }
@@ -274,6 +470,32 @@ pub fn validate_workspace(path: &Path, ws: &WorkspaceManifest) -> Result<()> {
     }
     if ws.quotas.draft_quota_bytes == 0 {
         return Err(err("quotas.draft_quota_bytes must be positive".to_string()));
+    }
+    if let Some(reqs) = &ws.machine_requirements {
+        if reqs.min_free_disk_gb.is_none()
+            && reqs.min_ram_gb.is_none()
+            && reqs.min_cpu_cores.is_none()
+        {
+            return Err(err(
+                "machine_requirements must declare at least one threshold (min_free_disk_gb, min_ram_gb or min_cpu_cores)"
+                    .to_string(),
+            ));
+        }
+        if reqs.min_free_disk_gb == Some(0) {
+            return Err(err(
+                "machine_requirements.min_free_disk_gb must be positive".to_string(),
+            ));
+        }
+        if reqs.min_ram_gb == Some(0) {
+            return Err(err(
+                "machine_requirements.min_ram_gb must be positive".to_string()
+            ));
+        }
+        if reqs.min_cpu_cores == Some(0) {
+            return Err(err(
+                "machine_requirements.min_cpu_cores must be positive".to_string()
+            ));
+        }
     }
     Ok(())
 }

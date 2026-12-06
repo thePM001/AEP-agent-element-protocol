@@ -5,7 +5,7 @@
 use aep_tla_verify::tlc::{self, Outcome};
 use std::path::{Path, PathBuf};
 
-const MODELS: [(&str, &str); 14] = [
+const MODELS: [(&str, &str); 15] = [
     ("AdmitConjunction", "AdmitConjunction.tla"),
     ("BudgetWindow", "specs/BudgetWindow.tla.md"),
     ("CawKernelGate", "specs/CawKernelGate.tla.md"),
@@ -21,6 +21,10 @@ const MODELS: [(&str, &str); 14] = [
     (
         "UnifiedValidationEnvelope",
         "specs/UnifiedValidationEnvelope.tla.md",
+    ),
+    (
+        "WorkspaceOrchestrator",
+        "specs/WorkspaceOrchestrator.tla.md",
     ),
     ("WrapComplete", "WrapComplete.tla"),
 ];
@@ -390,13 +394,87 @@ fn mutants_fail_for_their_reason() {
             )],
             "tlc-safety",
         ),
+        // 31-33: WorkspaceOrchestrator
+        (
+            "WorkspaceOrchestrator",
+            "specs/WorkspaceOrchestrator.tla.md",
+            "WorkspaceOpenBypassesPause",
+            vec![(
+                "OpenOk(p) ==\n  /\\ p \\in Paths\n  /\\ lockDepth = 0\n  /\\ ~EffectivelyPaused",
+                "OpenOk(p) ==\n  /\\ p \\in Paths\n  /\\ lockDepth = 0\n  /\\ openedWhilePaused' = EffectivelyPaused",
+            ),
+            (
+                "       pathCollision, cawOrphanDraft, openedWhilePaused, promotedWhilePaused, corruptUsed\n     >>\n\n\\* EDE seed succeeds",
+                "       pathCollision, cawOrphanDraft, promotedWhilePaused, corruptUsed\n     >>\n\n\\* EDE seed succeeds",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "WorkspaceOrchestrator",
+            "specs/WorkspaceOrchestrator.tla.md",
+            "WorkspaceCawFailLeavesOrphanDraft",
+            vec![(
+                "OpenCawFailRollback(p) ==\n  /\\ p \\in Paths\n  /\\ lockDepth = 0\n  /\\ ~EffectivelyPaused\n  /\\ activeCount < MaxActive\n  /\\ p \\notin heldPaths\n  /\\ ledgerSeq < MaxOps\n  /\\ ledgerSeq' = ledgerSeq + 1\n  /\\ UNCHANGED <<\n       lockDepth, paused, corruptControl, controlEpoch, resumeBeatPause,\n       activeCount, heldPaths, pathCollision, cawOrphanDraft,\n       openedWhilePaused, promotedWhilePaused, corruptUsed\n     >>",
+                "OpenCawFailRollback(p) ==\n  /\\ p \\in Paths\n  /\\ lockDepth = 0\n  /\\ ~EffectivelyPaused\n  /\\ activeCount < MaxActive\n  /\\ p \\notin heldPaths\n  /\\ ledgerSeq < MaxOps\n  /\\ cawOrphanDraft' = TRUE\n  /\\ ledgerSeq' = ledgerSeq + 1\n  /\\ UNCHANGED <<\n       lockDepth, paused, corruptControl, controlEpoch, resumeBeatPause,\n       activeCount, heldPaths, pathCollision,\n       openedWhilePaused, promotedWhilePaused, corruptUsed\n     >>",
+            )],
+            "tlc-safety",
+        ),
+        (
+            "WorkspaceOrchestrator",
+            "specs/WorkspaceOrchestrator.tla.md",
+            "WorkspaceResumeBeatsConcurrentPause",
+            vec![(
+                "ConcurrentPauseBeatsResume ==\n  /\\ lockDepth = 0\n  /\\ controlEpoch < 2\n  /\\ ledgerSeq < MaxOps\n  /\\ paused' = TRUE\n  /\\ controlEpoch' = controlEpoch + 1\n  /\\ ledgerSeq' = ledgerSeq + 1\n  /\\ UNCHANGED <<\n       lockDepth, corruptControl, resumeBeatPause, activeCount, heldPaths,\n       pathCollision, cawOrphanDraft, openedWhilePaused, promotedWhilePaused, corruptUsed\n     >>",
+                "ConcurrentPauseBeatsResume ==\n  /\\ lockDepth = 0\n  /\\ controlEpoch < 2\n  /\\ ledgerSeq < MaxOps\n  /\\ paused' = FALSE\n  /\\ resumeBeatPause' = TRUE\n  /\\ controlEpoch' = controlEpoch + 1\n  /\\ ledgerSeq' = ledgerSeq + 1\n  /\\ UNCHANGED <<\n       lockDepth, corruptControl, activeCount, heldPaths,\n       pathCollision, cawOrphanDraft, openedWhilePaused, promotedWhilePaused, corruptUsed\n     >>",
+            )],
+            "tlc-safety",
+        ),
     ];
-    assert_eq!(cases.len(), 30);
+    assert_eq!(cases.len(), 33);
     for (base_name, base_rel, mutant_name, edits, reason) in cases {
         assert_eq!(
             mutant(base_name, base_rel, mutant_name, &edits),
             Outcome::Fail(reason),
             "{mutant_name}"
+        );
+    }
+}
+
+#[test]
+fn paired_fixed_and_buggy_vacuity_configs_hold() {
+    require_tlc();
+    let root = model_dir();
+    let pairs = [
+        (
+            "specs/WorkspaceOrchestrator.tla.md",
+            "specs/WorkspaceOrchestrator_Fixed.cfg",
+            "specs/WorkspaceOrchestrator_Buggy.cfg",
+            "tlc-safety",
+        ),
+        (
+            "specs/EdeLifecycle.tla.md",
+            "specs/EdeLifecycle_Fixed.cfg",
+            "specs/EdeLifecycle_Buggy.cfg",
+            "tlc-safety",
+        ),
+    ];
+    for (model_rel, fixed_rel, buggy_rel, expected_fail) in pairs {
+        let model_path = root.join(model_rel);
+        let fixed_out = tlc::check_model_with_cfg(&model_path, &root.join(fixed_rel));
+        match fixed_out {
+            Outcome::Pass(m) => {
+                assert!(
+                    m.states_generated.unwrap_or(0) > 0,
+                    "{fixed_rel}: expected nonzero states"
+                );
+            }
+            other => panic!("{fixed_rel} failed TLC: {other:?}"),
+        }
+        let buggy_out = tlc::check_model_with_cfg(&model_path, &root.join(buggy_rel));
+        assert_eq!(
+            buggy_out,
+            Outcome::Fail(expected_fail),
+            "{buggy_rel}: buggy vacuity config must fail with {expected_fail}"
         );
     }
 }

@@ -2,6 +2,13 @@
 
 This file is the EXTERNAL changelog. Public product notes for the AEP 2.9 public tree live here. Internal ticket-close records stay on the INTERNAL changelog and do not ride this tree.
 
+## [2.9.0] - 2026-12-06 - Cartridge Dock bridge, signed WebAssembly extensions and unified Runspace client SDKs
+AEP 2.9 adds the open-source `.aep-cart` v2 cartridge docking bridge, signed ML-DSA-65 WebAssembly extensions and unified Rust and TypeScript `openRunspace` client SDKs with zero proprietary runtime code in the public tree.
+
+- `AEP-Base-Node/cartridge-dock/` adds the thin DENY-on-miss `.aep-cart` v2 docking bridge over Wasmtime `48.0.11`, verifying offline Biscuit leases (`node_did`, validity window, seat bounds, revocation status and 4 KiB forensic attribution table) and returning deterministic `aep.runspace.entitlement_required` when unlicensed.
+- `AEP-Extensions/` ships `aep-extension-loader` (validating `extension.gaplune` SHA-256 binary pins and FIPS 204 ML-DSA-65 detached signatures inside bounded `aep-wasm-sandbox` fuel and memory limits) alongside the zero-dependency `examples/ucb-schema-validator` WebAssembly wall.
+- `AEP-SDKs/rust/aep-runspace-sdk` and `AEP-SDKs/typescript/` (`@aep/sdk`) expose `openRunspace` plus `projectCapabilities` plus `dryRun` plus `proposeBatch` plus `invokeVerb` plus `verifyReceipt` plus `teardown` with RFC 6962 Merkle receipt verification and dual `AxHttpTransport` plus `CartridgeDockTransport` adapters.
+
 ## [2.9.0] - 2026-12-02 - Container digest pinning, Rust toolchain pin, public claims table, crate layering and signed SBOM release workflow
 Container builds, Rust workspace modularity, public claims traceability and open-source release hygiene are hardened across the repository root and CI workflows.
 

@@ -108,6 +108,10 @@ wrap_coverage: workspaces/default/wrap-coverage.yaml
 quotas:
   max_active_drafts: 4
   draft_quota_bytes: 8589934592
+machine_requirements:
+  min_free_disk_gb: 2
+  min_ram_gb: 1
+  min_cpu_cores: 1
 does_not:
   - mount .git or agent signing keys inside a CAW sandbox
   - read control parameters from caller environment variables

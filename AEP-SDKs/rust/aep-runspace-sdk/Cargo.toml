@@ -1,0 +1,21 @@
+[package]
+name = "aep-runspace-sdk"
+description = "Unified Rust openRunspace SDK over dual native AEP 3.0 AX HTTP/MCP and docked AEP 2.9 Cartridge Dock transports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "aep_runspace_sdk"
+path = "src/lib.rs"
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

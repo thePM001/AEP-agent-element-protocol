@@ -34,6 +34,9 @@ export const MAX_PROD_RUST_LINES = 1000;
 export const CRATE_LAYERS = {
   // Layer 0: leaf primitives and standalone tools
   'aep-agent-control-hub': 0,
+  'aep-cartridge-dock': 0,
+  'aep-runspace-sdk': 0,
+  'aep-wasm-sandbox': 0,
   'aep-caw-cve-demo-trees': 0,
   'aep-caw-init': 0,
   'aep-caw-policy': 0,
@@ -54,6 +57,7 @@ export const CRATE_LAYERS = {
 
   // Layer 1: core protocol components and walls
   'aep-admit': 1,
+  'aep-extension-loader': 1,
   'aep-admit-channel-order-walls': 1,
   'aep-admit-temporal-bounds': 1,
   'aep-admit-writing-walls': 1,

@@ -161,11 +161,11 @@ docker compose -f docker-compose.public.yml exec aep aep init cursor
 
 ### COSHELL Basic (`aep-coshell`)
 
-AEP 2.9 ships **COSHELL Basic** ([`AEP-COSHELL/`](AEP-COSHELL/), [README](AEP-COSHELL/README.md)), a bounded Apache-2.0 session cell runner that unites the Rust and gVisor CAW (11), AEP Base Node kernel dock admission (01) plus Scanners (12), embedded dynAEP 2.0 (07) and AEP Workspaces (19) into one single-shot CLI (spawn, exec, deliver, status, terminate, audit-verify and doctor) with SHA-256 hash-chained local audit logs. Adding `docker-compose.caw.yml` enables `COSHELL=1` alongside `CAW=1`. You can also test it from source:
+AEP 2.9 ships **COSHELL Basic** ([`AEP-COSHELL-BASIC/`](AEP-COSHELL-BASIC/), [README](AEP-COSHELL-BASIC/README.md)), a bounded Apache-2.0 session cell runner that unites the Rust and gVisor CAW (11), AEP Base Node kernel dock admission (01) plus Scanners (12), embedded dynAEP 2.0 (07) and AEP Workspaces (19) into one single-shot CLI (spawn, exec, deliver, status, terminate, audit-verify and doctor) with SHA-256 hash-chained local audit logs. Adding `docker-compose.caw.yml` enables `COSHELL=1` alongside `CAW=1`. You can also test it from source:
 
 ```bash
 cargo test -p aep-coshell
-bash AEP-COSHELL/proof/coshell-basic-e2e.sh
+bash AEP-COSHELL-BASIC/proof/coshell-basic-e2e.sh
 ```
 
 ### Local development (source build)
@@ -447,9 +447,9 @@ flowchart LR
 
 **Readiness vs plan:** Active - Hardening (70 %, estimated by Gemini 4 Neon on 29.11.2026) - Rootless Rust gVisor sandbox, pinned rootfs, DNS-pinned egress and hash-chained audit are live; full command authorization at the kernel dock, read-only egress socket mount, file masks, HTTP proxy hardening, memory/CPU rlimits and intercept/mcp-security wiring remain open.
 
-**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus [`AEP-COSHELL/`](AEP-COSHELL/) for the **COSHELL Basic** bounded session cell runner (`aep-coshell`, [README](AEP-COSHELL/README.md)), `AEP-Components/isolation/`, `AEP-Components/intercept/` / `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
+**Where it lives:** [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) with the programs `aep-caw` and `aep-caw-init` and four crates, plus [`AEP-COSHELL-BASIC/`](AEP-COSHELL-BASIC/) for the **COSHELL Basic** bounded session cell runner (`aep-coshell`, [README](AEP-COSHELL-BASIC/README.md)), `AEP-Components/isolation/`, `AEP-Components/intercept/` / `AEP-Components/mcp-security/` and `AEP-Components/caw-cve-demo-trees/`.
 
-**Run and test:** Install the pinned gVisor once with `sudo bash AEP-CAWs-RustGvisor/proof/install-runsc.sh`, then run `cargo test -p aep-caw-policy -p aep-caw-runtime -p aep-caw-egress -p aep-caw-dock -p aep-coshell` and `bash AEP-COSHELL/proof/coshell-basic-e2e.sh`. The component READMEs have every command: [`AEP-CAWs-RustGvisor/README.md`](AEP-CAWs-RustGvisor/README.md) and [`AEP-COSHELL/README.md`](AEP-COSHELL/README.md).
+**Run and test:** Install the pinned gVisor once with `sudo bash AEP-CAWs-RustGvisor/proof/install-runsc.sh`, then run `cargo test -p aep-caw-policy -p aep-caw-runtime -p aep-caw-egress -p aep-caw-dock -p aep-coshell` and `bash AEP-COSHELL-BASIC/proof/coshell-basic-e2e.sh`. The component READMEs have every command: [`AEP-CAWs-RustGvisor/README.md`](AEP-CAWs-RustGvisor/README.md) and [`AEP-COSHELL-BASIC/README.md`](AEP-COSHELL-BASIC/README.md).
 
 ## 12 / Scanners
 
@@ -613,7 +613,9 @@ Four folders under `AEP-Components/` serve more than one component:
 
 | Directory | Role |
 |-----------|------|
-| [`AEP-Base-Node/`](AEP-Base-Node/) | Kernel: daemon, registry, Potomitan mesh, Agent Control Hub and the docks with UCB |
+| [`AEP-Base-Node/`](AEP-Base-Node/) | Kernel: daemon, registry, Potomitan mesh, Agent Control Hub, `.aep-cart` v2 `cartridge-dock` and docks with UCB |
+| [`AEP-Extensions/`](AEP-Extensions/) | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall |
+| [`AEP-SDKs/`](AEP-SDKs/) | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client SDKs with dual HTTP/MCP and cartridge-dock transports |
 | [`AEP-Components/`](AEP-Components/) | Protocol components, EDEs (component 20) and the component map |
 | [`AEP-CAWs-RustGvisor/`](AEP-CAWs-RustGvisor/) | Rust CAW host sandboxes running agent commands inside gVisor, component 11 |
 | [`AEP-Workspaces/`](AEP-Workspaces/) | Declarative multi-repository workspaces and atomic EDE plus CAW orchestration, component 19 |
@@ -685,6 +687,9 @@ Operator guides:
 | [`AEP-Components/dynAEP/CONFIG.md`](AEP-Components/dynAEP/CONFIG.md) | dynAEP configuration reference |
 | [`AEP-Base-Node/AEP-Agent-Control-Hub/README.md`](AEP-Base-Node/AEP-Agent-Control-Hub/README.md) | GAP capability profiles and CAW sandbox routing on Base Node |
 | [`AEP-Base-Node/AEP-Docks/README.md`](AEP-Base-Node/AEP-Docks/README.md) | Socket docks, UCB and UCD |
+| [`AEP-Base-Node/cartridge-dock/README.md`](AEP-Base-Node/cartridge-dock/README.md) | `.aep-cart` v2 Wasmtime `48.0.11` cartridge docking bridge and offline Biscuit lease contract |
+| [`AEP-Extensions/README.md`](AEP-Extensions/README.md) | Signed ML-DSA-65 WebAssembly extension contract and `ucb-schema-validator` example |
+| [`AEP-SDKs/README.md`](AEP-SDKs/README.md) | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client SDKs |
 | [`AEP-Policy-System/README.md`](AEP-Policy-System/README.md) | Policy files, presets and builders |
 | [`AEP-Policy-System/SETUP.md`](AEP-Policy-System/SETUP.md) | Live Admit GAP node setup |
 | [`AEP-Policy-System/schema-builder/README.md`](AEP-Policy-System/schema-builder/README.md) | Schema Builder |

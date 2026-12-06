@@ -1,0 +1,15 @@
+[package]
+name = "aep-cartridge-dock"
+description = "Thin DENY-on-miss AEP 2.9 Cartridge Dock bridge delegating openRunspace strictly to a valid docked commercial cartridge lease"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

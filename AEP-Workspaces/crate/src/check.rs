@@ -1,7 +1,9 @@
 //! Static and live workspace topology validation (DENY on miss).
 
 use crate::ledger::read_and_verify_ledger;
-use crate::manifest::{load_topology, parse_caw_allowed_profiles, LoadedTopology};
+use crate::manifest::{
+    load_topology, parse_caw_allowed_profiles, parse_yaml_documents_strict, LoadedTopology,
+};
 use crate::orchestrator::ToolRunner;
 use crate::Result;
 use serde::Serialize;
@@ -101,9 +103,9 @@ fn check_workspace_files(
         } else {
             match fs::read_to_string(&wc) {
                 Ok(raw) => {
-                    if serde_yaml::from_str::<serde_yaml::Value>(&raw).is_err() {
+                    if let Err(e) = parse_yaml_documents_strict(&wc, &raw) {
                         let msg = format!(
-                            "workspace {ws_id} wrap_coverage is invalid YAML: {}",
+                            "workspace {ws_id} wrap_coverage is invalid YAML ({}): {e}",
                             ws.wrap_coverage
                         );
                         missing.push(msg.clone());

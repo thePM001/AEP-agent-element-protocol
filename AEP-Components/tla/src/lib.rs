@@ -459,6 +459,23 @@ fn check_model(cfg: &RunConfig, summary: &mut Vec<SummaryRow>, path: &Path) -> b
         );
         return false;
     }
+    if !parse_models_header(&raw_text).is_empty() {
+        if let Some(repo_root) = find_repo_root(path) {
+            let drift = validate_models_header(&raw_text, &repo_root);
+            if !drift.is_empty() {
+                report_plain(
+                    cfg,
+                    summary,
+                    &model,
+                    "aep-tla-verify",
+                    "deny",
+                    "models-header-drift",
+                    &digest,
+                );
+                return false;
+            }
+        }
+    }
     if cfg.profile == Profile::Off {
         return report_plain(
             cfg,
@@ -506,6 +523,134 @@ fn check_model(cfg: &RunConfig, summary: &mut Vec<SummaryRow>, path: &Path) -> b
             tlc::Outcome::Fail(reason) => {
                 report_plain(cfg, summary, &model, "tlc", "deny", reason, &digest);
                 passed = false;
+            }
+        }
+        let (fixed_cfg, buggy_cfgs) = sibling_vacuity_cfgs(path);
+        if let Some(fixed_path) = fixed_cfg {
+            let fixed_label = fixed_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("{stem}_Fixed.cfg"));
+            let fixed_bytes = fs::read(&fixed_path).ok();
+            let fixed_text = fixed_bytes
+                .as_ref()
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(str::to_string);
+            let fixed_digest = match fixed_bytes.as_deref() {
+                Some(cb) => combined_digest_hex(text.as_bytes(), cb),
+                None => digest.clone(),
+            };
+            let fixed_problems = config_problems(&text, fixed_text.as_deref());
+            if !fixed_problems.is_empty() {
+                report_plain(
+                    cfg,
+                    summary,
+                    &fixed_label,
+                    "aep-tla-verify",
+                    "deny",
+                    &fixed_problems.join(","),
+                    &fixed_digest,
+                );
+                passed = false;
+            } else {
+                match tlc::check_model_with_cfg(path, &fixed_path) {
+                    tlc::Outcome::Pass(metrics) => {
+                        if !report(
+                            cfg,
+                            summary,
+                            VerdictRow {
+                                model: &fixed_label,
+                                tool: "tlc",
+                                verdict: "allow",
+                                reason: "tlc-fixed-pass",
+                                digest: &fixed_digest,
+                                metrics: Some(metrics),
+                            },
+                        ) {
+                            passed = false;
+                        }
+                    }
+                    tlc::Outcome::Missing => {
+                        if cfg.profile == Profile::Strict {
+                            report_plain(
+                                cfg,
+                                summary,
+                                &fixed_label,
+                                "tlc",
+                                "deny",
+                                "tlc-missing",
+                                &fixed_digest,
+                            );
+                            passed = false;
+                        }
+                    }
+                    tlc::Outcome::Fail(reason) => {
+                        report_plain(
+                            cfg,
+                            summary,
+                            &fixed_label,
+                            "tlc",
+                            "deny",
+                            reason,
+                            &fixed_digest,
+                        );
+                        passed = false;
+                    }
+                }
+            }
+        }
+        for buggy_path in buggy_cfgs {
+            let buggy_label = buggy_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("{stem}_Buggy.cfg"));
+            let buggy_digest = match fs::read(&buggy_path) {
+                Ok(cb) => combined_digest_hex(text.as_bytes(), &cb),
+                Err(_) => digest.clone(),
+            };
+            match tlc::check_model_with_cfg(path, &buggy_path) {
+                tlc::Outcome::Fail(reason) => {
+                    if !report_plain(
+                        cfg,
+                        summary,
+                        &buggy_label,
+                        "tlc",
+                        "allow",
+                        &format!("buggy-rejected:{reason}"),
+                        &buggy_digest,
+                    ) {
+                        passed = false;
+                    }
+                }
+                tlc::Outcome::Pass(metrics) => {
+                    report(
+                        cfg,
+                        summary,
+                        VerdictRow {
+                            model: &buggy_label,
+                            tool: "tlc",
+                            verdict: "deny",
+                            reason: "vacuous-buggy-cfg",
+                            digest: &buggy_digest,
+                            metrics: Some(metrics),
+                        },
+                    );
+                    passed = false;
+                }
+                tlc::Outcome::Missing => {
+                    if cfg.profile == Profile::Strict {
+                        report_plain(
+                            cfg,
+                            summary,
+                            &buggy_label,
+                            "tlc",
+                            "deny",
+                            "tlc-missing",
+                            &buggy_digest,
+                        );
+                        passed = false;
+                    }
+                }
             }
         }
     }
