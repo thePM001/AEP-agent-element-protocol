@@ -56,14 +56,14 @@ AEP 2.9 is a reference protocol library: a set of working components a builder a
 
 ## Four foundational shells and integration layers
 
-Before the 20 main protocol components, four overarching layers bind AEP 2.9 to live agent sessions, policy hyperlattices, signed extensions and NLA FA:
+Before the 20 main protocol components, four overarching layers bind AEP 2.9 to live agent sessions, policy hyperlattices, signed extensions and NLA Fa:
 
 | Layer | What it is | Home folder | README |
 |-------|------------|-------------|--------|
 | COSHELL Basic | Bounded Apache-2.0 agent session cell runner (`aep-coshell`) uniting gVisor CAW (11), Base Node dock admission (01), Scanners (12), dynAEP 2.0 (07) and AEP Workspaces (19) with hash-chained local audit logs | `AEP-COSHELL-BASIC/` | [README](AEP-COSHELL-BASIC/README.md) |
 | Hyperlattice Wrap | Policy hyperlattice and custom sub-lattice wrap governing cross-component policy composition and runtime policy envelopes over dynAEP (07) and GAP (06) | `AEP-Components/hyperlattice/` | [README](AEP-Components/hyperlattice/README.md) |
 | AEP Namespace Extensions | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall running inside bounded `aep-wasm-sandbox` memory and fuel limits | `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` | [README](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) |
-| AEP FA Connectors | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` connectors to NLA FA over dual HTTP/MCP and `.aep-cart` v2 cartridge-dock transports | `AEP-User-Experience/AEP-FA-CONNECTORS/` | [README](AEP-User-Experience/AEP-FA-CONNECTORS/README.md) |
+| AEP FA Connectors | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` connectors to NLA Fa over dual HTTP/MCP and `.aep-cart` v2 cartridge-dock transports | `AEP-User-Experience/AEP-FA-CONNECTORS/` | [README](AEP-User-Experience/AEP-FA-CONNECTORS/README.md) |
 
 ## 20 main components
 
