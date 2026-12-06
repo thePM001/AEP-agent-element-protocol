@@ -1,6 +1,6 @@
 # AEP-FA-CONNECTORS
 
-Unified `openRunspace` client SDKs shared across native AEP 3.0 AX Hangar and paid docked AEP 2.9 cartridges.
+Unified `openRunspace` connectors to NLA FA across native AEP 3.0 AX endpoints and paid docked AEP 2.9 cartridges.
 
 ## Packages
 

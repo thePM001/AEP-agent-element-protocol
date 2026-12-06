@@ -62,7 +62,7 @@ Signed ML-DSA-65 WebAssembly extension loader (`aep-extension-loader`) and refer
 
 Path: [`AEP-FA-CONNECTORS/`](AEP-FA-CONNECTORS/README.md)
 
-Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client connectors with dual HTTP/MCP and cartridge-dock transports.
+Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` connectors to NLA FA with dual HTTP/MCP and cartridge-dock transports.
 
 ## Legacy 2.9 harness
 
