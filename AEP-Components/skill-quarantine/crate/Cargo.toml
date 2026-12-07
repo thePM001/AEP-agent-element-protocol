@@ -1,0 +1,19 @@
+[package]
+name = "aep-skill-quarantine"
+description = "AEP 2.9 cryptographic GAP skill and WASM Policy Wall quarantine gate with SHA-256 Keep/Reject approval."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+aep-evidence-ledger = { path = "../../evidence-ledger/crate" }
+aep-gap = { path = "../../gap/crate" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "aep-recovery"
+description = "AEP 2.9 deterministic verifiable checkpoint indexing and rollback executor backed by Evidence Ledger."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+aep-evidence-ledger = { path = "../../evidence-ledger/crate" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

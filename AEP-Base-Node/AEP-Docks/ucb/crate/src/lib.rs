@@ -34,3 +34,9 @@ pub mod validate_process;
 
 pub const UCB_VERSION: &str = "2.9";
 pub const BRIDGE_ID: &str = "ucb/2.9";
+
+pub use aep_ucb_perimeter_v1::mounts::{
+    self, validate_relative_path_segments, validate_secret_handle_syntax, FolderMount, MountMode,
+    MountRegistry, MountSecretError, SecretHandleBroker, SecretHandleMetadata,
+    MOUNT_POLICY_ADDRESS, SECRET_HANDLE_PREFIX,
+};

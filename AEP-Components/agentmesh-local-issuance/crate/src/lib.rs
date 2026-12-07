@@ -1,4 +1,12 @@
 // AgentMesh docs must say local issuance. Do not sell zero-trust mesh attestation for a local cert.
+pub mod mobile_pair;
+
+pub use mobile_pair::{
+    validate_direct_mesh_endpoint, MobileAction, MobilePairError, MobilePairingManager,
+    MobileTransport, PairedMobileDevice, QrPairingChallenge, DEFAULT_MOBILE_CERT_TTL_SECS,
+    MAX_CHALLENGE_TTL_SECS, MOBILE_PAIR_POLICY_ADDRESS,
+};
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};

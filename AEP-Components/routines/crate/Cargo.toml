@@ -1,0 +1,20 @@
+[package]
+name = "aep-routines"
+description = "AEP 2.9 Intent-backed Base Node Pulse routine scheduler core with hard Economics Envelope spend caps."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+aep-base-node-pulse = { path = "../../base-node-pulse/crate" }
+aep-economics = { path = "../../economics/crate" }
+aep-evidence-ledger = { path = "../../evidence-ledger/crate" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -13,6 +13,10 @@ sha2.workspace = true
 hex.workspace = true
 aep-lattice-crypto = { path = "../../../../AEP-Components/lattice-crypto/crate" }
 aep-scanners = { path = "../../../../AEP-Components/scanners/crate" }
+zeroize = "1.9"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

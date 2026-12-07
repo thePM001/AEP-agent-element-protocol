@@ -33,7 +33,6 @@ export const MAX_PROD_RUST_LINES = 1000;
  */
 export const CRATE_LAYERS = {
   // Layer 0: leaf primitives and standalone tools
-  'aep-agent-control-hub': 0,
   'aep-cartridge-dock': 0,
   'aep-runspace-sdk': 0,
   'aep-wasm-sandbox': 0,
@@ -81,6 +80,8 @@ export const CRATE_LAYERS = {
   'aep-module-stage': 1,
   'aep-permissions': 1,
   'aep-potomitan': 1,
+  'aep-recovery': 1,
+  'aep-skill-quarantine': 1,
   'aep-ucb-perimeter-v1': 1,
   'aep-ucm-lookup': 1,
   'aep-ucm-receipt': 1,
@@ -89,6 +90,7 @@ export const CRATE_LAYERS = {
   // Layer 2: composite engines and gate assemblers
   'aep-admit-budget-window': 2,
   'aep-admit-live-dock': 2,
+  'aep-agent-control-hub': 2,
   'aep-dock-transport': 2,
   'aep-economics': 2,
   'aep-ede': 2,
@@ -98,6 +100,7 @@ export const CRATE_LAYERS = {
   'aep-model-gateway': 2,
   'aep-one-live-evaluation': 2,
   'aep-policy-system-admit': 2,
+  'aep-routines': 2,
   'aep-ucm': 2,
   'aep-unbound-field-close': 2,
 

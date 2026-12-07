@@ -3,6 +3,9 @@
 // instructions into kernel-owned session, mount and agent-permission state.
 // The daemon loads this crate. It is not a compiler re-export.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
+
 use serde::Deserialize;
 use serde::Serialize;
 use std::fs;

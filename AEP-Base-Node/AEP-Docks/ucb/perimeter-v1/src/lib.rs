@@ -10,6 +10,7 @@ pub mod error;
 pub mod journal;
 pub mod limits;
 pub mod manifest;
+pub mod mounts;
 pub mod predicates;
 pub mod profile;
 pub mod scanner;
@@ -25,6 +26,11 @@ pub use limits::{reject_over_cap, WireLimits};
 pub use manifest::{
     digest_canonical, egress_power_allowed, manifest_signing_message, verify_manifest_signature,
     ManifestError, ManifestSigners, SignedManifest, StrictMode, MANIFEST_SIGNATURE_CONTEXT,
+};
+pub use mounts::{
+    validate_relative_path_segments, validate_secret_handle_syntax, FolderMount, MountMode,
+    MountRegistry, MountSecretError, SecretHandleBroker, SecretHandleMetadata,
+    MOUNT_POLICY_ADDRESS, SECRET_HANDLE_PREFIX,
 };
 pub use predicates::{
     check_raw_json_bounds, check_value_bounds, is_json_content_type, provenance_signing_message,

@@ -814,6 +814,7 @@ impl ModelGatewayEngine {
 // Local OpenAI / Anthropic-compatible HTTP proxy daemon ------------------------
 #[path = "proxy.rs"]
 mod proxy;
+pub mod secret_handles;
 pub use proxy::*;
 
 #[derive(Debug, Deserialize)]

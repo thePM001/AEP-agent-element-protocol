@@ -20,6 +20,7 @@ path = "src/main.rs"
 aep-economics = { path = "../../economics/crate" }
 aep-egress-address = { path = "../../egress-address/crate" }
 aep-lattice-gated-fetch = { path = "../../lattice-gated-fetch/crate" }
+aep-ucb-perimeter-v1 = { path = "../../../AEP-Base-Node/AEP-Docks/ucb/perimeter-v1" }
 axum.workspace = true
 clap.workspace = true
 hex.workspace = true

@@ -84,10 +84,20 @@ dependencies = [
 name = "aep-agent-control-hub"
 version = "2.9.0"
 dependencies = [
+ "aep-agentmesh-local-issuance",
+ "aep-evidence-ledger",
+ "aep-recovery",
+ "aep-routines",
+ "aep-skill-quarantine",
+ "aep-ucb-perimeter-v1",
+ "axum",
  "serde",
+ "serde_json",
  "serde_yaml",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -117,6 +127,14 @@ dependencies = [
 [[package]]
 name = "aep-agentmesh-local-issuance"
 version = "0.1.0"
+dependencies = [
+ "aep-agentmesh",
+ "hex",
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "aep-base-node"
@@ -680,6 +698,7 @@ dependencies = [
  "aep-economics",
  "aep-egress-address",
  "aep-lattice-gated-fetch",
+ "aep-ucb-perimeter-v1",
  "axum",
  "clap",
  "hex",
@@ -756,6 +775,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-recovery"
+version = "2.9.0"
+dependencies = [
+ "aep-evidence-ledger",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-routines"
+version = "2.9.0"
+dependencies = [
+ "aep-base-node-pulse",
+ "aep-economics",
+ "aep-evidence-ledger",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aep-runspace-sdk"
 version = "2.9.0"
 dependencies = [
@@ -778,6 +824,19 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "aep-skill-quarantine"
+version = "2.9.0"
+dependencies = [
+ "aep-evidence-ledger",
+ "aep-gap",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -849,7 +908,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

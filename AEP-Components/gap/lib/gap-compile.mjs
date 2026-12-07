@@ -26,7 +26,67 @@ const AEP_RUNTIME_KINDS = new Set([
   "aep.implementation_plan.template",
   "aep.workspace.topology",
   "aep.workspace.definition",
+  "aep.ux.routine_policy",
+  "aep.ux.quarantine_policy",
+  "aep.ux.rollback_policy",
+  "aep.ux.mount_and_secret_policy",
+  "aep.ux.mobile_pair_policy",
 ]);
+
+const UX_ROUTINE_POLICY_KEYS = new Set([
+  "kind",
+  "name",
+  "enforcement_tier",
+  "require_intent_signature",
+  "require_caw_isolation",
+  "require_ede_draft_output",
+  "on_budget_exceeded",
+  "on_missing_permission",
+  "max_budget_micro_usd",
+]);
+
+const UX_QUARANTINE_POLICY_KEYS = new Set([
+  "kind",
+  "name",
+  "default_execution_decision",
+  "promote_requires_operator_intent_signature",
+  "digest_mismatch_action",
+  "reject_action",
+]);
+
+const UX_ROLLBACK_POLICY_KEYS = new Set([
+  "kind",
+  "name",
+  "require_ledger_chain_valid",
+  "refuse_on_unverified_host_drift",
+  "append_rollback_evidence_receipt",
+  "rewrite_prior_ledger_entries",
+]);
+
+const UX_MOUNT_SECRET_POLICY_KEYS = new Set([
+  "kind",
+  "name",
+  "inject_hidden_dotfiles",
+  "block_symlink_escape",
+  "block_parent_traversal",
+  "secret_handle_prefix",
+  "expose_raw_secret_to_agent_prompt",
+]);
+
+const UX_MOBILE_PAIR_POLICY_KEYS = new Set([
+  "kind",
+  "name",
+  "challenge_ttl_secs",
+  "single_use_challenge",
+  "allow_cloud_relay",
+  "transport",
+  "scoped_mobile_actions",
+]);
+
+const UX_ALLOWED_MOBILE_TRANSPORTS = new Set(["potomitan", "tailscale"]);
+const UX_ALLOWED_MOBILE_ACTIONS = new Set(["allow", "deny", "keep", "reject", "pause"]);
+const UX_ROUTINE_BUDGET_CEILING_MICRO_USD = 1_000_000_000;
+const UX_MOBILE_MAX_CHALLENGE_TTL_SECS = 120;
 
 const WORKSPACE_TOPOLOGY_KEYS = new Set([
   "kind",
@@ -902,6 +962,188 @@ export function validateGapInstructionV13(doc) {
 }
 
 /**
+ * Validate one autonomous operator workflow runtime policy document (`aep.ux.*`).
+ * Enforces closed keys, DENY on miss invariants and hard ceilings so tampered or
+ * weakened envelopes are rejected at compile time.
+ * @param {unknown} doc
+ * @returns {{ valid: boolean, errors: string[] }}
+ */
+export function validateUxWorkflowPolicy(doc) {
+  const errors = [];
+  if (!isObject(doc) || typeof doc.kind !== "string") {
+    return { valid: false, errors: ["UX workflow policy document must be an object with kind"] };
+  }
+  const kind = doc.kind;
+  const checkClosedKeys = (allowed, label) => {
+    for (const k of Object.keys(doc)) {
+      if (!allowed.has(k)) errors.push(`${label} has unknown key '${k}'`);
+    }
+    if (typeof doc.name !== "string" || !NAME_RE.test(doc.name)) {
+      errors.push(`${label} requires a lowercase plain name`);
+    }
+  };
+  if (kind === "aep.ux.routine_policy") {
+    checkClosedKeys(UX_ROUTINE_POLICY_KEYS, kind);
+    if (doc.enforcement_tier !== CAW_TIER_GVISOR) {
+      errors.push(`${kind}.enforcement_tier must be 'gvisor'`);
+    }
+    if (doc.require_intent_signature !== true) {
+      errors.push(`${kind}.require_intent_signature must be true`);
+    }
+    if (doc.require_caw_isolation !== true) {
+      errors.push(`${kind}.require_caw_isolation must be true`);
+    }
+    if (doc.require_ede_draft_output !== true) {
+      errors.push(`${kind}.require_ede_draft_output must be true`);
+    }
+    if (doc.on_budget_exceeded !== "deny") {
+      errors.push(`${kind}.on_budget_exceeded must be 'deny'`);
+    }
+    if (doc.on_missing_permission !== "deny") {
+      errors.push(`${kind}.on_missing_permission must be 'deny'`);
+    }
+    if (doc.max_budget_micro_usd !== undefined) {
+      if (
+        typeof doc.max_budget_micro_usd !== "number"
+        || !Number.isInteger(doc.max_budget_micro_usd)
+        || doc.max_budget_micro_usd <= 0
+        || doc.max_budget_micro_usd > UX_ROUTINE_BUDGET_CEILING_MICRO_USD
+      ) {
+        errors.push(
+          `${kind}.max_budget_micro_usd must be a positive integer <= ${UX_ROUTINE_BUDGET_CEILING_MICRO_USD}`,
+        );
+      }
+    }
+  } else if (kind === "aep.ux.quarantine_policy") {
+    checkClosedKeys(UX_QUARANTINE_POLICY_KEYS, kind);
+    if (doc.default_execution_decision !== "deny") {
+      errors.push(`${kind}.default_execution_decision must be 'deny'`);
+    }
+    if (doc.promote_requires_operator_intent_signature !== true) {
+      errors.push(`${kind}.promote_requires_operator_intent_signature must be true`);
+    }
+    if (doc.digest_mismatch_action !== "re_quarantine_and_deny") {
+      errors.push(`${kind}.digest_mismatch_action must be 're_quarantine_and_deny'`);
+    }
+    if (doc.reject_action !== "purge_and_record_evidence") {
+      errors.push(`${kind}.reject_action must be 'purge_and_record_evidence'`);
+    }
+  } else if (kind === "aep.ux.rollback_policy") {
+    checkClosedKeys(UX_ROLLBACK_POLICY_KEYS, kind);
+    if (doc.require_ledger_chain_valid !== true) {
+      errors.push(`${kind}.require_ledger_chain_valid must be true`);
+    }
+    if (doc.refuse_on_unverified_host_drift !== true) {
+      errors.push(`${kind}.refuse_on_unverified_host_drift must be true`);
+    }
+    if (doc.append_rollback_evidence_receipt !== true) {
+      errors.push(`${kind}.append_rollback_evidence_receipt must be true`);
+    }
+    if (doc.rewrite_prior_ledger_entries !== false) {
+      errors.push(`${kind}.rewrite_prior_ledger_entries must be false`);
+    }
+  } else if (kind === "aep.ux.mount_and_secret_policy") {
+    checkClosedKeys(UX_MOUNT_SECRET_POLICY_KEYS, kind);
+    if (doc.inject_hidden_dotfiles !== false) {
+      errors.push(`${kind}.inject_hidden_dotfiles must be false`);
+    }
+    if (doc.block_symlink_escape !== true) {
+      errors.push(`${kind}.block_symlink_escape must be true`);
+    }
+    if (doc.block_parent_traversal !== true) {
+      errors.push(`${kind}.block_parent_traversal must be true`);
+    }
+    if (doc.secret_handle_prefix !== "cap:secret:") {
+      errors.push(`${kind}.secret_handle_prefix must be 'cap:secret:'`);
+    }
+    if (doc.expose_raw_secret_to_agent_prompt !== false) {
+      errors.push(`${kind}.expose_raw_secret_to_agent_prompt must be false`);
+    }
+  } else if (kind === "aep.ux.mobile_pair_policy") {
+    checkClosedKeys(UX_MOBILE_PAIR_POLICY_KEYS, kind);
+    if (
+      typeof doc.challenge_ttl_secs !== "number"
+      || !Number.isInteger(doc.challenge_ttl_secs)
+      || doc.challenge_ttl_secs <= 0
+      || doc.challenge_ttl_secs > UX_MOBILE_MAX_CHALLENGE_TTL_SECS
+    ) {
+      errors.push(
+        `${kind}.challenge_ttl_secs must be an integer in 1..=${UX_MOBILE_MAX_CHALLENGE_TTL_SECS}`,
+      );
+    }
+    if (doc.single_use_challenge !== true) {
+      errors.push(`${kind}.single_use_challenge must be true`);
+    }
+    if (doc.allow_cloud_relay !== false) {
+      errors.push(`${kind}.allow_cloud_relay must be false`);
+    }
+    if (!Array.isArray(doc.transport) || doc.transport.length === 0) {
+      errors.push(`${kind}.transport must be a non-empty list`);
+    } else {
+      for (const t of doc.transport) {
+        if (typeof t !== "string" || !UX_ALLOWED_MOBILE_TRANSPORTS.has(t)) {
+          errors.push(`${kind}.transport holds unsupported transport '${String(t)}'`);
+        }
+      }
+    }
+    if (!Array.isArray(doc.scoped_mobile_actions) || doc.scoped_mobile_actions.length === 0) {
+      errors.push(`${kind}.scoped_mobile_actions must be a non-empty list`);
+    } else {
+      for (const a of doc.scoped_mobile_actions) {
+        if (typeof a !== "string" || !UX_ALLOWED_MOBILE_ACTIONS.has(a)) {
+          errors.push(`${kind}.scoped_mobile_actions holds unsupported action '${String(a)}'`);
+        }
+      }
+    }
+  } else {
+    errors.push(`unsupported UX workflow policy kind '${kind}'`);
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Compile all five canonical AEP 2.9 autonomous operator workflow policies from
+ * `AEP-Components/gap/policies/reference/`.
+ * @param {string} [repoRoot]
+ */
+export function compileUxWorkflowPoliciesFromGap(repoRoot) {
+  const compiled = {};
+  for (const path of listGapReferencePolicies(repoRoot)) {
+    const parsed = parseGapFile(path);
+    const uxDocs = parsed.runtime.filter((r) => typeof r.kind === "string" && r.kind.startsWith("aep.ux."));
+    if (uxDocs.length === 0) continue;
+    if (!parsed.instruction) {
+      throw new GapCompileError("missing-instruction", `${path} lacks a GAP v1.3 instruction document`);
+    }
+    const instRes = validateGapInstructionV13(parsed.instruction);
+    if (!instRes.valid) {
+      throw new GapCompileError("invalid-instruction", `${path}: ${instRes.errors.join("; ")}`);
+    }
+    const perms = parsed.instruction.metadata?.agent_permission;
+    if (!Array.isArray(perms) || perms.length === 0) {
+      throw new GapCompileError("missing-permission", `${path}: metadata.agent_permission must be non-empty`);
+    }
+    for (const policy of uxDocs) {
+      const polRes = validateUxWorkflowPolicy(policy);
+      if (!polRes.valid) {
+        throw new GapCompileError("invalid-ux-policy", `${path}: ${polRes.errors.join("; ")}`);
+      }
+      const address = `${parsed.instruction.address.domain}/${parsed.instruction.address.id}`;
+      const record = {
+        address,
+        kind: policy.kind,
+        name: policy.name,
+        wrap: parsed.instruction.metadata.wrap ?? null,
+        agent_permission: perms,
+        policy,
+      };
+      compiled[policy.kind] = { ...record, digest: cawRecordDigest(record) };
+    }
+  }
+  return compiled;
+}
+
+/**
  * Parse and validate a `.gap` file against GAP meta-schema v1.3.
  * @param {string} filePath
  */
@@ -911,7 +1153,23 @@ export function validateGapFile(filePath) {
     return { valid: false, path: filePath, errors: ["no GAP instruction document found"] };
   }
   const res = validateGapInstructionV13(parsed.instruction);
-  return { ...res, path: filePath, address: `${parsed.instruction.address.domain}/${parsed.instruction.address.id}` };
+  const errors = [...res.errors];
+  for (const doc of parsed.runtime) {
+    if (typeof doc.kind === "string" && doc.kind.startsWith("aep.ux.")) {
+      const perms = parsed.instruction.metadata?.agent_permission;
+      if (!Array.isArray(perms) || perms.length === 0) {
+        errors.push("UX workflow policy requires non-empty metadata.agent_permission");
+      }
+      const uxRes = validateUxWorkflowPolicy(doc);
+      errors.push(...uxRes.errors);
+    }
+  }
+  return {
+    valid: errors.length === 0,
+    errors,
+    path: filePath,
+    address: `${parsed.instruction.address.domain}/${parsed.instruction.address.id}`,
+  };
 }
 
 /**
@@ -959,6 +1217,10 @@ if (isMain(import.meta.url)) {
       console.log(JSON.stringify(materializeCawProfilesFromGap(args[1], repoRoot), null, 2));
       process.exit(0);
     }
+    if (args[0] === "--compile-ux-policies") {
+      console.log(JSON.stringify(compileUxWorkflowPoliciesFromGap(repoRoot), null, 2));
+      process.exit(0);
+    }
   } catch (err) {
     if (err instanceof GapCompileError) {
       console.error(`gap-compile: ${err.code}: ${err.message}`);
@@ -966,6 +1228,6 @@ if (isMain(import.meta.url)) {
     }
     throw err;
   }
-  console.error("Usage: gap-compile.mjs --list-profiles | --resolve <profile> | --validate <path> | --materialize <AEP_DATA>");
+  console.error("Usage: gap-compile.mjs --list-profiles | --resolve <profile> | --validate <path> | --materialize <AEP_DATA> | --compile-ux-policies");
   process.exit(1);
 }

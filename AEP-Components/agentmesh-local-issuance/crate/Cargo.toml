@@ -11,6 +11,12 @@ name = "aep-agentmesh-local-issuance"
 path = "src/main.rs"
 
 [dependencies]
+aep-agentmesh = { path = "../../agentmesh/crate" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+hex.workspace = true
+rand.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

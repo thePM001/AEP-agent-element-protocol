@@ -10,8 +10,22 @@ serde = { workspace = true, features = ["derive"] }
 serde_yaml = "0.9"
 thiserror.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aep-agentmesh-local-issuance = { path = "../../../AEP-Components/agentmesh-local-issuance/crate" }
+aep-evidence-ledger = { path = "../../../AEP-Components/evidence-ledger/crate" }
+aep-recovery = { path = "../../../AEP-Components/recovery/crate" }
+aep-routines = { path = "../../../AEP-Components/routines/crate" }
+aep-skill-quarantine = { path = "../../../AEP-Components/skill-quarantine/crate" }
+aep-ucb-perimeter-v1 = { path = "../../AEP-Docks/ucb/perimeter-v1" }
+axum.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

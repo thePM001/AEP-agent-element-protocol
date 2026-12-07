@@ -341,6 +341,14 @@
       "role": "A file based store of evaluation datasets with simple versions."
     },
     {
+      "folder": "AEP-Components/routines",
+      "role": "Intent-backed Base Node Pulse routine scheduler core enforcing ux-governed-routine.gap with CAW and EDE isolation and hard Economics Envelope spend caps."
+    },
+    {
+      "folder": "AEP-Components/skill-quarantine",
+      "role": "Cryptographic GAP skill and WASM Policy Wall quarantine gate enforcing ux-skill-quarantine.gap with SHA-256 Keep and Reject approvals."
+    },
+    {
       "folder": "AEP-Components/platform-core",
       "role": "Shared path helpers and the catalog of regulation modules that several components import."
     },

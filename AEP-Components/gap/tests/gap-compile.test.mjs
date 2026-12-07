@@ -10,6 +10,7 @@ import {
   canonicalJson,
   cawRecordDigest,
   compileMountProfilesFromGap,
+  compileUxWorkflowPoliciesFromGap,
   listGapCawProfiles,
   listGapReferencePolicies,
   materializeCawProfilesFromGap,
@@ -18,7 +19,9 @@ import {
   resolveGapProfileFile,
   synthesizeTaskManifestFromGap,
   GAP_ROOT,
+  validateGapFile,
   validatePlanAgainstGapTemplate,
+  validateUxWorkflowPolicy,
   validateWorkspaceDefinitionDoc,
   validateWorkspaceTopologyDoc,
 } from "../lib/gap-compile.mjs";
@@ -751,5 +754,94 @@ describe("AEP Workspaces GAP validation", () => {
     expect(badDef.errors.some((e) => e.includes("unknown caw_profile"))).toBe(true);
     expect(badDef.errors.some((e) => e.includes("invalid EDE verb"))).toBe(true);
     expect(badDef.errors.some((e) => e.includes("release lane cannot disable require_clean_scan"))).toBe(true);
+  });
+});
+
+describe("canonical UX autonomous operator workflow GAP v1.3 policies", () => {
+  const repoRoot = join(GAP_ROOT, "../..");
+  const EXPECTED_FILES = [
+    "ux-governed-routine.gap",
+    "ux-skill-quarantine.gap",
+    "ux-checkpoint-rollback.gap",
+    "ux-local-mount-secrets.gap",
+    "ux-mobile-companion-pair.gap",
+  ];
+
+  it("compiles and validates all five canonical UX workflow GAP v1.3 policies", () => {
+    const compiled = compileUxWorkflowPoliciesFromGap(repoRoot);
+    expect(Object.keys(compiled).sort()).toEqual([
+      "aep.ux.mobile_pair_policy",
+      "aep.ux.mount_and_secret_policy",
+      "aep.ux.quarantine_policy",
+      "aep.ux.rollback_policy",
+      "aep.ux.routine_policy",
+    ]);
+    for (const file of EXPECTED_FILES) {
+      const res = validateGapFile(join(repoRoot, "AEP-Components/gap/policies/reference", file));
+      expect(res.valid, `${file}: ${res.errors.join("; ")}`).toBe(true);
+    }
+    expect(compiled["aep.ux.routine_policy"].digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  it("rejects tampered, over-budget or weakened UX workflow policy envelopes", () => {
+    const badRoutine = validateUxWorkflowPolicy({
+      kind: "aep.ux.routine_policy",
+      name: "weak-routine",
+      enforcement_tier: "none",
+      require_intent_signature: false,
+      require_caw_isolation: true,
+      require_ede_draft_output: true,
+      on_budget_exceeded: "allow",
+      on_missing_permission: "allow",
+      max_budget_micro_usd: 9_999_999_999,
+      extra_field: true,
+    });
+    expect(badRoutine.valid).toBe(false);
+    expect(badRoutine.errors.some((e) => e.includes("enforcement_tier"))).toBe(true);
+    expect(badRoutine.errors.some((e) => e.includes("on_budget_exceeded"))).toBe(true);
+    expect(badRoutine.errors.some((e) => e.includes("max_budget_micro_usd"))).toBe(true);
+    expect(badRoutine.errors.some((e) => e.includes("unknown key"))).toBe(true);
+
+    const badQuarantine = validateUxWorkflowPolicy({
+      kind: "aep.ux.quarantine_policy",
+      name: "weak-quarantine",
+      default_execution_decision: "allow",
+      promote_requires_operator_intent_signature: false,
+      digest_mismatch_action: "warn",
+      reject_action: "ignore",
+    });
+    expect(badQuarantine.valid).toBe(false);
+
+    const badRollback = validateUxWorkflowPolicy({
+      kind: "aep.ux.rollback_policy",
+      name: "weak-rollback",
+      require_ledger_chain_valid: false,
+      refuse_on_unverified_host_drift: false,
+      append_rollback_evidence_receipt: false,
+      rewrite_prior_ledger_entries: true,
+    });
+    expect(badRollback.valid).toBe(false);
+
+    const badMount = validateUxWorkflowPolicy({
+      kind: "aep.ux.mount_and_secret_policy",
+      name: "weak-mount",
+      inject_hidden_dotfiles: true,
+      block_symlink_escape: false,
+      block_parent_traversal: false,
+      secret_handle_prefix: "raw:",
+      expose_raw_secret_to_agent_prompt: true,
+    });
+    expect(badMount.valid).toBe(false);
+
+    const badMobile = validateUxWorkflowPolicy({
+      kind: "aep.ux.mobile_pair_policy",
+      name: "weak-mobile",
+      challenge_ttl_secs: 600,
+      single_use_challenge: false,
+      allow_cloud_relay: true,
+      transport: ["public-cloud"],
+      scoped_mobile_actions: ["admin_shell"],
+    });
+    expect(badMobile.valid).toBe(false);
   });
 });

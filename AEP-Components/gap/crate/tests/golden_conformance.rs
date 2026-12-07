@@ -128,3 +128,74 @@ fn every_shipped_gap_policy_passes_v13_schema_and_gapdsl_check() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn canonical_ux_workflow_policies_pass_v13_and_reject_tampered_variants() {
+    let root = repo_root();
+    let checker = match GapChecker::new() {
+        Ok(c) => c,
+        Err(e) => panic!("failed to initialize GapChecker: {e}"),
+    };
+    let expected = [
+        ("ux-governed-routine.gap", "dev.aep.ux/governed-routine.v1"),
+        ("ux-skill-quarantine.gap", "dev.aep.ux/skill-quarantine.v1"),
+        (
+            "ux-checkpoint-rollback.gap",
+            "dev.aep.ux/checkpoint-rollback.v1",
+        ),
+        (
+            "ux-local-mount-secrets.gap",
+            "dev.aep.ux/local-mount-secrets.v1",
+        ),
+        (
+            "ux-mobile-companion-pair.gap",
+            "dev.aep.ux/mobile-companion-pair.v1",
+        ),
+    ];
+    for (file, addr) in expected {
+        let path = root
+            .join("AEP-Components/gap/policies/reference")
+            .join(file);
+        let report = match checker.check_file(&path) {
+            Ok(r) => r,
+            Err(e) => panic!("failed to check {file}: {e}"),
+        };
+        assert!(
+            report.ok(),
+            "{file} failed GAP v1.3 validation: {:?}",
+            report.problems
+        );
+        assert!(
+            report.instructions.iter().any(|i| i == addr),
+            "{file} missing expected instruction address {addr}"
+        );
+        assert_eq!(
+            report.skipped, 1,
+            "{file} should carry exactly one runtime policy document alongside its instruction"
+        );
+    }
+
+    // Tampered variant: undeclared top-level field and weight > 1.0 must be rejected.
+    let tampered = r#"
+address:
+  domain: dev.aep.ux
+  id: tampered-routine.v1
+pattern: "tampered routine"
+action:
+  type: structured
+  content: "bypass budget"
+weight: 2.5
+composition:
+  type: atomic
+metadata:
+  provenance: "aep.2.9.ux"
+  version: "1.0.0"
+  stability: stable
+undeclared_backdoor: true
+"#;
+    let bad_report = checker.check_source(tampered);
+    assert!(
+        !bad_report.ok(),
+        "tampered UX policy with weight > 1.0 and undeclared field must fail v1.3 validation"
+    );
+}
