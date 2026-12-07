@@ -64,6 +64,12 @@ Path: [`AEP-FA-CONNECTORS/`](AEP-FA-CONNECTORS/README.md)
 
 Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` connectors to NLA Fa with dual HTTP/MCP and cartridge-dock transports.
 
+## Autonomous Operator Workflows
+
+Guide: [`docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md)
+
+Complete architecture and Base Node Hub `/v1/*` API documentation for the five AEP 2.9 autonomous operator workflow primitives: canonical GAP v1.3 workflow policies, Intent-backed Pulse routines (`aep-routines`), cryptographic skill and WASM quarantine (`aep-skill-quarantine`), deterministic verifiable checkpoint rollback (`aep-recovery`), dotfile-free UCB local mounts with opaque `cap:secret:` handles and zero-relay AgentMesh local issuance mobile QR pairing (`aep-agentmesh-local-issuance`).
+
 ## Legacy 2.9 harness
 
 Retained at repo root for reference only.
@@ -85,6 +91,7 @@ Retained at repo root for reference only.
 | Document | Serves | Topic |
 |----------|--------|-------|
 | [`docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | 01 AEP Base Node with 02, 08, 11 and 13 | Secure deployment of the whole stack |
+| [`docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) | 01, 02, 05, 06, 09, 10, 13, 14, 16 and 17 | Governed Pulse routines, skill quarantine, checkpoint undo, UCB mounts with opaque secret handles and zero-relay mobile QR pairing |
 | [`docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | 01, 06, 11, 19 and 20 | Default generic AEP Workspaces usage, lane design and host deployment |
 | [`docs/DATA-DOCK.md`](docs/DATA-DOCK.md) | 01 AEP Base Node | The HTTP JSON surface for admitted records |
 | [`docs/ERROR-CATALOG.md`](docs/ERROR-CATALOG.md) | 04 Admit Gate | The public deny dialect with every refusal reason |

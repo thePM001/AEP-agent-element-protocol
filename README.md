@@ -11,7 +11,7 @@
 
 **How to best explore the basics of AEP ? - Copy the repo URL into your LLM chat of choice that has internet search capability (Grok, Gemini, ChatGPT, Opus, etc.) and let the AI explain it to you.**
 
-**[AEP secure deployment guide](AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md)**
+**[AEP secure deployment guide](AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md)** | **[Autonomous operator workflows guide](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md)**
 
 ---
 
@@ -64,6 +64,18 @@ Before the 20 main protocol components, four overarching layers bind AEP 2.9 to 
 | Hyperlattice Wrap | Policy hyperlattice and custom sub-lattice wrap governing cross-component policy composition and runtime policy envelopes over dynAEP (07) and GAP (06) | `AEP-Components/hyperlattice/` | [README](AEP-Components/hyperlattice/README.md) |
 | AEP Namespace Extensions | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall running inside bounded `aep-wasm-sandbox` memory and fuel limits | `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` | [README](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) |
 | AEP FA Connectors | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` connectors to NLA Fa over dual HTTP/MCP and `.aep-cart` v2 cartridge-dock transports | `AEP-User-Experience/AEP-FA-CONNECTORS/` | [README](AEP-User-Experience/AEP-FA-CONNECTORS/README.md) |
+
+## Autonomous operator workflows
+
+AEP 2.9 ships five governed autonomous operator workflow primitives backed by five canonical compiled GAP v1.3 policies (`AEP-Components/gap/policies/reference/ux-*.gap`), Base Node Agent Control Hub `/v1/*` routes (`AEP-Base-Node/AEP-Agent-Control-Hub/crate/src/http.rs`), threat model rows `AD-14` through `AD-19` in [`THREAT_MODEL.md`](THREAT_MODEL.md) and the full guide in [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md):
+
+| Workflow primitive | GAP v1.3 policy | Crate and Hub routes | Documentation |
+|--------------------|-----------------|----------------------|---------------|
+| Intent-backed Pulse routines | `ux-governed-routine.gap` | `aep-routines` (`AEP-Components/routines/`), `/v1/routines*` | [README](AEP-Components/routines/README.md) |
+| Cryptographic skill and WASM quarantine | `ux-skill-quarantine.gap` | `aep-skill-quarantine` (`AEP-Components/skill-quarantine/`), `/v1/quarantine*` | [README](AEP-Components/skill-quarantine/README.md) |
+| Deterministic verifiable checkpoint undo | `ux-checkpoint-rollback.gap` | `aep-recovery` (`AEP-Components/recovery/`), `POST /v1/rollback/:seq` | [README](AEP-Components/recovery/README.md) |
+| Dotfile-free UCB mounts and opaque `cap:secret:` handles | `ux-local-mount-secrets.gap` | `aep-ucb-perimeter-v1` plus `aep-model-gateway`, `/v1/mounts*` | [UCB README](AEP-Base-Node/AEP-Docks/ucb/README.md) |
+| Zero-relay local issuance mobile QR pairing | `ux-mobile-companion-pair.gap` | `aep-agentmesh-local-issuance`, `/v1/pair/mobile*` | [Guide](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) |
 
 ## 20 main components
 
@@ -691,7 +703,11 @@ Operator guides:
 | Doc | Topic |
 |-----|-------|
 | [`AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | Secure deployment guide |
+| [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) | Autonomous operator workflows: GAP v1.3 policies, Pulse routines, skill quarantine, checkpoint undo, UCB mounts and zero-relay mobile pairing |
 | [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | AEP Workspaces deployment guide: topology, lanes, in-sandbox verification and host setup |
+| [`AEP-Components/routines/README.md`](AEP-Components/routines/README.md) | Intent-backed Base Node Pulse routine scheduler and Economics Envelope spend caps |
+| [`AEP-Components/skill-quarantine/README.md`](AEP-Components/skill-quarantine/README.md) | Cryptographic GAP skill and WASM Policy Wall quarantine gate (DENY on miss with operator Keep and Reject) |
+| [`AEP-Components/recovery/README.md`](AEP-Components/recovery/README.md) | Deterministic verifiable checkpoint rollback (`POST /v1/rollback/:seq`) and signed Evidence Ledger receipts |
 | [`AEP-Components/README.md`](AEP-Components/README.md) | Component map, status lines and TypeScript checks |
 | [`AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md`](AEP-Components/hyperlattice/CUSTOM-SUBLATTICE.md) | How to attach a custom sub-lattice |
 | [`AEP-Components/dynAEP/CONFIG.md`](AEP-Components/dynAEP/CONFIG.md) | dynAEP configuration reference |

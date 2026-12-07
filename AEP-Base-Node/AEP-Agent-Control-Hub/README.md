@@ -12,11 +12,25 @@ The workspace crate is AEP-Base-Node/AEP-Agent-Control-Hub/crate (package aep-ag
 
 Load path is AEP_GAP_ROOT or AEP-Components/gap. This is not a compiler re-export and not a YAML mount-profile tree.
 
+## Autonomous operator workflow HTTP API
+
+On native (non-`wasm32`) targets, `aep-agent-control-hub::http` exposes the Axum router (`build_hub_router` and `HubRuntimeState`) governing all five AEP 2.9 autonomous operator workflow primitives:
+
+| Prefix | Crate | Endpoints |
+|--------|-------|-----------|
+| `/v1/routines` | `aep-routines` | `/v1/routines` plus `/:id` plus `/:id/run` plus `/:id/pause` |
+| `/v1/quarantine` | `aep-skill-quarantine` | `/v1/quarantine` plus `/:id/keep` plus `/:id/reject` plus `/:id/admit` |
+| `/v1/rollback` | `aep-recovery` | `/v1/rollback` plus `/checkpoints` plus `POST /v1/rollback/:seq` |
+| `/v1/mounts` | `aep-ucb-perimeter-v1` | `/v1/mounts` plus `/:id` plus `/secrets` |
+| `/v1/pair/mobile` | `aep-agentmesh-local-issuance` | `/v1/pair/mobile` plus `/complete` plus `/:id` |
+
+`wasm32-wasip2` Hub builds omit native HTTP and TLS dependencies while keeping GAP profile binding intact. See [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](../../AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) for the complete architecture and API reference.
+
 ## Layout
 
 | Path | Role |
 |------|------|
-| `crate/` | The Rust crate `aep-agent-control-hub` with the session, mount and agent permission state |
+| `crate/` | The Rust crate `aep-agent-control-hub` with the session, mount, agent permission state and native `/v1/*` workflow HTTP router |
 
 ## Run and test
 

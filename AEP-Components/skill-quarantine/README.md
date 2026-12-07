@@ -14,3 +14,5 @@ Cryptographic GAP skill, routine template and `wasm_extension` Policy Wall quara
 ```bash
 cargo test -p aep-skill-quarantine --offline
 ```
+
+See [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](../../AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) for the full architecture and Base Node Hub `/v1/quarantine` API guide.

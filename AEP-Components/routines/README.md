@@ -15,3 +15,5 @@ Intent-backed Base Node Pulse routine scheduler core for AEP 2.9 autonomous oper
 ```bash
 cargo test -p aep-routines --offline
 ```
+
+See [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](../../AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) for the full architecture and Base Node Hub `/v1/routines` API guide.
