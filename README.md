@@ -143,18 +143,6 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 19 | AEP Workspaces | Active - Partial | 70 % | The declarative multi-repository topology layer that pairs EDE drafts with isolated CAW sandboxes across dev, review and release lanes | `AEP-Workspaces/` | [README](AEP-Workspaces/README.md) |
 | 20 | EDEs | Active - Hardening | 75 % | Enforced Draft Environments, in which a coding agent proven by its registered ML-DSA-65 key changes a repository only through a scanned draft whose git folder and sealed record remain outside the editable tree | `AEP-Components/ede/` | [README](AEP-Components/ede/README.md) |
 
-## Autonomous operator workflows
-
-AEP 2.9 ships five governed autonomous operator workflow primitives backed by five canonical compiled GAP v1.3 policies (`AEP-Components/gap/policies/reference/ux-*.gap`), Base Node Agent Control Hub `/v1/*` routes (`AEP-Base-Node/AEP-Agent-Control-Hub/crate/src/http.rs`), threat model rows `AD-14` through `AD-19` in [`THREAT_MODEL.md`](THREAT_MODEL.md) and the full guide in [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md):
-
-| Workflow primitive | GAP v1.3 policy | Crate and Hub routes | Documentation |
-|--------------------|-----------------|----------------------|---------------|
-| Intent-backed Pulse routines | `ux-governed-routine.gap` | `aep-routines` (`AEP-Components/routines/`), `/v1/routines*` | [README](AEP-Components/routines/README.md) |
-| Cryptographic skill and WASM quarantine | `ux-skill-quarantine.gap` | `aep-skill-quarantine` (`AEP-Components/skill-quarantine/`), `/v1/quarantine*` | [README](AEP-Components/skill-quarantine/README.md) |
-| Deterministic verifiable checkpoint undo | `ux-checkpoint-rollback.gap` | `aep-recovery` (`AEP-Components/recovery/`), `POST /v1/rollback/:seq` | [README](AEP-Components/recovery/README.md) |
-| Dotfile-free UCB mounts and opaque `cap:secret:` handles | `ux-local-mount-secrets.gap` | `aep-ucb-perimeter-v1` plus `aep-model-gateway`, `/v1/mounts*` | [UCB README](AEP-Base-Node/AEP-Docks/ucb/README.md) |
-| Zero-relay local issuance mobile QR pairing | `ux-mobile-companion-pair.gap` | `aep-agentmesh-local-issuance`, `/v1/pair/mobile*` | [Guide](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) |
-
 ## Quick start
 
 ### Docker (recommended)
@@ -620,6 +608,18 @@ flowchart LR
 **Where it lives:** The whole component lives in the one folder [`AEP-Components/ede/`](AEP-Components/ede/) with the crate in `AEP-Components/ede/crate/` and identifier vectors in `AEP-Components/ede/identifier-vectors.rec`, plus the reference profile `AEP-Components/gap/policies/reference/ede-coding-agent.gap`.
 
 **Run and test:** `cargo test -p aep-ede` and `cargo build --release -p aep-ede`. The component README has the detail: [`AEP-Components/ede/README.md`](AEP-Components/ede/README.md).
+
+## Autonomous operator workflows
+
+AEP 2.9 ships five governed autonomous operator workflow primitives backed by five canonical compiled GAP v1.3 policies (`AEP-Components/gap/policies/reference/ux-*.gap`), Base Node Agent Control Hub `/v1/*` routes (`AEP-Base-Node/AEP-Agent-Control-Hub/crate/src/http.rs`), threat model rows `AD-14` through `AD-19` in [`THREAT_MODEL.md`](THREAT_MODEL.md) and the full guide in [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md):
+
+| Workflow primitive | GAP v1.3 policy | Crate and Hub routes | Documentation |
+|--------------------|-----------------|----------------------|---------------|
+| Intent-backed Pulse routines | `ux-governed-routine.gap` | `aep-routines` (`AEP-Components/routines/`), `/v1/routines*` | [README](AEP-Components/routines/README.md) |
+| Cryptographic skill and WASM quarantine | `ux-skill-quarantine.gap` | `aep-skill-quarantine` (`AEP-Components/skill-quarantine/`), `/v1/quarantine*` | [README](AEP-Components/skill-quarantine/README.md) |
+| Deterministic verifiable checkpoint undo | `ux-checkpoint-rollback.gap` | `aep-recovery` (`AEP-Components/recovery/`), `POST /v1/rollback/:seq` | [README](AEP-Components/recovery/README.md) |
+| Dotfile-free UCB mounts and opaque `cap:secret:` handles | `ux-local-mount-secrets.gap` | `aep-ucb-perimeter-v1` plus `aep-model-gateway`, `/v1/mounts*` | [UCB README](AEP-Base-Node/AEP-Docks/ucb/README.md) |
+| Zero-relay local issuance mobile QR pairing | `ux-mobile-companion-pair.gap` | `aep-agentmesh-local-issuance`, `/v1/pair/mobile*` | [Guide](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) |
 
 ## Shared parts
 
