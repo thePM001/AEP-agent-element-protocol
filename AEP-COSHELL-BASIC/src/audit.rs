@@ -165,6 +165,36 @@ pub fn verify_audit_chain(audit_path: &Path) -> Result<usize> {
     Ok(entries.len())
 }
 
+/// Appends one hash-chained escalation lifecycle record (`cell.freeze`, `cell.resume`,
+/// `cell.rollback`) pinning `checkpoint_id` and `dry_run_diff_sha256`.
+pub fn append_escalation_audit_entry(
+    audit_path: &Path,
+    session_id: &str,
+    event: &str,
+    outcome: &str,
+    checkpoint_id: &str,
+    dry_run_diff_sha256: &str,
+    detail: &str,
+) -> Result<AuditEntry> {
+    let formatted =
+        format!("checkpoint_id={checkpoint_id} diff_sha256={dry_run_diff_sha256} detail={detail}");
+    append_audit_entry(audit_path, session_id, event, outcome, &formatted)
+}
+
+/// Verifies the full SHA-256 hash chain and returns `(verified_entries, event_counts)`
+/// keyed by event name (`cell.freeze`, `cell.resume`, `cell.rollback`, etc.).
+pub fn verify_and_count_escalation_events(
+    audit_path: &Path,
+) -> Result<(usize, std::collections::BTreeMap<String, usize>)> {
+    let verified_entries = verify_audit_chain(audit_path)?;
+    let entries = read_audit_entries(audit_path)?;
+    let mut counts = std::collections::BTreeMap::new();
+    for entry in entries {
+        *counts.entry(entry.event).or_insert(0) += 1;
+    }
+    Ok((verified_entries, counts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

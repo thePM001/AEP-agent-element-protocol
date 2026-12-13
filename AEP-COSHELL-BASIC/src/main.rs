@@ -4,6 +4,10 @@
 //! aep-coshell spawn        --state <dir> --cell <id> --agent <id> --profile <id> --workspace <dir> [--lane <name>] [--caw-data <dir>] [--var K=V]...
 //! aep-coshell exec         --state <dir> --cell <id> [--caw-data <dir>] [--base-node <dir>] [--time-limit <sec>] -- <cmd> [args...]
 //! aep-coshell deliver      --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
+//! aep-coshell freeze       --state <dir> --cell <id> --checkpoint <id> --action <path> --diff-sha256 <hex> [--reason <text>] [--ttl <sec>]
+//! aep-coshell checkpoint   --state <dir> --cell <id> [--checkpoint <id>]
+//! aep-coshell resume       --state <dir> --cell <id> --checkpoint <id> --approval <hex> --diff-sha256 <hex> --ocap-lease <id>
+//! aep-coshell rollback     --state <dir> --cell <id> --checkpoint <id> [--reason <text>] [--timeout <true|false>]
 //! aep-coshell status       --state <dir> --cell <id>
 //! aep-coshell terminate    --state <dir> --cell <id>
 //! aep-coshell audit-verify --state <dir> --cell <id>
@@ -21,6 +25,10 @@ const USAGE: &str = "usage:
   aep-coshell spawn        --state <dir> --cell <id> --agent <id> --profile <id> --workspace <dir> [--lane <name>] [--caw-data <dir>] [--var K=V]...
   aep-coshell exec         --state <dir> --cell <id> [--caw-data <dir>] [--base-node <dir>] [--time-limit <sec>] -- <cmd> [args...]
   aep-coshell deliver      --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
+  aep-coshell freeze       --state <dir> --cell <id> --checkpoint <id> --action <path> --diff-sha256 <hex> [--reason <text>] [--ttl <sec>]
+  aep-coshell checkpoint   --state <dir> --cell <id> [--checkpoint <id>]
+  aep-coshell resume       --state <dir> --cell <id> --checkpoint <id> --approval <hex> --diff-sha256 <hex> --ocap-lease <id>
+  aep-coshell rollback     --state <dir> --cell <id> --checkpoint <id> [--reason <text>] [--timeout <true|false>]
   aep-coshell status       --state <dir> --cell <id>
   aep-coshell terminate    --state <dir> --cell <id>
   aep-coshell audit-verify --state <dir> --cell <id>
@@ -132,6 +140,56 @@ fn run(args: &[String]) -> Result<ExitCode> {
                 parsed.require("--cell")?,
                 parsed.require("--artifact")?,
                 &PathBuf::from(parsed.require("--to")?),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "freeze" => {
+            let ttl_secs: u64 = match parsed.get("--ttl") {
+                Some(raw) => raw.parse().map_err(|_| {
+                    CoshellError::InvalidInput(format!("invalid --ttl value: {raw}"))
+                })?,
+                None => 300,
+            };
+            let cp = mgr.freeze(
+                parsed.require("--cell")?,
+                parsed.require("--checkpoint")?,
+                parsed.require("--action")?,
+                parsed
+                    .get("--reason")
+                    .unwrap_or("high-risk action halted for ESCALATE approval"),
+                parsed.require("--diff-sha256")?,
+                ttl_secs,
+                None,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&cp)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "checkpoint" => {
+            let cp = mgr.checkpoint(parsed.require("--cell")?, parsed.get("--checkpoint"))?;
+            println!("{}", serde_json::to_string_pretty(&cp)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "resume" => {
+            let record = mgr.resume(
+                parsed.require("--cell")?,
+                parsed.require("--checkpoint")?,
+                parsed.require("--approval")?,
+                parsed.require("--diff-sha256")?,
+                parsed.require("--ocap-lease")?,
+                None,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&record)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "rollback" => {
+            let timed_out = matches!(parsed.get("--timeout"), Some("true" | "1"));
+            let receipt = mgr.rollback(
+                parsed.require("--cell")?,
+                parsed.require("--checkpoint")?,
+                parsed.get("--reason").unwrap_or("operator rollback"),
+                timed_out,
+                None,
             )?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
             Ok(ExitCode::SUCCESS)

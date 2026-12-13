@@ -208,9 +208,311 @@ pub fn resolve_base_node_dir(state_root: &Path, explicit: Option<&Path>) -> Path
     state_root.join("base-node")
 }
 
+/// Open-protocol GAP execution verdict for COSHELL Basic pre-execution escalation gates.
+/// Unresolved, expired, denied or mismatched `Escalate` verdicts ALWAYS collapse to `Deny`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EscalationVerdict {
+    /// Action may execute directly inside the bounded CAW sandbox.
+    Allow,
+    /// Action is refused unconditionally (`DENY on miss`).
+    Deny,
+    /// High-risk action MUST freeze prior to side-effect commit pending human sign-off.
+    Escalate,
+}
+
+/// Result of pre-execution escalation gate inspection for one command line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EscalationGateDecision {
+    /// Resulting open-protocol verdict (`ALLOW`, `DENY` or `ESCALATE`).
+    pub verdict: EscalationVerdict,
+    /// Closed or escalated policy wall identifier.
+    pub wall_id: String,
+    /// Human-readable rationale explaining the gate outcome.
+    pub reason: String,
+}
+
+/// Default high-risk command tokens that trigger native `ESCALATE` freeze prior to execution.
+pub const DEFAULT_HIGH_RISK_ESCALATE_TOKENS: &[&str] = &[
+    "deploy",
+    "drop",
+    "truncate",
+    "rm -rf",
+    "kubectl delete",
+    "terraform apply",
+    "migrate",
+];
+
+/// Evaluates whether a command requires native `ESCALATE` sandbox freeze prior to side effects.
+/// Empty commands or scanner-blocked payloads return `EscalationVerdict::Deny` (`DENY on miss`).
+pub fn evaluate_escalation_gate(
+    command: &[String],
+    extra_high_risk_patterns: &[&str],
+) -> EscalationGateDecision {
+    if command.is_empty() {
+        return EscalationGateDecision {
+            verdict: EscalationVerdict::Deny,
+            wall_id: "coshell:empty_command".to_string(),
+            reason: "empty command denied".to_string(),
+        };
+    }
+    let joined = command.join(" ");
+    if let Err(err) = scan_text_admit(&joined) {
+        return EscalationGateDecision {
+            verdict: EscalationVerdict::Deny,
+            wall_id: "coshell:content_scanner".to_string(),
+            reason: err.to_string(),
+        };
+    }
+    let lower = joined.to_ascii_lowercase();
+    for pattern in DEFAULT_HIGH_RISK_ESCALATE_TOKENS
+        .iter()
+        .chain(extra_high_risk_patterns.iter())
+    {
+        let pat_lower = pattern.trim().to_ascii_lowercase();
+        if !pat_lower.is_empty() && lower.contains(&pat_lower) {
+            return EscalationGateDecision {
+                verdict: EscalationVerdict::Escalate,
+                wall_id: "gap:escalate_high_risk_command".to_string(),
+                reason: format!("command matched high-risk escalation pattern '{pat_lower}'"),
+            };
+        }
+    }
+    EscalationGateDecision {
+        verdict: EscalationVerdict::Allow,
+        wall_id: "coshell:exec_gate".to_string(),
+        reason: "admitted without escalation".to_string(),
+    }
+}
+
+/// Validates a 64-hex SHA-256 digest (optional `sha256:` prefix accepted) and returns lowercase hex.
+pub fn normalize_sha256_hex_64(field: &str, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let hex_part = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+    if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CoshellError::InvalidInput(format!(
+            "{field} must be a 64-character hex SHA-256 digest"
+        )));
+    }
+    Ok(hex_part.to_ascii_lowercase())
+}
+
+/// Validates an opaque single-call OCap lease handle identifier (zero raw secret bytes).
+pub fn validate_ocap_lease_handle(lease_id: &str) -> Result<String> {
+    let trimmed = lease_id.trim();
+    if trimmed.len() < 8
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(CoshellError::PolicyDenied(
+            "invalid or missing opaque OCap lease handle (DENY on miss)".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Resolves an open-protocol `EscalationVerdict` for execution.
+/// Unresolved, expired, denied or diff-mismatched `Escalate` NEVER falls through to `Allow`.
+pub fn resolve_escalation_verdict(
+    verdict: EscalationVerdict,
+    approval_digest: Option<&str>,
+    expected_diff_sha256: &str,
+    presented_diff_sha256: Option<&str>,
+    expires_at_unix: u64,
+    now_unix: u64,
+) -> Result<()> {
+    match verdict {
+        EscalationVerdict::Allow => Ok(()),
+        EscalationVerdict::Deny => Err(CoshellError::PolicyDenied(
+            "action denied by policy gate (DENY on miss)".to_string(),
+        )),
+        EscalationVerdict::Escalate => {
+            if now_unix >= expires_at_unix {
+                return Err(CoshellError::PolicyDenied(
+                    "expired ESCALATE checkpoint collapsed to Deny (DENY on miss)".to_string(),
+                ));
+            }
+            let Some(approval) = approval_digest else {
+                return Err(CoshellError::PolicyDenied(
+                    "unresolved ESCALATE verdict collapsed to Deny (DENY on miss)".to_string(),
+                ));
+            };
+            let _ = normalize_sha256_hex_64("approval_digest", approval).map_err(|_| {
+                CoshellError::PolicyDenied(
+                    "malformed approval digest collapsed ESCALATE to Deny (DENY on miss)"
+                        .to_string(),
+                )
+            })?;
+            let expected = normalize_sha256_hex_64("expected_diff_sha256", expected_diff_sha256)?;
+            let presented_raw = presented_diff_sha256.ok_or_else(|| {
+                CoshellError::PolicyDenied(
+                    "missing dry_run_diff_sha256 collapsed ESCALATE to Deny (DENY on miss)"
+                        .to_string(),
+                )
+            })?;
+            let presented = normalize_sha256_hex_64("presented_diff_sha256", presented_raw)?;
+            if presented != expected {
+                return Err(CoshellError::PolicyDenied(
+                    "dry_run_diff_sha256 mismatch collapsed ESCALATE to Deny (DENY on miss)"
+                        .to_string(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Copies all clean files and directories from `src` into a fresh `dst` snapshot directory,
+/// refusing symlinks (`DENY on miss`).
+pub(crate) fn copy_tree_clean(src: &Path, dst: &Path) -> Result<()> {
+    if dst.exists() {
+        std::fs::remove_dir_all(dst).map_err(|source| CoshellError::Io {
+            path: dst.display().to_string(),
+            source,
+        })?;
+    }
+    std::fs::create_dir_all(dst).map_err(|source| CoshellError::Io {
+        path: dst.display().to_string(),
+        source,
+    })?;
+    copy_dir_recursive(src, dst)?;
+    Ok(())
+}
+
+/// Restores `workspace` byte-for-byte from a pre-freeze `snapshot` directory, removing any
+/// uncommitted staged files or directories created after freeze.
+pub(crate) fn restore_tree_from_snapshot(snapshot: &Path, workspace: &Path) -> Result<usize> {
+    if !snapshot.exists() {
+        return Err(CoshellError::WorkspaceViolation(format!(
+            "missing pre-freeze snapshot directory: {}",
+            snapshot.display()
+        )));
+    }
+    let existing = std::fs::read_dir(workspace).map_err(|source| CoshellError::Io {
+        path: workspace.display().to_string(),
+        source,
+    })?;
+    for entry in existing {
+        let entry = entry.map_err(|source| CoshellError::Io {
+            path: workspace.display().to_string(),
+            source,
+        })?;
+        let p = entry.path();
+        let meta = std::fs::symlink_metadata(&p).map_err(|source| CoshellError::Io {
+            path: p.display().to_string(),
+            source,
+        })?;
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            std::fs::remove_dir_all(&p).map_err(|source| CoshellError::Io {
+                path: p.display().to_string(),
+                source,
+            })?;
+        } else {
+            std::fs::remove_file(&p).map_err(|source| CoshellError::Io {
+                path: p.display().to_string(),
+                source,
+            })?;
+        }
+    }
+    copy_dir_recursive(snapshot, workspace)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize> {
+    let mut copied = 0usize;
+    let entries = std::fs::read_dir(src).map_err(|source| CoshellError::Io {
+        path: src.display().to_string(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| CoshellError::Io {
+            path: src.display().to_string(),
+            source,
+        })?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let meta = std::fs::symlink_metadata(&src_path).map_err(|source| CoshellError::Io {
+            path: src_path.display().to_string(),
+            source,
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(CoshellError::WorkspaceViolation(format!(
+                "symlinks are forbidden during snapshot: {}",
+                src_path.display()
+            )));
+        }
+        if meta.is_dir() {
+            std::fs::create_dir_all(&dst_path).map_err(|source| CoshellError::Io {
+                path: dst_path.display().to_string(),
+                source,
+            })?;
+            copied += copy_dir_recursive(&src_path, &dst_path)?;
+        } else if meta.is_file() {
+            std::fs::copy(&src_path, &dst_path).map_err(|source| CoshellError::Io {
+                path: dst_path.display().to_string(),
+                source,
+            })?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escalation_gate_and_unresolved_collapse_to_deny() -> Result<()> {
+        let low = evaluate_escalation_gate(&["cargo".into(), "test".into()], &[]);
+        assert_eq!(low.verdict, EscalationVerdict::Allow);
+
+        let high =
+            evaluate_escalation_gate(&["kubectl".into(), "delete".into(), "pod".into()], &[]);
+        assert_eq!(high.verdict, EscalationVerdict::Escalate);
+
+        let diff = "2".repeat(64);
+        let approval = "a".repeat(64);
+        // Unresolved, mismatched diff and expired ESCALATE all collapse to Deny.
+        assert!(resolve_escalation_verdict(
+            EscalationVerdict::Escalate,
+            None,
+            &diff,
+            Some(&diff),
+            1_796_200_300,
+            1_796_200_010
+        )
+        .is_err());
+        assert!(resolve_escalation_verdict(
+            EscalationVerdict::Escalate,
+            Some(&approval),
+            &diff,
+            Some(&"3".repeat(64)),
+            1_796_200_300,
+            1_796_200_010
+        )
+        .is_err());
+        assert!(resolve_escalation_verdict(
+            EscalationVerdict::Escalate,
+            Some(&approval),
+            &diff,
+            Some(&diff),
+            1_796_200_300,
+            1_796_200_300
+        )
+        .is_err());
+        // Valid approval with matching diff before expiry succeeds.
+        resolve_escalation_verdict(
+            EscalationVerdict::Escalate,
+            Some(&approval),
+            &diff,
+            Some(&diff),
+            1_796_200_300,
+            1_796_200_010,
+        )?;
+        Ok(())
+    }
 
     #[test]
     fn scanner_allows_clean_command_and_blocks_secret_token() -> Result<()> {
