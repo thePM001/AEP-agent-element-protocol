@@ -35,6 +35,10 @@ pub struct ServiceInstallOptions {
     pub tls_dir: PathBuf,
     pub binary: PathBuf,
     pub dry_run: bool,
+    pub wasm: Option<PathBuf>,
+    pub manifest: Option<PathBuf>,
+    pub nlab: Option<PathBuf>,
+    pub pubkey: Option<PathBuf>,
 }
 
 /// Summary of every required systemd hardening check on a unit file.
@@ -223,6 +227,30 @@ pub fn render_hardened_systemd_unit(opts: &ServiceInstallOptions) -> Result<Stri
     let tls_dir_str = validate_systemd_path("tls_dir", &opts.tls_dir)?;
     let _ = validate_systemd_path("unit_dir", &opts.unit_dir)?;
 
+    let mut extra_exec = String::new();
+    let mut extra_ro_paths = vec![tls_dir_str.clone()];
+    if let Some(ref nlab) = opts.nlab {
+        let s = validate_systemd_path("nlab", nlab)?;
+        extra_exec.push_str(&format!(" --nlab {s}"));
+        extra_ro_paths.push(s);
+    }
+    if let Some(ref wasm) = opts.wasm {
+        let s = validate_systemd_path("wasm", wasm)?;
+        extra_exec.push_str(&format!(" --wasm {s}"));
+        extra_ro_paths.push(s);
+    }
+    if let Some(ref manifest) = opts.manifest {
+        let s = validate_systemd_path("manifest", manifest)?;
+        extra_exec.push_str(&format!(" --manifest {s}"));
+        extra_ro_paths.push(s);
+    }
+    if let Some(ref pubkey) = opts.pubkey {
+        let s = validate_systemd_path("pubkey", pubkey)?;
+        extra_exec.push_str(&format!(" --pubkey {s}"));
+        extra_ro_paths.push(s);
+    }
+    let ro_joined = extra_ro_paths.join(" ");
+
     let unit = format!(
         "[Unit]\n\
 Description=AEP Governed Base Nodelet ({service_name} / {ns})\n\
@@ -233,7 +261,7 @@ Wants=network-online.target\n\
 Type=simple\n\
 User={user}\n\
 Group={group}\n\
-ExecStart={binary_str} run --transport http --namespace {ns} --bind {bind} --tls-dir {tls_dir_str}\n\
+ExecStart={binary_str} run --transport http --namespace {ns} --bind {bind} --tls-dir {tls_dir_str}{extra_exec}\n\
 Restart=on-failure\n\
 RestartSec=3\n\
 NoNewPrivileges=yes\n\
@@ -247,7 +275,7 @@ ProtectControlGroups=yes\n\
 RestrictSUIDSGID=yes\n\
 LockPersonality=yes\n\
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n\
-ReadOnlyPaths={tls_dir_str}\n\
+ReadOnlyPaths={ro_joined}\n\
 MemoryMax=256M\n\
 CPUQuota=50%\n\
 UMask=0077\n\

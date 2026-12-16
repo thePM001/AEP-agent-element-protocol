@@ -152,7 +152,7 @@ const gapManifest = emitDeclarativeGapManifest({
 
 ### Step-by-Step Guide: aep-nodelet Developer CLI
 
-Build the CLI from the repository root with cargo build -p aep-nodelet-cli --bin aep-nodelet (or use /usr/local/bin/aep-nodelet and /usr/local/bin/aep-scanners pre-baked into the AEP 2.9 Docker image). All ten subcommands:
+Build the CLI from the repository root with cargo build --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --bin aep-nodelet (or use /usr/local/bin/aep-nodelet and /usr/local/bin/aep-scanners pre-baked into the AEP 2.9 Docker image). All ten subcommands:
 
 | Command | Purpose | Key flags |
 |---------|---------|-----------|
@@ -161,11 +161,11 @@ Build the CLI from the repository root with cargo build -p aep-nodelet-cli --bin
 | aep-nodelet inspect | Inspect a .wasm binary, extension.gaplune manifest or directory with static AI-safety audit | --source-dir, --output json/sarif, --sarif-out, --scanners-bin |
 | aep-nodelet sign | Run default DENY-on-miss pre-sign static AI-safety audit then sign with FIPS 204 ML-DSA-65 | --manifest, --wasm, --out, --pubkey-out, --source-dir, --fail-on hard/soft/none, --sarif-out, --scanners-bin |
 | aep-nodelet pack-nlab | Package a verified Base Nodelet into an ML-DSA-65 signed NLA Baseplate .nlab bundle after pre-sign SARIF auditing | --manifest, --wasm, --out, --egress, --port, --mcp-transport, --pubkey-out, --source-dir, --fail-on |
-| aep-nodelet run | Serve a governed Base Nodelet over stdio or Streamable-HTTP transport (with local AgentMesh TLS enforcement) | --transport stdio/http, --namespace, --bind, --tls-dir, --ready-file, --max-requests |
+| aep-nodelet run | Serve a governed Base Nodelet or verified .wasm / .nlab artifact in bounded Wasmtime over stdio or Streamable-HTTP (with AgentMesh TLS) | --transport stdio/http, --namespace, --bind, --tls-dir, --wasm, --manifest, --nlab, --pubkey, --ready-file, --max-requests |
 | aep-nodelet test-inject | Run adversarial prompt-injection and 3rd-party WASM negative-control probes | --namespace, --fault-mode |
-| aep-nodelet wrap | Quarantine an unmodified legacy MCP server behind aep-nodelet-ext containment (or auto-wrap Linux configs with --auto) | --name, --namespace, --command, --arg, --url, --container, --legacy-config, --allow-egress, --client-transport, --bind, --out-config, --probe-session, --test-escape, --fault-mode, --auto |
+| aep-nodelet wrap | Quarantine an unmodified legacy MCP server inside Linux namespace or aep-caw containment behind a persistent live stdio proxy (--serve) or probe mode | --name, --namespace, --command, --arg, --url, --container, --legacy-config, --allow-egress, --serve, --initial-state, --require-os-isolation, --caw-bin, --verify-catalog-per-call, --probe-session, --test-escape, --fault-mode, --auto |
 | aep-nodelet init | One-command Linux auto-wrap wizard: discover mcpServers configs, write SHA-256 backups, infer HTTPS egress, rewrite atomically and rollback | --config, --home-dir, --backup-dir, --dry-run, --yes, --rollback, --client-transport |
-| aep-nodelet service | Install, inspect or uninstall hardened non-root Linux systemd service units with automatic local AgentMesh TLS provisioning | install / status / uninstall, --name, --namespace, --bind, --user, --unit-dir, --tls-dir, --binary, --dry-run, --purge-tls |
+| aep-nodelet service | Install, inspect or uninstall hardened non-root Linux systemd service units with automatic local AgentMesh TLS provisioning | install / status / uninstall, --name, --namespace, --bind, --user, --unit-dir, --tls-dir, --wasm, --manifest, --nlab, --pubkey, --binary, --dry-run, --purge-tls |
 
 End-to-end CLI workflow:
 
@@ -287,7 +287,7 @@ NLA Baseplate enforces SSRF-safe egress:<host> grants with DENY on miss and surf
 | Caller invokes a verb outside active state projection | JSON-RPC -32004 (aep.nodelet.verb_not_projected) listing active state ID and admissible verbs | Refresh tools/list or call aep_list_active_verbs before retrying |
 | Third-party namespace uses reserved aep.core.* or agency.newlisbon.* | NodeletNamespaceError / CLI validation exit 1 | Rename to a reverse-domain namespace you control with at least three segments |
 | Pre-sign static AI-safety audit detects hard findings | aep-nodelet sign exits nonzero with zero signature_hex or signer.pub.hex written | Inspect --sarif-out findings, remediate unsafe sinks or configs then rerun sign |
-| Wrapped legacy MCP tool schema drifts mid-session | Catalog SHA-256 pin mismatch DENY | Re-audit the upstream MCP server version before re-pinning the catalog digest |
+| Wrapped legacy MCP tool schema drifts mid-session | JSON-RPC -32005 (aep.nodelet.catalog_rug_pull_detected) | Re-audit the upstream MCP server version before re-pinning the catalog digest |
 | Third-party WASM exceeds sandbox ceilings | aep-extension-loader DENY on load | Keep max_memory_pages <= 64 (4 MiB), max_fuel <= 1000000 plus timeout_ms <= 2000 |
 
 ## Layout

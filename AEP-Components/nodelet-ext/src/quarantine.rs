@@ -345,16 +345,53 @@ impl QuarantineMcpConnectorProvider {
         transport_mode: &str,
         bind_or_socket: Option<&str>,
     ) -> JsonValue {
-        let mut args = vec![
-            JsonValue::Str("run".to_string()),
-            JsonValue::Str("--transport".to_string()),
-            JsonValue::Str(transport_mode.to_string()),
-            JsonValue::Str("--namespace".to_string()),
-            JsonValue::Str(self.namespace.clone()),
-        ];
-        if let Some(addr) = bind_or_socket {
-            args.push(JsonValue::Str("--bind".to_string()));
-            args.push(JsonValue::Str(addr.to_string()));
+        let mut args = match &self.transport {
+            LegacyMcpTransport::Stdio {
+                command,
+                args: legacy_args,
+            } => {
+                let mut a = vec![
+                    JsonValue::Str("wrap".to_string()),
+                    JsonValue::Str("--serve".to_string()),
+                    JsonValue::Str("--name".to_string()),
+                    JsonValue::Str(self.server_name.clone()),
+                    JsonValue::Str("--namespace".to_string()),
+                    JsonValue::Str(self.namespace.clone()),
+                    JsonValue::Str("--client-transport".to_string()),
+                    JsonValue::Str(transport_mode.to_string()),
+                    JsonValue::Str("--command".to_string()),
+                    JsonValue::Str(command.clone()),
+                ];
+                for arg in legacy_args {
+                    a.push(JsonValue::Str("--arg".to_string()));
+                    a.push(JsonValue::Str(arg.clone()));
+                }
+                for host in &self.boundary.egress_allowed_hosts {
+                    a.push(JsonValue::Str("--allow-egress".to_string()));
+                    a.push(JsonValue::Str(host.clone()));
+                }
+                a
+            }
+            _ => {
+                let mut a = vec![
+                    JsonValue::Str("run".to_string()),
+                    JsonValue::Str("--transport".to_string()),
+                    JsonValue::Str(transport_mode.to_string()),
+                    JsonValue::Str("--namespace".to_string()),
+                    JsonValue::Str(self.namespace.clone()),
+                ];
+                if let Some(addr) = bind_or_socket {
+                    a.push(JsonValue::Str("--bind".to_string()));
+                    a.push(JsonValue::Str(addr.to_string()));
+                }
+                a
+            }
+        };
+        if matches!(self.transport, LegacyMcpTransport::Stdio { .. }) {
+            if let Some(addr) = bind_or_socket {
+                args.push(JsonValue::Str("--bind".to_string()));
+                args.push(JsonValue::Str(addr.to_string()));
+            }
         }
 
         let mut env_obj = BTreeMap::new();

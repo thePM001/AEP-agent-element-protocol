@@ -7,6 +7,9 @@
 #![forbid(unsafe_code)]
 
 use crate::service::{self, LoadedServerTls};
+use crate::wasm_runtime::{
+    build_wasm_backed_nodelet, load_verified_wasm_artifact, WasmArtifactSpec,
+};
 use crate::CliError;
 use aep_nodelet_ext::prelude::*;
 use aep_nodelet_ext::sha256_hex;
@@ -26,6 +29,7 @@ pub struct HttpTransportConfig {
     pub max_requests: Option<usize>,
     pub tls_dir: Option<PathBuf>,
     pub ready_file: Option<PathBuf>,
+    pub artifact: Option<WasmArtifactSpec>,
 }
 
 /// Summary returned once Streamable-HTTP serving stops.
@@ -97,10 +101,31 @@ pub fn build_runtime_nodelet(
         .map_err(|e| CliError::Validation(e.to_string()))
 }
 
-/// Serve newline-delimited MCP JSON-RPC over stdio.
+/// Build either a verified WebAssembly-backed `ComposedNodelet` or the default demo nodelet.
+pub fn build_nodelet_for_transport(
+    namespace: &str,
+    artifact: Option<&WasmArtifactSpec>,
+    host: &ReferenceHost,
+) -> Result<ComposedNodelet, CliError> {
+    if let Some(spec) = artifact {
+        let verified = load_verified_wasm_artifact(spec)?;
+        return build_wasm_backed_nodelet(verified, host);
+    }
+    build_runtime_nodelet(namespace, host)
+}
+
+/// Serve newline-delimited MCP JSON-RPC over stdio (default demo nodelet).
 pub fn run_stdio_transport(namespace: &str) -> Result<(), CliError> {
+    run_stdio_transport_with_artifact(namespace, None)
+}
+
+/// Serve newline-delimited MCP JSON-RPC over stdio with an optional verified `.wasm` or `.nlab` artifact.
+pub fn run_stdio_transport_with_artifact(
+    namespace: &str,
+    artifact: Option<&WasmArtifactSpec>,
+) -> Result<(), CliError> {
     let host = ReferenceHost::default();
-    let mut nodelet = build_runtime_nodelet(namespace, &host)?;
+    let mut nodelet = build_nodelet_for_transport(namespace, artifact, &host)?;
     nodelet.serve_stdio(&host);
     Ok(())
 }
@@ -117,6 +142,7 @@ pub fn run_http_transport(
         max_requests,
         tls_dir: None,
         ready_file: None,
+        artifact: None,
     })?;
     Ok(summary.bound)
 }
@@ -148,7 +174,7 @@ pub fn run_http_transport_with_config(
     };
 
     let host = ReferenceHost::default();
-    let mut nodelet = build_runtime_nodelet(&cfg.namespace, &host)?;
+    let mut nodelet = build_nodelet_for_transport(&cfg.namespace, cfg.artifact.as_ref(), &host)?;
     let listener = TcpListener::bind(&cfg.bind_addr)?;
     let bound = listener.local_addr()?.to_string();
 

@@ -12,7 +12,10 @@ pub mod pack_nlab;
 pub mod scaffold;
 pub mod service;
 pub mod transport;
+pub mod wasm_runtime;
 pub mod wrap;
+pub mod wrap_proxy;
+pub mod wrap_sandbox;
 
 pub use init::{
     execute_auto_wrap, rollback_from_backup, InitOptions, InitSummary, RollbackSummary,
@@ -25,10 +28,21 @@ pub use service::{
     AgentMeshTlsPaths, ServiceInstallOptions, ServiceInstallSummary, ServiceStatusSummary,
     ServiceUninstallSummary, SystemdHardeningReport,
 };
+pub use wasm_runtime::{
+    execute_wasip2_guest_component, load_verified_wasm_artifact, Wasip2ExecutionResult,
+    WasmArtifactSpec,
+};
 pub use wrap::{execute_wrap, EscapeProbeReport, WrapOptions, WrapSummary};
+pub use wrap_proxy::{
+    run_live_wrap_proxy_io, run_live_wrap_stdio_proxy, WrapProxyOptions, WrapProxySummary,
+};
+pub use wrap_sandbox::{
+    resolve_sandbox_backend, run_live_contained_escape_probe, LiveEscapeProbeResult,
+    SandboxBackend, SandboxConfig,
+};
 
 use audit::AuditFailThreshold;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -143,6 +157,18 @@ pub enum Command {
         /// Optional file where the bound host:port is written once the listener is ready.
         #[arg(long)]
         ready_file: Option<PathBuf>,
+        /// Verified WebAssembly module (.wasm) paired with --manifest and --pubkey.
+        #[arg(long)]
+        wasm: Option<PathBuf>,
+        /// Signed extension.gaplune manifest paired with --wasm and --pubkey.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Signed Baseplate .nlab bundle paired with --pubkey.
+        #[arg(long)]
+        nlab: Option<PathBuf>,
+        /// Trusted ML-DSA-65 publisher public key file (1952 raw bytes or hex) required with --wasm or --nlab.
+        #[arg(long)]
+        pubkey: Option<PathBuf>,
     },
     /// Execute adversarial prompt-injection and 3rd-party WASM negative controls.
     TestInject {
@@ -159,7 +185,7 @@ pub enum Command {
         namespace: Option<String>,
         #[arg(long)]
         command: Option<String>,
-        #[arg(long = "arg")]
+        #[arg(long = "arg", allow_hyphen_values = true)]
         args: Vec<String>,
         #[arg(long)]
         url: Option<String>,
@@ -194,6 +220,24 @@ pub enum Command {
         dry_run: bool,
         #[arg(long, default_value_t = false)]
         yes: bool,
+        /// Run as a persistent live MCP JSON-RPC stdio proxy forwarding governed calls to the wrapped server.
+        #[arg(long, default_value_t = false)]
+        serve: bool,
+        /// Initial workflow state projected by live --serve mode (default: read).
+        #[arg(long, default_value = "read")]
+        initial_state: String,
+        /// Refuse startup (DENY on miss) unless Linux kernel namespace or aep-caw isolation is active.
+        #[arg(long, default_value_t = false)]
+        require_os_isolation: bool,
+        /// Optional path to an aep-caw gVisor binary used to contain the wrapped MCP child process.
+        #[arg(long)]
+        caw_bin: Option<PathBuf>,
+        /// Re-verify the upstream MCP tool catalog SHA-256 before every forwarded tools/call.
+        #[arg(long, default_value_t = false)]
+        verify_catalog_per_call: bool,
+        /// Optional request limit for live --serve mode.
+        #[arg(long)]
+        max_requests: Option<usize>,
     },
     /// One-command Linux auto-wrap wizard: discover mcpServers configs, back up, wrap and rollback.
     Init {
@@ -252,29 +296,40 @@ pub enum Command {
     },
 }
 
+#[derive(Debug, Args)]
+pub struct ServiceInstallArgs {
+    #[arg(long, default_value = "default")]
+    pub name: String,
+    #[arg(long, default_value = "com.example.nodelet")]
+    pub namespace: String,
+    #[arg(long, default_value = "127.0.0.1:8910")]
+    pub bind: String,
+    #[arg(long, default_value = "aep")]
+    pub user: String,
+    #[arg(long)]
+    pub group: Option<String>,
+    #[arg(long, default_value = "/etc/systemd/system")]
+    pub unit_dir: PathBuf,
+    #[arg(long, default_value = "/var/lib/aep-nodelet/tls")]
+    pub tls_dir: PathBuf,
+    #[arg(long, default_value = "/usr/local/bin/aep-nodelet")]
+    pub binary: PathBuf,
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub wasm: Option<PathBuf>,
+    #[arg(long)]
+    pub manifest: Option<PathBuf>,
+    #[arg(long)]
+    pub nlab: Option<PathBuf>,
+    #[arg(long)]
+    pub pubkey: Option<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ServiceAction {
     /// Install a hardened non-root systemd unit and provision local AgentMesh TLS material.
-    Install {
-        #[arg(long, default_value = "default")]
-        name: String,
-        #[arg(long, default_value = "com.example.nodelet")]
-        namespace: String,
-        #[arg(long, default_value = "127.0.0.1:8910")]
-        bind: String,
-        #[arg(long, default_value = "aep")]
-        user: String,
-        #[arg(long)]
-        group: Option<String>,
-        #[arg(long, default_value = "/etc/systemd/system")]
-        unit_dir: PathBuf,
-        #[arg(long, default_value = "/var/lib/aep-nodelet/tls")]
-        tls_dir: PathBuf,
-        #[arg(long, default_value = "/usr/local/bin/aep-nodelet")]
-        binary: PathBuf,
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-    },
+    Install(Box<ServiceInstallArgs>),
     /// Check unit installation, Linux sandboxing directives and AgentMesh TLS health.
     Status {
         #[arg(long, default_value = "default")]
@@ -393,31 +448,40 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             max_requests,
             tls_dir,
             ready_file,
-        } => match transport {
-            TransportArg::Stdio => {
-                transport::run_stdio_transport(&namespace)?;
-                Ok(serde_json::to_string(&serde_json::json!({ "ok": true }))?)
+            wasm,
+            manifest,
+            nlab,
+            pubkey,
+        } => {
+            let artifact = resolve_run_artifact(wasm, manifest, nlab, pubkey)?;
+            match transport {
+                TransportArg::Stdio => {
+                    transport::run_stdio_transport_with_artifact(&namespace, artifact.as_ref())?;
+                    Ok(serde_json::to_string(&serde_json::json!({ "ok": true }))?)
+                }
+                TransportArg::Http => {
+                    let summary = transport::run_http_transport_with_config(
+                        &transport::HttpTransportConfig {
+                            namespace,
+                            bind_addr: bind,
+                            max_requests,
+                            tls_dir,
+                            ready_file,
+                            artifact,
+                        },
+                    )?;
+                    Ok(serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "transport": if summary.tls_enabled { "https" } else { "http" },
+                        "bound": summary.bound,
+                        "tls_enabled": summary.tls_enabled,
+                        "tls_spiffe_uri": summary.tls_spiffe_uri,
+                        "tls_cert_fingerprint_sha256": summary.tls_cert_fingerprint_sha256,
+                        "served_requests": summary.served_requests,
+                    }))?)
+                }
             }
-            TransportArg::Http => {
-                let summary =
-                    transport::run_http_transport_with_config(&transport::HttpTransportConfig {
-                        namespace,
-                        bind_addr: bind,
-                        max_requests,
-                        tls_dir,
-                        ready_file,
-                    })?;
-                Ok(serde_json::to_string_pretty(&serde_json::json!({
-                    "ok": true,
-                    "transport": if summary.tls_enabled { "https" } else { "http" },
-                    "bound": summary.bound,
-                    "tls_enabled": summary.tls_enabled,
-                    "tls_spiffe_uri": summary.tls_spiffe_uri,
-                    "tls_cert_fingerprint_sha256": summary.tls_cert_fingerprint_sha256,
-                    "served_requests": summary.served_requests,
-                }))?)
-            }
-        },
+        }
         Command::TestInject {
             namespace,
             fault_mode,
@@ -451,6 +515,12 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             backup_dir,
             dry_run,
             yes,
+            serve,
+            initial_state,
+            require_os_isolation,
+            caw_bin,
+            verify_catalog_per_call,
+            max_requests,
         } => {
             if auto {
                 let mut auto_configs = configs;
@@ -474,6 +544,27 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             let namespace = namespace.ok_or_else(|| {
                 CliError::Validation("wrap requires --namespace unless --auto is specified".into())
             })?;
+            if serve {
+                let cmd_bin = command.ok_or_else(|| {
+                    CliError::Validation(
+                        "wrap --serve requires --command for a live stdio MCP server".into(),
+                    )
+                })?;
+                let _summary =
+                    wrap_proxy::run_live_wrap_stdio_proxy(&wrap_proxy::WrapProxyOptions {
+                        name,
+                        namespace,
+                        command: cmd_bin,
+                        args,
+                        allow_egress,
+                        initial_state,
+                        require_os_isolation,
+                        caw_bin,
+                        verify_catalog_per_call,
+                        max_requests,
+                    })?;
+                return Ok(String::new());
+            }
             let rep = wrap::execute_wrap(&wrap::WrapOptions {
                 name,
                 namespace,
@@ -489,6 +580,8 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
                 probe_session,
                 test_escape,
                 fault_mode,
+                require_os_isolation,
+                caw_bin,
             })?;
             if !rep.ok {
                 return Err(CliError::Validation(
@@ -563,27 +656,21 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             Ok(serde_json::to_string_pretty(&rep)?)
         }
         Command::Service { action } => match action {
-            ServiceAction::Install {
-                name,
-                namespace,
-                bind,
-                user,
-                group,
-                unit_dir,
-                tls_dir,
-                binary,
-                dry_run,
-            } => {
+            ServiceAction::Install(opts) => {
                 let rep = service::install_systemd_service(&service::ServiceInstallOptions {
-                    name,
-                    namespace,
-                    bind,
-                    user,
-                    group,
-                    unit_dir,
-                    tls_dir,
-                    binary,
-                    dry_run,
+                    name: opts.name,
+                    namespace: opts.namespace,
+                    bind: opts.bind,
+                    user: opts.user,
+                    group: opts.group,
+                    unit_dir: opts.unit_dir,
+                    tls_dir: opts.tls_dir,
+                    binary: opts.binary,
+                    dry_run: opts.dry_run,
+                    wasm: opts.wasm,
+                    manifest: opts.manifest,
+                    nlab: opts.nlab,
+                    pubkey: opts.pubkey,
                 })?;
                 Ok(serde_json::to_string_pretty(&rep)?)
             }
@@ -611,6 +698,51 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             }
         },
     }
+}
+
+fn resolve_run_artifact(
+    wasm: Option<PathBuf>,
+    manifest: Option<PathBuf>,
+    nlab: Option<PathBuf>,
+    pubkey: Option<PathBuf>,
+) -> Result<Option<wasm_runtime::WasmArtifactSpec>, CliError> {
+    if let Some(nlab_path) = nlab {
+        if wasm.is_some() || manifest.is_some() {
+            return Err(CliError::Validation(
+                "run accepts either --nlab or --wasm plus --manifest, not both".to_string(),
+            ));
+        }
+        let pubkey_path = pubkey.ok_or_else(|| {
+            CliError::Validation(
+                "run --nlab requires --pubkey (trusted ML-DSA-65 publisher key, DENY on miss)"
+                    .to_string(),
+            )
+        })?;
+        return Ok(Some(wasm_runtime::WasmArtifactSpec::NlabBundle {
+            nlab_path,
+            pubkey_path,
+        }));
+    }
+    if wasm.is_some() || manifest.is_some() {
+        let wasm_path = wasm.ok_or_else(|| {
+            CliError::Validation("run --manifest also requires --wasm".to_string())
+        })?;
+        let manifest_path = manifest.ok_or_else(|| {
+            CliError::Validation("run --wasm also requires --manifest".to_string())
+        })?;
+        let pubkey_path = pubkey.ok_or_else(|| {
+            CliError::Validation(
+                "run --wasm requires --pubkey (trusted ML-DSA-65 publisher key, DENY on miss)"
+                    .to_string(),
+            )
+        })?;
+        return Ok(Some(wasm_runtime::WasmArtifactSpec::ExtensionPack {
+            manifest_path,
+            wasm_path,
+            pubkey_path,
+        }));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

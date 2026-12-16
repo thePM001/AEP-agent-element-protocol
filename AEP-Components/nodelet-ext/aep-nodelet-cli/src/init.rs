@@ -327,15 +327,18 @@ fn build_wrapped_entry(
     inferred_egress: &[String],
     client_transport: &str,
 ) -> Result<(String, Value), CliError> {
-    let mut wrap_args = vec![
-        "wrap".to_string(),
+    let mut wrap_args = vec!["wrap".to_string()];
+    if orig.get("command").and_then(Value::as_str).is_some() {
+        wrap_args.push("--serve".to_string());
+    }
+    wrap_args.extend([
         "--name".to_string(),
         server_name.to_string(),
         "--namespace".to_string(),
         namespace.to_string(),
         "--client-transport".to_string(),
         client_transport.to_string(),
-    ];
+    ]);
 
     let transport_kind = if let Some(cmd) = orig.get("command").and_then(Value::as_str) {
         wrap_args.push("--command".to_string());

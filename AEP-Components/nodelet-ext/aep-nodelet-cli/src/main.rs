@@ -8,7 +8,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match execute_cli(cli) {
         Ok(out) => {
-            println!("{out}");
+            if !out.is_empty() {
+                println!("{out}");
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {

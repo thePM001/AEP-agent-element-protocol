@@ -865,6 +865,10 @@ fn compiled_cli_service_and_tls_deny_missing_expired_root_and_unhardened_control
             tls_dir: work.join("tls-unit"),
             binary: std::path::PathBuf::from("/usr/local/bin/aep-nodelet"),
             dry_run: true,
+            wasm: None,
+            manifest: None,
+            nlab: None,
+            pubkey: None,
         });
     assert!(valid_unit.is_ok());
     if let Ok(text) = valid_unit {
@@ -897,6 +901,10 @@ fn service_and_docker_negative_control_fault_injection_guard() {
             tls_dir: std::path::PathBuf::from("/var/lib/aep-nodelet/tls"),
             binary: std::path::PathBuf::from("/usr/local/bin/aep-nodelet"),
             dry_run: true,
+            wasm: None,
+            manifest: None,
+            nlab: None,
+            pubkey: None,
         })
         .unwrap_or_default();
 
