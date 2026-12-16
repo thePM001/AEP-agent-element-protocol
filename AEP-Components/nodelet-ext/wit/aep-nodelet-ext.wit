@@ -1,0 +1,329 @@
+package aep:nodelet-ext@0.1.0;
+
+/// Track 1 External-Safe AEP Base Nodelet WIT Contract (Apache-2.0, zero internal IP).
+///
+/// Explicit host-vs-guest boundary: heavy cryptography, TLS termination, mTLS certificate
+/// checks, post-quantum primitives (FIPS 204 ML-DSA-65 and FIPS 203 ML-KEM-768),
+/// Biscuit v2 verification, cryptographic hashing and seccomp W^X subprocess spawning
+/// are delegated to Wasmtime host imports so the pure-safe guest leaf kernel remains
+/// comfortably below 250 KiB with zero unsafe blocks.
+
+/// Host-provided TLS and pinned mTLS certificate verification.
+interface host-tls {
+    record tls-peer-identity {
+        subject-dn: string,
+        cert-sha256-hex: string,
+        san-uri: option<string>,
+        not-before-unix-secs: u64,
+        not-after-unix-secs: u64,
+        pinned-match: bool,
+    }
+
+    record tls-fetch-request {
+        url: string,
+        method: string,
+        headers-canonical: list<tuple<string, string>>,
+        body: list<u8>,
+        expected-cert-sha256-hex: option<string>,
+        timeout-ms: u32,
+        max-response-bytes: u32,
+    }
+
+    record tls-fetch-response {
+        status-code: u16,
+        peer-cert-sha256-hex: string,
+        headers-canonical: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    verify-mtls-peer: func(
+        cert-der: list<u8>,
+        expected-sha256-hex: option<string>,
+        now-unix-secs: u64,
+    ) -> result<tls-peer-identity, string>;
+
+    https-egress-fetch: func(req: tls-fetch-request) -> result<tls-fetch-response, string>;
+}
+
+/// Host-provided FIPS 204 ML-DSA-65 signatures and FIPS 203 ML-KEM-768 key encapsulation.
+interface host-pqc {
+    record kem-encapsulation {
+        ciphertext: list<u8>,
+        shared-secret-handle: u64,
+    }
+
+    ml-dsa-65-verify: func(
+        public-key: list<u8>,
+        message: list<u8>,
+        signature: list<u8>,
+    ) -> result<bool, string>;
+
+    ml-dsa-65-sign-attester: func(
+        key-slot: string,
+        message: list<u8>,
+    ) -> result<list<u8>, string>;
+
+    ml-kem-768-encapsulate: func(
+        recipient-public-key: list<u8>,
+    ) -> result<kem-encapsulation, string>;
+
+    ml-kem-768-decapsulate: func(
+        key-slot: string,
+        ciphertext: list<u8>,
+    ) -> result<u64, string>;
+}
+
+/// Host-provided offline Biscuit v2 subordinate lease verification bound to parent Base Node.
+interface host-biscuit {
+    record biscuit-lease-claims {
+        lease-id: string,
+        caller-did: string,
+        tenant-id: string,
+        parent-base-node-id: string,
+        gap-policy-merkle-root-hex: string,
+        admitted-verbs: list<string>,
+        expires-unix-secs: u64,
+        max-calls-per-pulse: u32,
+    }
+
+    verify-subordinate-lease: func(
+        biscuit-token: list<u8>,
+        parent-root-pubkey: list<u8>,
+        requested-verb: string,
+        now-unix-secs: u64,
+    ) -> result<biscuit-lease-claims, string>;
+}
+
+/// Host-provided cryptographic SHA-256 and HMAC-SHA-256 primitives for RFC 6962 and RFC 9421.
+interface host-crypto {
+    sha256-hex: func(data: list<u8>) -> string;
+    hmac-sha256-hex: func(key-slot: string, data: list<u8>) -> result<string, string>;
+    verify-hmac-sha256-hex: func(
+        key-slot: string,
+        data: list<u8>,
+        expected-hex: string,
+    ) -> result<bool, string>;
+    constant-time-eq: func(left: list<u8>, right: list<u8>) -> bool;
+}
+
+/// Host-provided UCB seccomp W^X airlock subprocess spawning with SSRF egress bounds.
+interface host-seccomp {
+    record seccomp-spawn-request {
+        connector-id: string,
+        connector-schema-sha256-hex: string,
+        args: list<string>,
+        stdin-bytes: list<u8>,
+        timeout-ms: u32,
+        max-stdout-bytes: u32,
+        max-memory-kib: u32,
+        allow-network-hosts: list<string>,
+    }
+
+    record seccomp-spawn-result {
+        exit-code: s32,
+        stdout-bytes: list<u8>,
+        stderr-bytes: list<u8>,
+        elapsed-ms: u32,
+        seccomp-enforced: bool,
+        wx-enforced: bool,
+    }
+
+    spawn-airlocked-worker: func(
+        req: seccomp-spawn-request,
+    ) -> result<seccomp-spawn-result, string>;
+}
+
+/// Optional open-trait composition with already-docked customer Base Node Runspaces or PAM.
+interface host-base-node {
+    record docked-capabilities {
+        parent-base-node-id: string,
+        runspaces-docked: bool,
+        pam-docked: bool,
+        gap-sync-digest-hex: string,
+    }
+
+    record escalation-decision {
+        admitted: bool,
+        checkpoint-id: option<string>,
+        reason: string,
+    }
+
+    query-docked-capabilities: func() -> docked-capabilities;
+
+    request-ocap-dispatch: func(
+        action-path: string,
+        caller-did: string,
+        payload-sha256-hex: string,
+    ) -> result<escalation-decision, string>;
+}
+
+/// Guest export: attestation and zero-neural-weights verification.
+interface attestation {
+    record attestation-report {
+        nodelet-id: string,
+        target-triple: string,
+        wasm-sha256-hex: string,
+        wit-contract-sha256-hex: string,
+        parent-gap-root-hex: string,
+        zero-neural-weights: bool,
+        pulse-ms: u64,
+        verified: bool,
+    }
+
+    verify-handshake: func(
+        expected-wasm-sha256-hex: option<string>,
+        challenge-nonce: string,
+    ) -> result<attestation-report, string>;
+}
+
+/// Guest export: canonical reverse-domain 3rd-party namespace and verb validation.
+interface namespace-validator {
+    record validated-verb {
+        namespace: string,
+        verb: string,
+        canonical-id: string,
+    }
+
+    validate-third-party-namespace: func(namespace: string) -> result<string, string>;
+    format-external-verb: func(
+        namespace: string,
+        verb: string,
+    ) -> result<validated-verb, string>;
+}
+
+/// Guest export: 1000 ms pulse slot, Element ID binding and anti-loop state-hash / turn-TTL guard.
+interface pulse-admit {
+    record pulse-admission {
+        pulse-slot: u64,
+        pulse-ms: u64,
+        element-id: string,
+        element-binding-sha256-hex: string,
+        state-hash-hex: string,
+        turn-remaining: u32,
+        caller-pulse-count: u32,
+    }
+
+    admit-proposal: func(
+        caller-did: string,
+        canonical-verb: string,
+        canonical-args-sha256-hex: string,
+        state-hash-hex: string,
+        turn-ttl: u32,
+        idempotency-key: string,
+        timestamp-ms: u64,
+    ) -> result<pulse-admission, string>;
+}
+
+/// Guest export: dynamic capability projection, stale-verb -32004 refusal and 2-tool meta-router.
+interface capability-projection {
+    enum client-cache-mode {
+        list-changed-aware,
+        caching-meta-router,
+    }
+
+    record projected-tool {
+        canonical-verb: string,
+        summary: string,
+        input-schema-digest-hex: string,
+    }
+
+    record projection-view {
+        active-state-id: string,
+        cache-mode: client-cache-mode,
+        admissible-tools: list<projected-tool>,
+    }
+
+    project-verbs: func(
+        caller-did: string,
+        tenant-id: string,
+        active-state-id: string,
+        cache-mode: client-cache-mode,
+    ) -> projection-view;
+
+    check-verb-projected: func(
+        active-state-id: string,
+        requested-verb: string,
+    ) -> result<bool, string>;
+}
+
+/// Guest export: strict schema-lock inert metadata sanitization and structural taint isolation.
+interface metadata-sanitizer {
+    enum taint-label {
+        clean,
+        untrusted-external,
+        untrusted-internet,
+        declassified,
+    }
+
+    record sanitization-summary {
+        stripped-keys: list<string>,
+        neutralized-patterns: u32,
+        taint: taint-label,
+        sanitized-payload: string,
+        sanitized-sha256-hex: string,
+    }
+
+    sanitize-external-payload: func(
+        raw-payload: string,
+        expected-schema-sha256-hex: string,
+    ) -> result<sanitization-summary, string>;
+}
+
+/// Guest export: RFC 6962 Merkle receipt assembly backed by host-crypto SHA-256 imports.
+interface evidence-ledger {
+    record proof-step {
+        sibling-hex: string,
+        sibling-is-right: bool,
+    }
+
+    record ledger-receipt {
+        leaf-index: u64,
+        tree-size: u64,
+        element-id: string,
+        pulse-slot: u64,
+        leaf-hex: string,
+        prev-chain-hash-hex: string,
+        chain-hash-hex: string,
+        merkle-root-hex: string,
+        inclusion-path: list<proof-step>,
+    }
+
+    assemble-and-verify-receipt: func(receipt: ledger-receipt) -> bool;
+}
+
+/// Guest export: sideways Streamable-HTTP and stdio framed request handler.
+interface sideways-airlock {
+    record airlock-request {
+        transport: string,
+        caller-did: string,
+        active-state-id: string,
+        timestamp-ms: u64,
+        raw-frame: string,
+    }
+
+    record airlock-response {
+        status-code: u16,
+        element-id: option<string>,
+        receipt-root-hex: option<string>,
+        body-frame: string,
+    }
+
+    handle-airlock-frame: func(req: airlock-request) -> result<airlock-response, string>;
+}
+
+world aep-nodelet-ext {
+    import host-tls;
+    import host-pqc;
+    import host-biscuit;
+    import host-crypto;
+    import host-seccomp;
+    import host-base-node;
+
+    export attestation;
+    export namespace-validator;
+    export pulse-admit;
+    export capability-projection;
+    export metadata-sanitizer;
+    export evidence-ledger;
+    export sideways-airlock;
+}

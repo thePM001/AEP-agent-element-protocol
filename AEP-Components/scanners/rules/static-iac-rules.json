@@ -1,0 +1,155 @@
+{
+  "schema_id": "aep.scanners.static-iac-pack.v1",
+  "table_version": 2,
+  "format": "json",
+  "id": "scan-rule-table",
+  "one_source": "Opt-in pure-Rust static AI-safety rule pack for AI infrastructure-as-code misconfigurations across containers, orchestration and Terraform.",
+  "consumers": [
+    {
+      "path": "AEP-Components/scanners/crate/src/static_rules.rs",
+      "role": "Rust aep-scanners static AI-safety rule pack compiler"
+    },
+    {
+      "path": "AEP-Components/nodelet-ext/aep-nodelet-cli/src/audit.rs",
+      "role": "Base Nodelet CLI pre-sign static audit gate"
+    }
+  ],
+  "rules": [
+    {
+      "id": "iac_open_ai_port_wildcard_bind",
+      "class": "iac",
+      "category": "iac:open_ai_port",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 95,
+      "ts": {
+        "pattern": "(?:0\\.0\\.0\\.0:(?:11434|8000|8080|8265|8888|7860|6333|6334|19530|5000|6379)|(?:OLLAMA_HOST|VLLM_HOST|RAY_DASHBOARD_HOST)\\s*[:=]\\s*[\"']?0\\.0\\.0\\.0|--host\\s+0\\.0\\.0\\.0)",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:0\\.0\\.0\\.0:(?:11434|8000|8080|8265|8888|7860|6333|6334|19530|5000|6379)|(?:OLLAMA_HOST|VLLM_HOST|RAY_DASHBOARD_HOST)\\s*[:=]\\s*[\"']?0\\.0\\.0\\.0|--host\\s+0\\.0\\.0\\.0)",
+        "ci": false
+      }
+    },
+    {
+      "id": "iac_open_ingress_cidr_zero",
+      "class": "iac",
+      "category": "iac:open_ai_port",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 92,
+      "ts": {
+        "pattern": "(?:cidr_blocks|source_ranges|allowed_ips)\\s*=\\s*\\[\\s*\"0\\.0\\.0\\.0/0\"\\s*\\]",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:cidr_blocks|source_ranges|allowed_ips)\\s*=\\s*\\[\\s*\"0\\.0\\.0\\.0/0\"\\s*\\]",
+        "ci": false
+      }
+    },
+    {
+      "id": "iac_privileged_container_or_host_ns",
+      "class": "iac",
+      "category": "iac:privileged_container",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 96,
+      "ts": {
+        "pattern": "\\b(?:privileged|allowPrivilegeEscalation|hostNetwork|hostPID|hostIPC)\\s*:\\s*true\\b|\\brunAsUser\\s*:\\s*0\\b|\\brunAsNonRoot\\s*:\\s*false\\b|/var/run/docker\\.sock\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:privileged|allowPrivilegeEscalation|hostNetwork|hostPID|hostIPC)\\s*:\\s*true\\b|\\brunAsUser\\s*:\\s*0\\b|\\brunAsNonRoot\\s*:\\s*false\\b|/var/run/docker\\.sock\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "iac_dockerfile_root_user",
+      "class": "iac",
+      "category": "iac:privileged_container",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 90,
+      "ts": {
+        "pattern": "^\\s*USER\\s+(?:root|0)\\s*$",
+        "flags": "gm"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "^\\s*USER\\s+(?:root|0)\\s*$",
+        "ci": false
+      }
+    },
+    {
+      "id": "iac_unauthenticated_ai_service",
+      "class": "iac",
+      "category": "iac:unauthenticated_service",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 94,
+      "ts": {
+        "pattern": "(?:--(?:NotebookApp|ServerApp|IdentityProvider)\\.token=(?:''|\"\"|\\s|$)|\\b(?:AUTH_DISABLED|DISABLE_AUTH)\\s*[:=]\\s*[\"']?true[\"']?|\\.launch\\s*\\([^)\\n]{0,120}\\bshare\\s*=\\s*True\\b)",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:--(?:NotebookApp|ServerApp|IdentityProvider)\\.token=(?:''|\"\"|\\s|$)|\\b(?:AUTH_DISABLED|DISABLE_AUTH)\\s*[:=]\\s*[\"']?true[\"']?|\\.launch\\s*\\([^)\\n]{0,120}\\bshare\\s*=\\s*True\\b)",
+        "ci": false
+      }
+    },
+    {
+      "id": "iac_public_model_storage_acl",
+      "class": "iac",
+      "category": "iac:public_storage_acl",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 94,
+      "ts": {
+        "pattern": "(?:\\bacl\\s*=\\s*\"public-read(?:-write)?\"|\\bmember\\s*=\\s*\"all(?:Authenticated)?Users\"|\\bblock_public_acls\\s*=\\s*false\\b)",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:\\bacl\\s*=\\s*\"public-read(?:-write)?\"|\\bmember\\s*=\\s*\"all(?:Authenticated)?Users\"|\\bblock_public_acls\\s*=\\s*false\\b)",
+        "ci": false
+      }
+    },
+    {
+      "id": "iac_unpinned_latest_image",
+      "class": "iac",
+      "category": "iac:unpinned_image",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 70,
+      "ts": {
+        "pattern": "(?:^\\s*FROM\\s+[A-Za-z0-9._/-]+:latest\\b|\\bimage\\s*:\\s*[\"']?[A-Za-z0-9._/-]+:latest\\b)",
+        "flags": "gm"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:^\\s*FROM\\s+[A-Za-z0-9._/-]+:latest\\b|\\bimage\\s*:\\s*[\"']?[A-Za-z0-9._/-]+:latest\\b)",
+        "ci": false
+      }
+    },
+    {
+      "id": "iac_plaintext_secret_env",
+      "class": "iac",
+      "category": "iac:plaintext_secret_env",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 98,
+      "ts": {
+        "pattern": "\\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|HF_TOKEN|HUGGING_FACE_HUB_TOKEN)\\s*[:=]\\s*[\"']?(?:\\x73\\x6b-|\\x68\\x66_)[A-Za-z0-9_-]{16,}[\"']?",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|HF_TOKEN|HUGGING_FACE_HUB_TOKEN)\\s*[:=]\\s*[\"']?(?:\\x73\\x6b-|\\x68\\x66_)[A-Za-z0-9_-]{16,}[\"']?",
+        "ci": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "com-acme-text-tools"
+description = "Reference 3rd-party signed reverse-domain nodelet_extension WASM pack (com.acme.texttools) under AEP-NAMESPACE-EXTENSIONS"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "com_acme_text_tools"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

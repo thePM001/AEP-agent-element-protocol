@@ -1,0 +1,43 @@
+[workspace]
+
+[package]
+name = "aep-nodelet-cli"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["New Lisbon Agency <engineering@newlisbon.agency>"]
+description = "Developer CLI for authoring, inspecting, ML-DSA-65 signing, running (stdio|http) and injection-testing governed AEP Base Nodelets and reverse-domain AEP-NAMESPACE-EXTENSIONS packs"
+publish = true
+
+[lib]
+name = "aep_nodelet_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aep-nodelet"
+path = "src/main.rs"
+
+[dependencies]
+aep-nodelet-ext = { path = ".." }
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+ml-dsa = { version = "0.1", features = ["getrandom"] }
+rand = "0.8"
+rcgen = { version = "0.13", features = ["x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+wasmtime = { version = "48.0.11", default-features = false, features = ["cranelift", "runtime", "std"] }
+x509-parser = "0.16"
+zeroize = "1.9"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

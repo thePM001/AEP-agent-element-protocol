@@ -653,6 +653,17 @@
       "description": "Loads AEP-Policy-System GAP files as live DENY-on-miss Admit walls with non-opt-in operator LRP binding, mandatory channel policies and complete compliance evaluators.",
       "manifest": "AEP-Base-Node/AEP-Registry/components/policy-system-admit.json",
       "role": "kernel"
+    },
+    {
+      "id": "nodelet-ext",
+      "name": "External Base Nodelet (aep-nodelet-ext)",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/nodelet-ext/",
+      "description": "Apache-2.0 external-safe Base Nodelet sideways MCP airlock (< 250 KiB wasm32-wasip2), FastMCP-style Rust macros, host-side @aep/nodelet TypeScript SDK, legacy MCP quarantine wrapper and aep-nodelet CLI with pre-sign static AI-safety auditing.",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/nodelet-ext.json",
+      "role": "companion"
     }
   ]
 }

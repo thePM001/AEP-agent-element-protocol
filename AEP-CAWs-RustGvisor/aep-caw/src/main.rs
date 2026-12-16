@@ -16,17 +16,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use aep_caw_dock::DockClient;
+use aep_caw_dock::{DockClient, MlDsa65CheckpointSigner};
 use aep_caw_policy::plan::Variables;
 use aep_caw_runtime::session::{
     check_runsc, create, exec, list_profiles, parse_config, pinned_runsc_release, CawConfig,
     GateRequest, KernelGate, Layout, SessionError, EXIT_REFUSED,
 };
+use aep_caw_runtime::CawCheckpointStore;
 
 const USAGE: &str = "usage:
   aep-caw profiles list  --data <folder>
   aep-caw session create --data <folder> --profile <id> --workspace <folder> [--var NAME=VALUE]...
   aep-caw exec           --data <folder> --session <id> [--time-limit <seconds>] -- <command> [args]
+  aep-caw pause          --data <folder> --session <id> --checkpoint <id>
+  aep-caw resume         --data <folder> --session <id> --checkpoint <id> [--workspace <folder>]
+  aep-caw snapshot       --data <folder> --session <id> --snapshot <id>
+  aep-caw branch         --data <folder> --session <id> --snapshot <id> --branch <id> --workspace <folder>
   aep-caw doctor         --data <folder>";
 
 /// Exit code of a call with wrong arguments.
@@ -49,6 +54,29 @@ enum Call {
         session: String,
         time_limit: Option<Duration>,
         command: Vec<String>,
+    },
+    Pause {
+        data: PathBuf,
+        session: String,
+        checkpoint: String,
+    },
+    Resume {
+        data: PathBuf,
+        session: String,
+        checkpoint: String,
+        workspace: Option<PathBuf>,
+    },
+    Snapshot {
+        data: PathBuf,
+        session: String,
+        snapshot: String,
+    },
+    Branch {
+        data: PathBuf,
+        session: String,
+        snapshot: String,
+        branch: String,
+        workspace: PathBuf,
     },
     Doctor {
         data: PathBuf,
@@ -154,6 +182,65 @@ fn parse(args: &[String]) -> Result<Call, String> {
                 session: o.take("--session")?,
                 time_limit,
                 command: o.command,
+            })
+        }
+        ["pause", ..] => {
+            let o = Options::parse(&args[1..], &["--data", "--session", "--checkpoint"])?;
+            if !o.command.is_empty() {
+                return Err("pause takes no command".to_string());
+            }
+            Ok(Call::Pause {
+                data: o.take("--data")?.into(),
+                session: o.take("--session")?,
+                checkpoint: o.take("--checkpoint")?,
+            })
+        }
+        ["resume", ..] => {
+            let o = Options::parse(
+                &args[1..],
+                &["--data", "--session", "--checkpoint", "--workspace"],
+            )?;
+            if !o.command.is_empty() {
+                return Err("resume takes no command".to_string());
+            }
+            Ok(Call::Resume {
+                data: o.take("--data")?.into(),
+                session: o.take("--session")?,
+                checkpoint: o.take("--checkpoint")?,
+                workspace: o.take("--workspace").ok().map(PathBuf::from),
+            })
+        }
+        ["snapshot", ..] => {
+            let o = Options::parse(&args[1..], &["--data", "--session", "--snapshot"])?;
+            if !o.command.is_empty() {
+                return Err("snapshot takes no command".to_string());
+            }
+            Ok(Call::Snapshot {
+                data: o.take("--data")?.into(),
+                session: o.take("--session")?,
+                snapshot: o.take("--snapshot")?,
+            })
+        }
+        ["branch", ..] => {
+            let o = Options::parse(
+                &args[1..],
+                &[
+                    "--data",
+                    "--session",
+                    "--snapshot",
+                    "--branch",
+                    "--workspace",
+                ],
+            )?;
+            if !o.command.is_empty() {
+                return Err("branch takes no command".to_string());
+            }
+            Ok(Call::Branch {
+                data: o.take("--data")?.into(),
+                session: o.take("--session")?,
+                snapshot: o.take("--snapshot")?,
+                branch: o.take("--branch")?,
+                workspace: o.take("--workspace")?.into(),
             })
         }
         ["doctor", ..] => {
@@ -323,6 +410,94 @@ fn run(call: Call) -> Result<u8, SessionError> {
             )?;
             Ok(u8::try_from(outcome.exit_code.clamp(0, 255)).unwrap_or(1))
         }
+        Call::Pause {
+            data,
+            session,
+            checkpoint,
+        } => {
+            let layout = Layout::new(&data);
+            let signer = MlDsa65CheckpointSigner::load_or_create(
+                &layout.session(&session),
+                "checkpoint-signer.seed",
+            )
+            .map_err(|e| SessionError::Egress(e.to_string()))?;
+            let store = CawCheckpointStore::new(layout);
+            let receipt = store.pause(&session, &checkpoint, &signer)?;
+            println!(
+                "paused checkpoint={} sha256={} live_sandbox_ram_mib={:.1} files={}",
+                receipt.manifest.checkpoint_id,
+                receipt.manifest.workspace_tree_sha256,
+                receipt.live_sandbox_ram_mib,
+                receipt.workspace_files
+            );
+            Ok(0)
+        }
+        Call::Resume {
+            data,
+            session,
+            checkpoint,
+            workspace,
+        } => {
+            let layout = Layout::new(&data);
+            let signer = MlDsa65CheckpointSigner::load_or_create(
+                &layout.session(&session),
+                "checkpoint-signer.seed",
+            )
+            .map_err(|e| SessionError::Egress(e.to_string()))?;
+            let store = CawCheckpointStore::new(layout);
+            let receipt = store.resume(&session, &checkpoint, workspace.as_deref(), &signer)?;
+            println!(
+                "resumed checkpoint={} sha256={} files={} workspace={}",
+                receipt.manifest.checkpoint_id,
+                receipt.restored_tree_sha256,
+                receipt.restored_files,
+                receipt.restored_workspace.display()
+            );
+            Ok(0)
+        }
+        Call::Snapshot {
+            data,
+            session,
+            snapshot,
+        } => {
+            let layout = Layout::new(&data);
+            let signer = MlDsa65CheckpointSigner::load_or_create(
+                &layout.session(&session),
+                "checkpoint-signer.seed",
+            )
+            .map_err(|e| SessionError::Egress(e.to_string()))?;
+            let store = CawCheckpointStore::new(layout);
+            let manifest = store.snapshot(&session, &snapshot, &signer)?;
+            println!(
+                "snapshot id={} sha256={} signer_alg={}",
+                manifest.checkpoint_id, manifest.workspace_tree_sha256, manifest.signer_algorithm
+            );
+            Ok(0)
+        }
+        Call::Branch {
+            data,
+            session,
+            snapshot,
+            branch,
+            workspace,
+        } => {
+            let layout = Layout::new(&data);
+            let signer = MlDsa65CheckpointSigner::load_or_create(
+                &layout.session(&session),
+                "checkpoint-signer.seed",
+            )
+            .map_err(|e| SessionError::Egress(e.to_string()))?;
+            let store = CawCheckpointStore::new(layout);
+            let receipt = store.branch(&session, &snapshot, &branch, &workspace, &signer)?;
+            println!(
+                "branched id={} parent={} sha256={} workspace={}",
+                receipt.branch_id,
+                receipt.parent_snapshot_id,
+                receipt.parent_snapshot_tree_sha256,
+                receipt.branch_workspace.display()
+            );
+            Ok(0)
+        }
         Call::Doctor { data } => Ok(if doctor(&Layout::new(&data)) { 0 } else { 1 }),
     }
 }
@@ -380,6 +555,45 @@ mod tests {
                 session: "abc".to_string(),
                 time_limit: Some(Duration::from_secs(30)),
                 command: args("sh -c true"),
+            })
+        );
+        assert_eq!(
+            parse(&args("pause --data /d --session abc --checkpoint cp-1")),
+            Ok(Call::Pause {
+                data: "/d".into(),
+                session: "abc".to_string(),
+                checkpoint: "cp-1".to_string(),
+            })
+        );
+        assert_eq!(
+            parse(&args(
+                "resume --data /d --session abc --checkpoint cp-1 --workspace /w2"
+            )),
+            Ok(Call::Resume {
+                data: "/d".into(),
+                session: "abc".to_string(),
+                checkpoint: "cp-1".to_string(),
+                workspace: Some("/w2".into()),
+            })
+        );
+        assert_eq!(
+            parse(&args("snapshot --data /d --session abc --snapshot snap-1")),
+            Ok(Call::Snapshot {
+                data: "/d".into(),
+                session: "abc".to_string(),
+                snapshot: "snap-1".to_string(),
+            })
+        );
+        assert_eq!(
+            parse(&args(
+                "branch --data /d --session abc --snapshot snap-1 --branch br-1 --workspace /wb"
+            )),
+            Ok(Call::Branch {
+                data: "/d".into(),
+                session: "abc".to_string(),
+                snapshot: "snap-1".to_string(),
+                branch: "br-1".to_string(),
+                workspace: "/wb".into(),
             })
         );
         assert_eq!(

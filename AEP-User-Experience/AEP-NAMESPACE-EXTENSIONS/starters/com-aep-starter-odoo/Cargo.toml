@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "com-aep-starter-odoo"
+description = "Official Apache-2.0 zero-unsafe Odoo ERP Base Nodelet starter pack (com.aep.starter.odoo)"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "com_aep_starter_odoo"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+aep-starter-sdk = { path = "../aep-starter-sdk" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

@@ -65,6 +65,49 @@ Before the 20 main protocol components, four overarching layers bind AEP 2.9 to 
 | AEP Namespace Extensions | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall running inside bounded `aep-wasm-sandbox` memory and fuel limits | `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` | [README](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) |
 | AEP FA Connectors | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` connectors to NLA Fa over dual HTTP/MCP and `.aep-cart` v2 cartridge-dock transports | `AEP-User-Experience/AEP-FA-CONNECTORS/` | [README](AEP-User-Experience/AEP-FA-CONNECTORS/README.md) |
 
+## Base Nodelets
+
+**AEP Base Nodelets** ([AEP-Components/nodelet-ext/](AEP-Components/nodelet-ext/), [full developer guide](AEP-Components/nodelet-ext/README.md)) ship 100 % free under Apache-2.0 as a sideways Streamable-HTTP and stdio Model Context Protocol (MCP) airlock compiled from pure safe Rust (forbid unsafe_code) to native binaries and an under-250-KiB wasm32-wasip2 leaf kernel with zero paid Base Nodelet SKU. When a parent AEP 2.9 Base Node already carries a docked Runspaces or PAM cartridge, aep-nodelet-ext composes automatically over open-source traits with zero separate nodelet paywall.
+
+Key external capabilities:
+
+- **Dynamic capability projection and caching-client router**: tools/list intersects caller DID, tenant role, active workflow state and Biscuit v2 lease verbs to cut MCP schema overhead by over 80 %, returns deterministic JSON-RPC -32004 (aep.nodelet.verb_not_projected) on stale cached verbs and exposes a constant two-tool meta-router (aep_list_active_verbs and aep_invoke_verb) for clients lacking notifications/tools/list_changed.
+- **FastMCP-style authoring in Rust and TypeScript**: Build governed nodelets in 10 lines of safe Rust with aep-nodelet-macros (aep_tool, aep_resource, aep_prompt plus nodelet_main) or with the host-side @aep/nodelet TypeScript SDK (AEP-Components/nodelet-ext/packages/aep-nodelet-ts/), compose sub-nodelets via reverse-domain mount() with ordered middleware and publish signed 3rd-party WebAssembly packs under [AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md).
+- **Zero-rewrite legacy MCP quarantine and one-command Linux auto-wrap (aep-nodelet init and wrap)**: Auto-discover local Linux mcpServers configs (Claude Code, Cursor, Codex and open bots), write SHA-256 verified backups, infer minimal HTTPS egress allowlists, isolate unmodified stdio, Streamable-HTTP or container legacy MCP servers behind zero-host-filesystem and deny-by-default egress containment with SHA-256 catalog rug-pull pinning, rewrite configs atomically and roll back byte-exact via --rollback.
+- **Native NLA Baseplate .nlab deployment and six official starter packs**: Package verified Base Nodelets into ML-DSA-65 signed NLA Baseplate .nlab bundles via aep-nodelet pack-nlab with plain-word SSRF-safe egress:<host> grants and Control Canvas Allow or Deny rows. Six Apache-2.0 zero-unsafe business-app starter packs (HubSpot, Odoo, Slack, GitHub, Stripe and Postgres under [AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md)) ship pre-configured with read-versus-write state separation and __aep_inert_data output wrapping.
+- **Standalone Linux systemd service, AgentMesh TLS and Docker-baked binaries**: Provision hardened non-root Linux systemd units with automatic local AgentMesh TLS enforcement for Streamable-HTTP deployments via aep-nodelet service install. Release aep-nodelet and aep-scanners binaries are also pre-baked directly into the AEP 2.9 Docker image ([Dockerfile](Dockerfile)).
+- **Pre-sign static AI-safety auditing and SARIF 2.1.0**: aep-scanners repo-scan checks repositories across four linear-time pure-Rust static AI-safety packs (model, llmio, agent plus iac) with OASIS SARIF 2.1.0 output plus secret and PII redaction. aep-nodelet sign and aep-nodelet pack-nlab run this audit automatically as a DENY-on-miss gate before FIPS 204 ML-DSA-65 signing.
+
+Quick start:
+
+```bash
+# Build the CLI tools from source (or use /usr/local/bin/aep-nodelet and /usr/local/bin/aep-scanners in Docker)
+cargo build -p aep-scanners --bin aep-scanners
+cargo build --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --bin aep-nodelet
+
+# One-command Linux auto-wrap for existing Claude Code, Cursor, Codex or open-bot mcpServers configs
+./rust/target/debug/aep-nodelet init --dry-run
+./rust/target/debug/aep-nodelet init --yes
+
+# Scaffold, inspect, test and pack a governed reverse-domain Base Nodelet into a signed Baseplate .nlab bundle
+./rust/target/debug/aep-nodelet new hello-tools --namespace com.acme.hello --out ./work
+./rust/target/debug/aep-nodelet inspect ./work/hello-tools --output sarif
+./rust/target/debug/aep-nodelet test-inject --namespace com.acme.hello
+
+# Quarantine an unmodified legacy MCP server behind aep-nodelet-ext
+./rust/target/debug/aep-nodelet wrap \
+  --name legacy-mcp \
+  --namespace com.acme.legacy \
+  --command node --arg ./legacy-mcp-server.mjs \
+  --allow-egress api.example.com \
+  --test-escape
+
+# Run pure-Rust static AI-safety repo scan with SARIF 2.1.0 export
+./rust/target/debug/aep-scanners repo-scan . --output sarif --fail-on hard
+```
+
+See [AEP-Components/nodelet-ext/README.md](AEP-Components/nodelet-ext/README.md) for the complete Rust, TypeScript, CLI and signed 3rd-party extension developer guide.
+
 ## 20 main components
 
 The numbers and names follow the AEP page at https://aep.newlisbon.agency. The data file [`AEP-Components/component-map.json`](AEP-Components/component-map.json) lists every folder of each component.
@@ -223,7 +266,7 @@ flowchart TB
 
 **Readiness vs plan:** Active - Hardening (80 %, estimated by Gemini 4 Neon on 29.11.2026) - Live daemon with four docks, ML-KEM/ML-DSA, Hub and Data Dock; rate-limit order, TLS handshake timeout, Data Dock async offload, Potomitan packet authentication and multi-node federation remain open.
 
-**Where it lives:** [`AEP-Base-Node/`](AEP-Base-Node/) with the crate in `AEP-Base-Node/AEP-Crate/`, plus `AEP-Components/kernel-types/`, `AEP-Components/live-entry/` / `AEP-Components/one-live-evaluation/` and `AEP-Components/wall-set-backpressure/`.
+**Where it lives:** [AEP-Base-Node/](AEP-Base-Node/) with the crate in AEP-Base-Node/AEP-Crate/, plus AEP-Components/kernel-types/, AEP-Components/live-entry/ / AEP-Components/one-live-evaluation/ / AEP-Components/wall-set-backpressure/ plus [AEP-Components/nodelet-ext/](AEP-Components/nodelet-ext/README.md).
 
 **Run and test:** `cargo build --release -p aep-base-node` / `./rust/target/release/aep-base-node --self-test` and `cargo test -p aep-base-node --lib`. The component README has the detail: [`AEP-Base-Node/README.md`](AEP-Base-Node/README.md).
 
@@ -474,7 +517,7 @@ flowchart LR
   WALL --> ADM[Admit Gate 04]
 ```
 
-**What ships in 2.9:** A Rust workspace crate (`aep-scanners`) wired into the kernel envelope `scanner.bundle` wall, `admit-live-dock` / `policy-system-admit` and UCB `perimeter-v1`, paired with 14 hardened TypeScript scanners sharing one unified JSON rule table (`scan-rule-table.json`, 92 rules at 100 % parity). Multi-pass canonical normalization defeats URL, HTML, Unicode, homoglyph, invisible-character and Base64 evasions; matched secrets and PII are redacted by default; O(N) sliding-window scanning guards streams and MCP tool payloads; and `ScannerWall.tla` is TLC-verified.
+**What ships in 2.9:** A Rust workspace crate (aep-scanners) wired into the kernel envelope scanner.bundle wall, admit-live-dock / policy-system-admit and UCB perimeter-v1, paired with 14 hardened TypeScript scanners sharing one unified JSON rule table (scan-rule-table.json, 92 rules at 100 % parity). Multi-pass canonical normalization defeats URL, HTML, Unicode, homoglyph, invisible-character and Base64 evasions; matched secrets and PII are redacted by default; O(N) sliding-window scanning guards streams and MCP tool payloads; four opt-in pure-Rust static AI-safety rule packs (model, llmio, agent plus iac) plus OASIS SARIF 2.1.0 export power aep-scanners repo-scan and the pre-sign audit gate in aep-nodelet sign; and ScannerWall.tla is TLC-verified.
 
 **Readiness vs plan:** Active - Hardening (90 %, estimated by Gemini 4 Neon on 01.12.2026) - Rust aep-scanners workspace crate is live in the kernel envelope scanner.bundle wall, admit-live-dock, policy-system-admit and UCB perimeter-v1; unified v2 rule table at 100 % Rust/TypeScript parity with multi-pass normalization, mandatory secret/PII redaction, READ 13 supply-chain/malware/SSRF rules, O(N) sliding-window streaming, MCP payload scanning, TLC-verified ScannerWall.tla model, differential corpus and Layer 15 end-to-end run.
 
@@ -714,7 +757,8 @@ Operator guides:
 | [`AEP-Base-Node/AEP-Agent-Control-Hub/README.md`](AEP-Base-Node/AEP-Agent-Control-Hub/README.md) | GAP capability profiles and CAW sandbox routing on Base Node |
 | [`AEP-Base-Node/AEP-Docks/README.md`](AEP-Base-Node/AEP-Docks/README.md) | Socket docks, UCB and UCD |
 | [`AEP-Base-Node/cartridge-dock/README.md`](AEP-Base-Node/cartridge-dock/README.md) | `.aep-cart` v2 Wasmtime `48.0.11` cartridge docking bridge and offline Biscuit lease contract |
-| [`AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md`](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) | Signed ML-DSA-65 WebAssembly extension contract and `ucb-schema-validator` example |
+| [AEP-Components/nodelet-ext/README.md](AEP-Components/nodelet-ext/README.md) | Base Nodelets developer guide: sideways MCP airlock, Rust macros, @aep/nodelet SDK, aep-nodelet CLI and wrap quarantine |
+| [AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) | Signed ML-DSA-65 WebAssembly extension contract with ucb-schema-validator plus com-acme-text-tools nodelet extension |
 | [`AEP-User-Experience/AEP-FA-CONNECTORS/README.md`](AEP-User-Experience/AEP-FA-CONNECTORS/README.md) | Unified Rust (`aep-runspace-sdk`) and TypeScript (`@aep/sdk`) `openRunspace` client SDKs |
 | [`AEP-Policy-System/README.md`](AEP-Policy-System/README.md) | Policy files, presets and builders |
 | [`AEP-Policy-System/SETUP.md`](AEP-Policy-System/SETUP.md) | Live Admit GAP node setup |

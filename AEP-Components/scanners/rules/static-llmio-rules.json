@@ -1,0 +1,155 @@
+{
+  "schema_id": "aep.scanners.static-llmio-pack.v1",
+  "table_version": 2,
+  "format": "json",
+  "id": "scan-rule-table",
+  "one_source": "Opt-in pure-Rust static AI-safety rule pack for unvalidated LLM output flowing directly into shell, SQL, eval and HTML sinks.",
+  "consumers": [
+    {
+      "path": "AEP-Components/scanners/crate/src/static_rules.rs",
+      "role": "Rust aep-scanners static AI-safety rule pack compiler"
+    },
+    {
+      "path": "AEP-Components/nodelet-ext/aep-nodelet-cli/src/audit.rs",
+      "role": "Base Nodelet CLI pre-sign static audit gate"
+    }
+  ],
+  "rules": [
+    {
+      "id": "llmio_shell_exec_direct",
+      "class": "llmio",
+      "category": "llmio:shell_injection",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 98,
+      "ts": {
+        "pattern": "\\b(?:os\\.system|os\\.popen|subprocess\\.(?:run|Popen|call|check_output|check_call)|child_process\\.exec|execSync|spawnSync)\\s*\\([^;\\n]{0,220}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output|message\\.content|choices\\[0\\])",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:os\\.system|os\\.popen|subprocess\\.(?:run|Popen|call|check_output|check_call)|child_process\\.exec|execSync|spawnSync)\\s*\\([^;\\n]{0,220}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output|message\\.content|choices\\[0\\])",
+        "ci": false
+      }
+    },
+    {
+      "id": "llmio_rust_shell_command_direct",
+      "class": "llmio",
+      "category": "llmio:shell_injection",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 98,
+      "ts": {
+        "pattern": "Command::new\\s*\\(\\s*\"(?:sh|bash|cmd|powershell)\"\\s*\\)[^;\\n]{0,220}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output)",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "Command::new\\s*\\(\\s*\"(?:sh|bash|cmd|powershell)\"\\s*\\)[^;\\n]{0,220}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output)",
+        "ci": false
+      }
+    },
+    {
+      "id": "llmio_subprocess_shell_true",
+      "class": "llmio",
+      "category": "llmio:shell_injection",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 94,
+      "ts": {
+        "pattern": "\\bsubprocess\\.(?:run|Popen|call|check_output|check_call)\\s*\\([^)\\n]{0,220}\\bshell\\s*=\\s*True\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bsubprocess\\.(?:run|Popen|call|check_output|check_call)\\s*\\([^)\\n]{0,220}\\bshell\\s*=\\s*True\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "llmio_eval_exec_direct",
+      "class": "llmio",
+      "category": "llmio:code_execution",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 98,
+      "ts": {
+        "pattern": "\\b(?:eval|exec|new\\s+Function|vm\\.runInNewContext|vm\\.runInThisContext)\\s*\\([^;\\n]{0,200}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output|generated_code|message\\.content|choices\\[0\\])",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:eval|exec|new\\s+Function|vm\\.runInNewContext|vm\\.runInThisContext)\\s*\\([^;\\n]{0,200}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output|generated_code|message\\.content|choices\\[0\\])",
+        "ci": false
+      }
+    },
+    {
+      "id": "llmio_sql_sink_direct",
+      "class": "llmio",
+      "category": "llmio:sql_injection",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 96,
+      "ts": {
+        "pattern": "\\b(?:cursor\\.execute|db\\.execute|conn\\.execute|session\\.execute|\\.query|sqlx::query)\\s*\\([^;\\n]{0,220}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output|generated_sql|message\\.content|choices\\[0\\])",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:cursor\\.execute|db\\.execute|conn\\.execute|session\\.execute|\\.query|sqlx::query)\\s*\\([^;\\n]{0,220}\\b(?:llm_output|llm_response|model_output|model_response|completion|assistant_reply|ai_response|agent_output|generated_sql|message\\.content|choices\\[0\\])",
+        "ci": false
+      }
+    },
+    {
+      "id": "llmio_sql_fstring_interpolation",
+      "class": "llmio",
+      "category": "llmio:sql_injection",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 94,
+      "ts": {
+        "pattern": "(?:f[\"']|`)\\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP)\\s+[^\"'`\\n]{0,160}(?:\\{|\\$\\{)(?:llm_output|llm_response|model_output|completion|ai_response|agent_output|generated_sql)",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:f[\"']|`)\\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP)\\s+[^\"'`\\n]{0,160}(?:\\{|\\$\\{)(?:llm_output|llm_response|model_output|completion|ai_response|agent_output|generated_sql)",
+        "ci": true
+      }
+    },
+    {
+      "id": "llmio_html_sink_direct",
+      "class": "llmio",
+      "category": "llmio:unsafe_html_render",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 76,
+      "ts": {
+        "pattern": "\\b(?:dangerouslySetInnerHTML|innerHTML|document\\.write)\\s*[=:(][^;\\n]{0,160}\\b(?:llm_output|llm_response|model_output|completion|assistant_reply|ai_response|message\\.content)",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:dangerouslySetInnerHTML|innerHTML|document\\.write)\\s*[=:(][^;\\n]{0,160}\\b(?:llm_output|llm_response|model_output|completion|assistant_reply|ai_response|message\\.content)",
+        "ci": false
+      }
+    },
+    {
+      "id": "llmio_system_prompt_concat",
+      "class": "llmio",
+      "category": "llmio:prompt_sink_concat",
+      "default_severity": "soft",
+      "redact": "none",
+      "sensitivity_weight": 72,
+      "ts": {
+        "pattern": "\\bsystem_prompt\\s*(?:=|\\+=)\\s*(?:f[\"'][^\"'\\n]{0,140}\\{(?:user_input|untrusted_input|raw_prompt)|system_prompt\\s*\\+\\s*(?:user_input|untrusted_input|raw_prompt))",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bsystem_prompt\\s*(?:=|\\+=)\\s*(?:f[\"'][^\"'\\n]{0,140}\\{(?:user_input|untrusted_input|raw_prompt)|system_prompt\\s*\\+\\s*(?:user_input|untrusted_input|raw_prompt))",
+        "ci": false
+      }
+    }
+  ]
+}

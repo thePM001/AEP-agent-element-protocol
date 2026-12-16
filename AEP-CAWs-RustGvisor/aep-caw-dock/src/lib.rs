@@ -31,8 +31,14 @@ use aep_base_node::caw_kernel_dock::{
 };
 use aep_base_node::dock_keys::{dock_kem_path, try_load_or_create_dock_kem, AgentSignKeyStore};
 use aep_base_node::{DockFrameResponse, DockVerdict, PULSE_MS};
+use aep_caw_runtime::checkpoint::{
+    CheckpointError, CheckpointSigner, CHECKPOINT_SIGNATURE_ALGORITHM,
+};
 use aep_caw_runtime::session::{GateRequest, KernelGate};
-use aep_lattice_channel::{build_frame_for_dock, DockingPort};
+use aep_lattice_channel::{
+    build_frame_for_dock, generate_sign_keypair, mldsa65_public_from_secret, mldsa65_sign_detached,
+    mldsa65_verify_detached, DockingPort, SignKeypair,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -261,6 +267,123 @@ impl KernelGate for DockClient {
                 Err("the answer of the validation dock is not a dock answer".to_string())
             }
         }
+    }
+}
+
+/// FIPS 204 ML-DSA-65 checkpoint bundle signer and verifier backed by `aep-lattice-crypto`.
+#[derive(Debug, Clone)]
+pub struct MlDsa65CheckpointSigner {
+    keypair: SignKeypair,
+    public_key_hex: String,
+}
+
+impl MlDsa65CheckpointSigner {
+    /// Generates a fresh FIPS 204 ML-DSA-65 keypair using OS entropy.
+    pub fn generate() -> Self {
+        let keypair = generate_sign_keypair();
+        let public_key_hex = hex::encode(&keypair.public);
+        Self {
+            keypair,
+            public_key_hex,
+        }
+    }
+
+    /// Reconstructs an ML-DSA-65 signer from a persisted 32-byte secret seed hex string.
+    pub fn from_seed_hex(seed_hex: &str) -> Result<Self, CheckpointError> {
+        let secret = hex::decode(seed_hex.trim()).map_err(|_| {
+            CheckpointError::IntegrityViolation("malformed ML-DSA-65 seed hex".to_string())
+        })?;
+        let public = mldsa65_public_from_secret(&secret).map_err(|e| {
+            CheckpointError::IntegrityViolation(format!("invalid ML-DSA-65 seed: {e}"))
+        })?;
+        let public_key_hex = hex::encode(&public);
+        Ok(Self {
+            keypair: SignKeypair { public, secret },
+            public_key_hex,
+        })
+    }
+
+    /// Loads or creates a `0o600` regular-file ML-DSA-65 seed inside `dir` (refusing symlinks).
+    pub fn load_or_create(dir: &Path, seed_filename: &str) -> Result<Self, CheckpointError> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let seed_path = dir.join(seed_filename);
+        if seed_path.exists() {
+            let meta =
+                std::fs::symlink_metadata(&seed_path).map_err(|source| CheckpointError::Io {
+                    what: "stat signer seed",
+                    path: seed_path.clone(),
+                    source,
+                })?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(CheckpointError::BoundaryViolation(format!(
+                    "ML-DSA-65 signer seed must be a regular file: {}",
+                    seed_path.display()
+                )));
+            }
+            let raw =
+                std::fs::read_to_string(&seed_path).map_err(|source| CheckpointError::Io {
+                    what: "read signer seed",
+                    path: seed_path,
+                    source,
+                })?;
+            return Self::from_seed_hex(&raw);
+        }
+
+        let signer = Self::generate();
+        let seed_hex = hex::encode(&signer.keypair.secret);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&seed_path)
+            .map_err(|source| CheckpointError::Io {
+                what: "create signer seed",
+                path: seed_path.clone(),
+                source,
+            })?;
+        f.write_all(seed_hex.as_bytes())
+            .map_err(|source| CheckpointError::Io {
+                what: "write signer seed",
+                path: seed_path,
+                source,
+            })?;
+        Ok(signer)
+    }
+}
+
+impl CheckpointSigner for MlDsa65CheckpointSigner {
+    fn algorithm(&self) -> &str {
+        CHECKPOINT_SIGNATURE_ALGORITHM
+    }
+
+    fn public_key_hex(&self) -> &str {
+        &self.public_key_hex
+    }
+
+    fn sign(&self, transcript: &[u8]) -> Result<String, CheckpointError> {
+        let sig = mldsa65_sign_detached(transcript, &self.keypair).map_err(|e| {
+            CheckpointError::IntegrityViolation(format!("ML-DSA-65 signing failed: {e}"))
+        })?;
+        Ok(hex::encode(sig))
+    }
+
+    fn verify(
+        &self,
+        public_key_hex: &str,
+        transcript: &[u8],
+        signature_hex: &str,
+    ) -> Result<(), CheckpointError> {
+        let pk = hex::decode(public_key_hex).map_err(|_| {
+            CheckpointError::IntegrityViolation("malformed ML-DSA-65 verifying key hex".to_string())
+        })?;
+        let sig = hex::decode(signature_hex).map_err(|_| {
+            CheckpointError::IntegrityViolation("malformed ML-DSA-65 signature hex".to_string())
+        })?;
+        mldsa65_verify_detached(transcript, &sig, &pk).map_err(|_| {
+            CheckpointError::IntegrityViolation(
+                "FIPS 204 ML-DSA-65 signature verification failed".to_string(),
+            )
+        })
     }
 }
 
@@ -564,6 +687,36 @@ mod tests {
                 args: &[],
             })
             .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mldsa65_checkpoint_signer_signs_verifies_and_refuses_tamper() {
+        let dir = std::env::temp_dir().join(format!("caw-dock-mldsa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        let signer_a = MlDsa65CheckpointSigner::load_or_create(&dir, "cp-signer.seed");
+        assert!(signer_a.is_ok());
+        let Ok(signer_a) = signer_a else { return };
+        assert_eq!(signer_a.algorithm(), CHECKPOINT_SIGNATURE_ALGORITHM);
+
+        let reloaded = MlDsa65CheckpointSigner::load_or_create(&dir, "cp-signer.seed");
+        assert!(reloaded.is_ok());
+        let Ok(reloaded) = reloaded else { return };
+        assert_eq!(reloaded.public_key_hex(), signer_a.public_key_hex());
+
+        let transcript = b"aep-caw-checkpoint-sign-v1\ncheckpoint_id=cp-test-1\n";
+        let sig = signer_a.sign(transcript);
+        assert!(sig.is_ok());
+        let Ok(sig) = sig else { return };
+        assert!(reloaded
+            .verify(signer_a.public_key_hex(), transcript, &sig)
+            .is_ok());
+        assert!(reloaded
+            .verify(signer_a.public_key_hex(), b"tampered-transcript", &sig)
+            .is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,10 +13,20 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+pub mod namespace;
+
+pub use namespace::{
+    canonical_external_verb, reserved_prefix_match, validate_extension_verb,
+    validate_third_party_namespace, MountedExtensionRegistry, MAX_NAMESPACE_LEN, MAX_VERB_LEN,
+    RESERVED_AGENCY_PREFIX, RESERVED_CORE_PREFIX,
+};
+
 /// Canonical manifest schema identifier.
 pub const EXTENSION_MANIFEST_SCHEMA_ID: &str = "gaplune.aep.extension.manifest.v1";
 /// Required extension kind for signed WASM validation walls.
 pub const EXTENSION_KIND_WASM: &str = "wasm_extension";
+/// Extension kind for signed reverse-domain 3rd-party Base Nodelet WASM tool packs.
+pub const EXTENSION_KIND_NODELET: &str = "nodelet_extension";
 /// Required post-quantum signature algorithm.
 pub const SIGNATURE_ALGORITHM_MLDSA65: &str = "ML-DSA-65";
 /// Domain separator prefix for canonical ML-DSA-65 extension signing.
@@ -48,6 +58,10 @@ pub struct ExtensionManifest {
     pub max_fuel: u64,
     pub timeout_ms: u64,
     pub ucb_domain: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub verbs: Vec<String>,
 }
 
 /// Deterministic DENY-on-miss errors for extension loading and execution.
@@ -129,6 +143,21 @@ impl ExtensionManifest {
                 .map_err(|_| ExtensionError::InvalidManifest(format!("invalid u64 for key: {k}")))
         };
 
+        let namespace = fields
+            .get("namespace")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let verbs: Vec<String> = fields
+            .get("verbs")
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let manifest = Self {
             schema_id: req("schema_id")?,
             extension_id: req("extension_id")?,
@@ -144,9 +173,39 @@ impl ExtensionManifest {
             max_fuel: parse_u64("max_fuel")?,
             timeout_ms: parse_u64("timeout_ms")?,
             ucb_domain: req("ucb_domain")?,
+            namespace,
+            verbs,
         };
         manifest.validate_structure()?;
         Ok(manifest)
+    }
+
+    /// Serialize this manifest into canonical `extension.gaplune` format.
+    pub fn to_gaplune(&self) -> String {
+        let mut out = format!(
+            "@PAD: aep-extension-manifest-{}-v1\n@GCDE: gaplune.policy.v1\nschema_id: {}\nextension_id: {}\nversion: {}\nkind: {}\n",
+            self.extension_id, self.schema_id, self.extension_id, self.version, self.kind
+        );
+        if let Some(ref ns) = self.namespace {
+            out.push_str(&format!("namespace: {ns}\n"));
+        }
+        if !self.verbs.is_empty() {
+            out.push_str(&format!("verbs: {}\n", self.verbs.join(",")));
+        }
+        out.push_str(&format!(
+            "entrypoint: {}\nwasm_sha256: {}\nsignature_algorithm: {}\nsigner_id: {}\nsigner_public_key_hex: \"{}\"\nsignature_hex: \"{}\"\nmax_memory_pages: {}\nmax_fuel: {}\ntimeout_ms: {}\nucb_domain: {}\n",
+            self.entrypoint,
+            self.wasm_sha256,
+            self.signature_algorithm,
+            self.signer_id,
+            self.signer_public_key_hex,
+            self.signature_hex,
+            self.max_memory_pages,
+            self.max_fuel,
+            self.timeout_ms,
+            self.ucb_domain,
+        ));
+        out
     }
 
     /// Validates every structural and resource bound constraint (excluding signature check).
@@ -180,11 +239,21 @@ impl ExtensionManifest {
                 self.version
             )));
         }
-        if self.kind != EXTENSION_KIND_WASM {
+        if self.kind != EXTENSION_KIND_WASM && self.kind != EXTENSION_KIND_NODELET {
             return Err(ExtensionError::InvalidManifest(format!(
-                "kind must be {EXTENSION_KIND_WASM}, got {}",
+                "kind must be {EXTENSION_KIND_WASM} or {EXTENSION_KIND_NODELET}, got {}",
                 self.kind
             )));
+        }
+        if let Some(ref ns) = self.namespace {
+            validate_third_party_namespace(ns)?;
+        } else if self.kind == EXTENSION_KIND_NODELET {
+            return Err(ExtensionError::InvalidManifest(
+                "aep.extension.invalid_namespace: nodelet_extension requires namespace".into(),
+            ));
+        }
+        for verb in &self.verbs {
+            validate_extension_verb(verb)?;
         }
         if self.entrypoint.is_empty()
             || self.entrypoint.starts_with('/')
@@ -243,19 +312,7 @@ impl ExtensionManifest {
 
     /// Produces the deterministic canonical byte transcript signed with ML-DSA-65.
     pub fn canonical_signing_transcript(&self) -> Vec<u8> {
-        format!(
-            "{EXTENSION_SIGN_DOMAIN}\nextension_id={}\nversion={}\nkind={}\nentrypoint={}\nwasm_sha256={}\nmax_memory_pages={}\nmax_fuel={}\ntimeout_ms={}\nucb_domain={}\n",
-            self.extension_id,
-            self.version,
-            self.kind,
-            self.entrypoint,
-            self.wasm_sha256,
-            self.max_memory_pages,
-            self.max_fuel,
-            self.timeout_ms,
-            self.ucb_domain,
-        )
-        .into_bytes()
+        namespace::build_canonical_transcript(self)
     }
 }
 

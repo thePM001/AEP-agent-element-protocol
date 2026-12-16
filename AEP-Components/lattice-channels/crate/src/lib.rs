@@ -2,9 +2,11 @@
 //!
 //! Frame header binding is length-prefixed. Ids must not contain 0x7c.
 
-use aep_lattice_crypto::{
-    open_with_binding, seal_with_binding, KemKeypair, PQEncryptedCapsule, SignKeypair,
+pub use aep_lattice_crypto::{
+    generate_sign_keypair, mldsa65_public_from_secret, mldsa65_sign_detached,
+    mldsa65_verify_detached, SignKeypair,
 };
+use aep_lattice_crypto::{open_with_binding, seal_with_binding, KemKeypair, PQEncryptedCapsule};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;

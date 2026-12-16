@@ -1,0 +1,69 @@
+{
+  "manifest_version": "1",
+  "id": "nodelet-ext",
+  "version": "2.9.0",
+  "kind": "library",
+  "path": "AEP-Components/nodelet-ext/",
+  "description": "Apache-2.0 external-safe Base Nodelet sideways MCP airlock (< 250 KiB wasm32-wasip2), FastMCP-style Rust macros, host-side @aep/nodelet TypeScript SDK, legacy MCP quarantine wrapper and aep-nodelet CLI with pre-sign static AI-safety auditing.",
+  "requires": [
+    "aep-base-node",
+    "gap-runtime-scanners"
+  ],
+  "capabilities": [
+    "nodelet:sideways-mcp-airlock",
+    "nodelet:dynamic-capability-projection",
+    "nodelet:inert-metadata-sanitizer",
+    "nodelet:legacy-mcp-quarantine",
+    "nodelet:reverse-domain-extensions",
+    "nodelet:presign-static-ai-safety-audit"
+  ],
+  "actions": [
+    {
+      "id": "nodelet.new",
+      "description": "Scaffold a governed reverse-domain Rust or TypeScript Base Nodelet project."
+    },
+    {
+      "id": "nodelet.inspect",
+      "description": "Inspect a Base Nodelet manifest, WebAssembly module or source directory with static AI-safety SARIF auditing."
+    },
+    {
+      "id": "nodelet.sign",
+      "description": "Run pre-sign static AI-safety auditing and sign extension.gaplune plus .wasm with FIPS 204 ML-DSA-65."
+    },
+    {
+      "id": "nodelet.wrap",
+      "description": "Quarantine an unmodified legacy stdio, HTTP or container MCP server behind aep-nodelet-ext."
+    }
+  ],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 16,
+    "min_disk_mb": 8,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Governed Apache-2.0 sideways MCP airlock and developer SDK for external Base Nodelets.",
+    "use_when": [
+      "Replacing unauthenticated MCP servers with capability-projected, pulse-governed Base Nodelets",
+      "Quarantining unmodified legacy MCP servers behind zero-host-FS and deny-by-default egress containment",
+      "Authoring and ML-DSA-65 signing 3rd-party reverse-domain WASM extensions under AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/"
+    ],
+    "avoid_when": [
+      "Bypassing Base Node Admit walls or loading unsigned third-party WASM binaries"
+    ],
+    "pairs_with": [
+      "aep-base-node",
+      "gap-runtime-scanners",
+      "community-extension-template"
+    ]
+  },
+  "implementation": {
+    "crate": "AEP-Components/nodelet-ext/Cargo.toml",
+    "wit": "AEP-Components/nodelet-ext/wit/aep-nodelet-ext.wit",
+    "macros": "AEP-Components/nodelet-ext/aep-nodelet-macros/Cargo.toml",
+    "cli": "AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml",
+    "typescript_sdk": "AEP-Components/nodelet-ext/packages/aep-nodelet-ts/package.json"
+  },
+  "role": "companion"
+}

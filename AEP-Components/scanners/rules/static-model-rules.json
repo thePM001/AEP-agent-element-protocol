@@ -1,0 +1,189 @@
+{
+  "schema_id": "aep.scanners.static-model-pack.v1",
+  "table_version": 2,
+  "format": "json",
+  "id": "scan-rule-table",
+  "one_source": "Opt-in pure-Rust static AI-safety rule pack for unsafe model weight deserialization and untrusted remote model code loading.",
+  "consumers": [
+    {
+      "path": "AEP-Components/scanners/crate/src/static_rules.rs",
+      "role": "Rust aep-scanners static AI-safety rule pack compiler"
+    },
+    {
+      "path": "AEP-Components/nodelet-ext/aep-nodelet-cli/src/audit.rs",
+      "role": "Base Nodelet CLI pre-sign static audit gate"
+    }
+  ],
+  "rules": [
+    {
+      "id": "model_pickle_load",
+      "class": "model",
+      "category": "model:unsafe_deserialization",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 95,
+      "ts": {
+        "pattern": "\\b(?:pickle|cPickle|_pickle|dill|cloudpickle)\\.(?:load|loads|Unpickler)\\s*\\(",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:pickle|cPickle|_pickle|dill|cloudpickle)\\.(?:load|loads|Unpickler)\\s*\\(",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_shelve_open",
+      "class": "model",
+      "category": "model:unsafe_deserialization",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 90,
+      "ts": {
+        "pattern": "\\bshelve\\.open\\s*\\(",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bshelve\\.open\\s*\\(",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_torch_load_weights_only_false",
+      "class": "model",
+      "category": "model:unsafe_torch_load",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 98,
+      "ts": {
+        "pattern": "\\btorch\\.load\\s*\\([^)\\n]{0,240}\\bweights_only\\s*=\\s*False\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\btorch\\.load\\s*\\([^)\\n]{0,240}\\bweights_only\\s*=\\s*False\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_torch_load_unconstrained",
+      "class": "model",
+      "category": "model:unsafe_torch_load",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 95,
+      "ts": {
+        "pattern": "\\btorch\\.load\\s*\\([^)\\n]{0,240}\\)",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\btorch\\.load\\s*\\([^)\\n]{0,240}\\)",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_numpy_allow_pickle",
+      "class": "model",
+      "category": "model:unsafe_deserialization",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 92,
+      "ts": {
+        "pattern": "\\b(?:np|numpy)\\.load\\s*\\([^)\\n]{0,240}\\ballow_pickle\\s*=\\s*True\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:np|numpy)\\.load\\s*\\([^)\\n]{0,240}\\ballow_pickle\\s*=\\s*True\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_joblib_load",
+      "class": "model",
+      "category": "model:unsafe_deserialization",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 90,
+      "ts": {
+        "pattern": "\\bjoblib\\.load\\s*\\(",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bjoblib\\.load\\s*\\(",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_hf_trust_remote_code",
+      "class": "model",
+      "category": "model:untrusted_remote_code",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 96,
+      "ts": {
+        "pattern": "\\btrust_remote_code\\s*=\\s*True\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\btrust_remote_code\\s*=\\s*True\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_yaml_unsafe_load",
+      "class": "model",
+      "category": "model:unsafe_yaml_deserialization",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 92,
+      "ts": {
+        "pattern": "\\byaml\\.(?:unsafe_load|full_load|load)\\s*\\([^)\\n]{0,240}\\)",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\byaml\\.(?:unsafe_load|full_load|load)\\s*\\([^)\\n]{0,240}\\)",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_keras_unsafe_load",
+      "class": "model",
+      "category": "model:unsafe_keras_load",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 90,
+      "ts": {
+        "pattern": "\\bload_model\\s*\\([^)\\n]{0,240}\\bsafe_mode\\s*=\\s*False\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bload_model\\s*\\([^)\\n]{0,240}\\bsafe_mode\\s*=\\s*False\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "model_marshal_loads",
+      "class": "model",
+      "category": "model:unsafe_deserialization",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 90,
+      "ts": {
+        "pattern": "\\bmarshal\\.(?:load|loads)\\s*\\(",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\bmarshal\\.(?:load|loads)\\s*\\(",
+        "ci": false
+      }
+    }
+  ]
+}

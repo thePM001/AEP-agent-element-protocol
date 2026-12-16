@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "com-aep-starter-stripe"
+description = "Official Apache-2.0 zero-unsafe Stripe Billing Base Nodelet starter pack (com.aep.starter.stripe)"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "com_aep_starter_stripe"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+aep-starter-sdk = { path = "../aep-starter-sdk" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

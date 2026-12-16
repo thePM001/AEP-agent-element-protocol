@@ -1,0 +1,26 @@
+[package]
+name = "aep-nodelet-macros"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["New Lisbon Agency <engineering@newlisbon.agency>"]
+description = "Zero-dependency FastMCP-style Rust procedural macros (aep_tool, aep_resource, aep_prompt) for governed wasm32-wasip2 AEP Base Nodelets"
+publish = true
+
+[lib]
+proc-macro = true
+name = "aep_nodelet_macros"
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+aep-nodelet-ext = { path = ".." }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

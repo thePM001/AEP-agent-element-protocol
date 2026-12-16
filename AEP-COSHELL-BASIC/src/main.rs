@@ -16,23 +16,28 @@
 
 use aep_coshell::caw::{resolve_base_node_dir, resolve_caw_data_dir, run_doctor};
 use aep_coshell::cell::{CellManager, SpawnOptions};
+use aep_coshell::hibernate::CoshellHibernator;
 use aep_coshell::{CoshellError, Result};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 const USAGE: &str = "usage:
-  aep-coshell spawn        --state <dir> --cell <id> --agent <id> --profile <id> --workspace <dir> [--lane <name>] [--caw-data <dir>] [--var K=V]...
-  aep-coshell exec         --state <dir> --cell <id> [--caw-data <dir>] [--base-node <dir>] [--time-limit <sec>] -- <cmd> [args...]
-  aep-coshell deliver      --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
-  aep-coshell freeze       --state <dir> --cell <id> --checkpoint <id> --action <path> --diff-sha256 <hex> [--reason <text>] [--ttl <sec>]
-  aep-coshell checkpoint   --state <dir> --cell <id> [--checkpoint <id>]
-  aep-coshell resume       --state <dir> --cell <id> --checkpoint <id> --approval <hex> --diff-sha256 <hex> --ocap-lease <id>
-  aep-coshell rollback     --state <dir> --cell <id> --checkpoint <id> [--reason <text>] [--timeout <true|false>]
-  aep-coshell status       --state <dir> --cell <id>
-  aep-coshell terminate    --state <dir> --cell <id>
-  aep-coshell audit-verify --state <dir> --cell <id>
-  aep-coshell doctor       --state <dir> [--caw-data <dir>] [--base-node <dir>]";
+  aep-coshell spawn            --state <dir> --cell <id> --agent <id> --profile <id> --workspace <dir> [--lane <name>] [--caw-data <dir>] [--var K=V]...
+  aep-coshell exec             --state <dir> --cell <id> [--caw-data <dir>] [--base-node <dir>] [--time-limit <sec>] -- <cmd> [args...]
+  aep-coshell deliver          --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
+  aep-coshell freeze           --state <dir> --cell <id> --checkpoint <id> --action <path> --diff-sha256 <hex> [--reason <text>] [--ttl <sec>]
+  aep-coshell checkpoint       --state <dir> --cell <id> [--checkpoint <id>]
+  aep-coshell resume           --state <dir> --cell <id> --checkpoint <id> --approval <hex> --diff-sha256 <hex> --ocap-lease <id>
+  aep-coshell rollback         --state <dir> --cell <id> --checkpoint <id> [--reason <text>] [--timeout <true|false>]
+  aep-coshell pause            --state <dir> --cell <id> --checkpoint <id>
+  aep-coshell resume-bundle    --state <dir> --cell <id> --checkpoint <id>
+  aep-coshell snapshot         --state <dir> --cell <id> --snapshot <id>
+  aep-coshell branch           --state <dir> --cell <id> --snapshot <id> --branch <new-cell-id> --workspace <dir>
+  aep-coshell status           --state <dir> --cell <id>
+  aep-coshell terminate        --state <dir> --cell <id>
+  aep-coshell audit-verify     --state <dir> --cell <id>
+  aep-coshell doctor           --state <dir> [--caw-data <dir>] [--base-node <dir>]";
 
 #[derive(Default)]
 struct ParsedArgs {
@@ -190,6 +195,40 @@ fn run(args: &[String]) -> Result<ExitCode> {
                 parsed.get("--reason").unwrap_or("operator rollback"),
                 timed_out,
                 None,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "pause" => {
+            let hib = CoshellHibernator::new(&mgr);
+            let receipt =
+                hib.hibernate_cell(parsed.require("--cell")?, parsed.require("--checkpoint")?)?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "resume-bundle" => {
+            let hib = CoshellHibernator::new(&mgr);
+            let receipt = hib.resume_hibernated_cell(
+                parsed.require("--cell")?,
+                parsed.require("--checkpoint")?,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "snapshot" => {
+            let hib = CoshellHibernator::new(&mgr);
+            let manifest =
+                hib.snapshot_cell(parsed.require("--cell")?, parsed.require("--snapshot")?)?;
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        "branch" => {
+            let hib = CoshellHibernator::new(&mgr);
+            let receipt = hib.branch_cell(
+                parsed.require("--cell")?,
+                parsed.require("--snapshot")?,
+                parsed.require("--branch")?,
+                &PathBuf::from(parsed.require("--workspace")?),
             )?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
             Ok(ExitCode::SUCCESS)

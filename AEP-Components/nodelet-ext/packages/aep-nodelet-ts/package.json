@@ -1,0 +1,13 @@
+{
+  "name": "@aep/nodelet",
+  "version": "2.9.0",
+  "description": "FastMCP-style host-side TypeScript authoring SDK for governed AEP Base Nodelets communicating over the typed Rust/WASM leaf kernel dock with reverse-domain 3rd-party extension support",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run --root ../../../.. --dir AEP-Components/nodelet-ext/packages/aep-nodelet-ts"
+  }
+}

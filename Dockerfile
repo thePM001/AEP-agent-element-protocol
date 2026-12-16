@@ -26,7 +26,11 @@ COPY AEP-CAWs-RustGvisor ./AEP-CAWs-RustGvisor
 COPY AEP-User-Experience/examples/end-to-end-run/Cargo.toml ./AEP-User-Experience/examples/end-to-end-run/Cargo.toml
 COPY AEP-User-Experience/examples/end-to-end-run/src ./AEP-User-Experience/examples/end-to-end-run/src
 RUN cargo build --release --locked -p aep-base-node -p aep-lattice-memory -p aep-ucb -p aep-ucm \
-    -p aep-caw -p aep-caw-init
+    -p aep-caw -p aep-caw-init -p aep-scanners \
+    && cargo build --release \
+    --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml \
+    --target-dir /build/rust/target \
+    --bin aep-nodelet
 
 # The proof programs of the CAW. Only the caw-proof target needs them.
 FROM rust-builder AS caw-proof-builder
@@ -78,6 +82,8 @@ COPY --from=rust-builder /build/rust/target/release/aep-ucb-validate /usr/local/
 COPY --from=rust-builder /build/rust/target/release/aep-ucm /usr/local/bin/
 COPY --from=rust-builder /build/rust/target/release/aep-caw /usr/local/bin/
 COPY --from=rust-builder /build/rust/target/release/aep-caw-init /usr/local/bin/
+COPY --from=rust-builder /build/rust/target/release/aep-scanners /usr/local/bin/
+COPY --from=rust-builder /build/rust/target/release/aep-nodelet /usr/local/bin/
 COPY --from=gvisor /out/ /
 
 WORKDIR /opt/aep
@@ -110,6 +116,8 @@ ENV AEP_DATA=/data/aep \
     AEP_BASE_NODE_BIN=/usr/local/bin/aep-base-node \
     AEP_LATTICE_LOG_BIN=/usr/local/bin/aep-lattice-log \
     AEP_LATTICE_MEMORY_CLI=/usr/local/bin/aep-lattice-memory \
+    AEP_SCANNERS_BIN=/usr/local/bin/aep-scanners \
+    AEP_NODELET_BIN=/usr/local/bin/aep-nodelet \
     AEP_LATTICE_STRICT=1 \
     UCB_PORT=8412 \
     DATA_DOCK_PORT=8413 \

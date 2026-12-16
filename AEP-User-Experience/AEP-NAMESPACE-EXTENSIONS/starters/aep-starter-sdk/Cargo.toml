@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "aep-starter-sdk"
+description = "Zero-dependency Apache-2.0 zero-unsafe runtime SDK shared by official reverse-domain AEP Base Nodelet business-app starter packs"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "aep_starter_sdk"
+path = "src/lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

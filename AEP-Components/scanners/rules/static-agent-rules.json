@@ -1,0 +1,138 @@
+{
+  "schema_id": "aep.scanners.static-agent-pack.v1",
+  "table_version": 2,
+  "format": "json",
+  "id": "scan-rule-table",
+  "one_source": "Opt-in pure-Rust static AI-safety rule pack for unsafe agent configurations, ambient root privileges and governance bypasses.",
+  "consumers": [
+    {
+      "path": "AEP-Components/scanners/crate/src/static_rules.rs",
+      "role": "Rust aep-scanners static AI-safety rule pack compiler"
+    },
+    {
+      "path": "AEP-Components/nodelet-ext/aep-nodelet-cli/src/audit.rs",
+      "role": "Base Nodelet CLI pre-sign static audit gate"
+    }
+  ],
+  "rules": [
+    {
+      "id": "agent_ambient_root_bypass",
+      "class": "agent",
+      "category": "agent:ambient_root",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 96,
+      "ts": {
+        "pattern": "(?:dangerouslyDisableSandbox|dangerouslySkipPermissions|bypassPermissions|allow_all_tools|allowAllTools|auto_approve_all|run_as_root)[\"'\\s:=]+(?:true|1)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:dangerouslyDisableSandbox|dangerouslySkipPermissions|bypassPermissions|allow_all_tools|allowAllTools|auto_approve_all|run_as_root)[\"'\\s:=]+(?:true|1)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "agent_unrestricted_permission_mode",
+      "class": "agent",
+      "category": "agent:ambient_root",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 95,
+      "ts": {
+        "pattern": "(?:permission_mode|permissionMode|approval_policy|sandbox_mode)[\"'\\s:=]+[\"']?(?:bypass|unrestricted|god|disabled|none|danger-full-access)[\"']?",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:permission_mode|permissionMode|approval_policy|sandbox_mode)[\"'\\s:=]+[\"']?(?:bypass|unrestricted|god|disabled|none|danger-full-access)[\"']?",
+        "ci": true
+      }
+    },
+    {
+      "id": "agent_wildcard_tool_or_shell_allowlist",
+      "class": "agent",
+      "category": "agent:unbounded_shell",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 94,
+      "ts": {
+        "pattern": "(?:allowed_commands|allowedCommands|allow_shell|shell_allowlist|bash_allow|autoApprove|allowed_tools|allowedTools|permissions)[\"'\\s:=]+(?:\\[\\s*[\"']\\*[\"']\\s*\\]|[\"']\\*[\"'])",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:allowed_commands|allowedCommands|allow_shell|shell_allowlist|bash_allow|autoApprove|allowed_tools|allowedTools|permissions)[\"'\\s:=]+(?:\\[\\s*[\"']\\*[\"']\\s*\\]|[\"']\\*[\"'])",
+        "ci": true
+      }
+    },
+    {
+      "id": "agent_disabled_governance_check",
+      "class": "agent",
+      "category": "agent:disabled_governance",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 96,
+      "ts": {
+        "pattern": "(?:verify_signature|verifySignature|enforce_admit|enforceAdmit|enable_sandbox)[\"'\\s:=]+false\\b|(?:skip_signature_check|skip_admit|disable_admit|disable_sandbox|allow_unsigned)[\"'\\s:=]+true\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:verify_signature|verifySignature|enforce_admit|enforceAdmit|enable_sandbox)[\"'\\s:=]+false\\b|(?:skip_signature_check|skip_admit|disable_admit|disable_sandbox|allow_unsigned)[\"'\\s:=]+true\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "agent_unpinned_remote_npx_tool",
+      "class": "agent",
+      "category": "agent:unpinned_remote_tool",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 88,
+      "ts": {
+        "pattern": "\"command\"\\s*:\\s*\"(?:npx|uvx)\"[^\\n]{0,120}\"-y\"",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\"command\"\\s*:\\s*\"(?:npx|uvx)\"[^\\n]{0,120}\"-y\"",
+        "ci": false
+      }
+    },
+    {
+      "id": "agent_unbounded_nodelet_limits",
+      "class": "agent",
+      "category": "agent:excessive_sandbox_limits",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 88,
+      "ts": {
+        "pattern": "(?:max_fuel|timeout_ms|max_memory_pages)\\s*:\\s*0\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "(?:max_fuel|timeout_ms|max_memory_pages)\\s*:\\s*0\\b",
+        "ci": false
+      }
+    },
+    {
+      "id": "agent_hardcoded_api_secret",
+      "class": "agent",
+      "category": "agent:hardcoded_secret",
+      "default_severity": "hard",
+      "redact": "secret",
+      "sensitivity_weight": 98,
+      "ts": {
+        "pattern": "\\b(?:\\x73\\x6b-\\x70\\x72\\x6f\\x6a-[A-Za-z0-9_-]{20,}|\\x73\\x6b-\\x61\\x6e\\x74-api03-[A-Za-z0-9_-]{20,}|\\x67\\x69\\x74\\x68\\x75\\x62_\\x70\\x61\\x74_[A-Za-z0-9_]{20,}|\\x67\\x68\\x70_[A-Za-z0-9]{20,}|\\x68\\x66_[A-Za-z0-9]{20,})\\b",
+        "flags": "g"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:\\x73\\x6b-\\x70\\x72\\x6f\\x6a-[A-Za-z0-9_-]{20,}|\\x73\\x6b-\\x61\\x6e\\x74-api03-[A-Za-z0-9_-]{20,}|\\x67\\x69\\x74\\x68\\x75\\x62_\\x70\\x61\\x74_[A-Za-z0-9_]{20,}|\\x67\\x68\\x70_[A-Za-z0-9]{20,}|\\x68\\x66_[A-Za-z0-9]{20,})\\b",
+        "ci": false
+      }
+    }
+  ]
+}

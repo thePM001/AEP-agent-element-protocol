@@ -11,7 +11,10 @@ pub mod audit;
 pub mod caw;
 pub mod cell;
 pub mod dynaep;
+pub mod hibernate;
 pub mod workspace;
+
+pub use hibernate::{BranchedCellReceipt, CoshellHibernator, HibernationReceipt};
 
 use thiserror::Error;
 

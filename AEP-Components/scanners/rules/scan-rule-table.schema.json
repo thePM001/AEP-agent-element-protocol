@@ -67,7 +67,11 @@
               "network",
               "lattice",
               "deployment",
-              "compliance"
+              "compliance",
+              "model",
+              "llmio",
+              "agent",
+              "iac"
             ]
           },
           "category": {

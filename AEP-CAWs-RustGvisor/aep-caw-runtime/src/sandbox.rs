@@ -130,6 +130,80 @@ fn runsc_command(runsc: &Path) -> Command {
     Command::new(runsc)
 }
 
+/// Captures a live rootless gVisor sandbox into `image_path` via `runsc checkpoint`
+/// and terminates the live container process so its resident sandbox RAM drops to 0.0 MiB.
+pub(crate) fn runsc_checkpoint_image(
+    runsc: &Path,
+    state_root: &Path,
+    container_id: &str,
+    image_path: &Path,
+) -> Result<(), RunError> {
+    if rustix::process::geteuid().is_root() {
+        return Err(RunError::Root);
+    }
+    let output = runsc_command(runsc)
+        .arg("--rootless")
+        .arg("--ignore-cgroups")
+        .arg(format!("--root={}", state_root.display()))
+        .arg("checkpoint")
+        .arg(format!("--image-path={}", image_path.display()))
+        .arg(container_id)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|source| RunError::Spawn {
+            path: runsc.to_path_buf(),
+            source,
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(RunError::Refused(format!(
+            "runsc checkpoint failed for {container_id}: {stderr}"
+        )));
+    }
+    Ok(())
+}
+
+/// Restores a previously verified gVisor checkpoint image from `image_path` via `runsc restore`.
+pub(crate) fn runsc_restore_image(
+    runsc: &Path,
+    state_root: &Path,
+    bundle_dir: &Path,
+    container_id: &str,
+    image_path: &Path,
+) -> Result<(), RunError> {
+    if rustix::process::geteuid().is_root() {
+        return Err(RunError::Root);
+    }
+    let output = runsc_command(runsc)
+        .arg("--rootless")
+        .arg("--platform=systrap")
+        .arg("--network=none")
+        .arg("--ignore-cgroups")
+        .arg(format!("--root={}", state_root.display()))
+        .arg("restore")
+        .arg(format!("--image-path={}", image_path.display()))
+        .arg("--bundle")
+        .arg(bundle_dir)
+        .arg(container_id)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|source| RunError::Spawn {
+            path: runsc.to_path_buf(),
+            source,
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(RunError::Refused(format!(
+            "runsc restore failed for {container_id}: {stderr}"
+        )));
+    }
+    Ok(())
+}
+
 fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> RunError {
     let path = path.to_path_buf();
     move |source| RunError::Io { what, path, source }
