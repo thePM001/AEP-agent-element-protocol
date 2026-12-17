@@ -88,7 +88,7 @@ pub(super) async fn egress_handler(
     peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     Json(body): Json<EgressBody>,
 ) -> impl IntoResponse {
-    let identity = match require_auth(&state, &headers, Scope::Egress) {
+    let identity = match require_auth(&state, &headers, Scope::Egress).await {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
@@ -102,7 +102,9 @@ pub(super) async fn egress_handler(
         &state,
         Some(&body.agent_id),
         peer_cert.as_ref().map(|e| &e.0),
-    ) {
+    )
+    .await
+    {
         return *resp;
     }
     let isolated = strip_caller_headers(&headers);
@@ -263,12 +265,16 @@ pub(super) async fn egress_handler(
         }
     }
     // DENY on miss before any external side-effect if the audit journal chain is corrupt.
-    if let Err(e) = state
-        .runtime
-        .journal
-        .with_lock(|| state.runtime.journal.verify_chain())
-        .await
-    {
+    // Verified on startup and re-checked via cached metadata stamps off the async worker.
+    let journal_check = {
+        let _guard = state.runtime.journal.lock_guard().await;
+        let j = state.runtime.journal.clone();
+        tokio::task::spawn_blocking(move || j.verify_chain_cached())
+            .await
+            .map_err(|e| format!("journal verify task join failed: {e}"))
+            .and_then(|r| r)
+    };
+    if let Err(e) = journal_check {
         return egress_deny_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             DenyReport::from_error_and_closed(
@@ -384,12 +390,15 @@ pub(super) async fn egress_handler(
                     String::from("snapshot"),
                     serde_json::to_value(&audit).unwrap_or(Value::Null),
                 );
-                if let Err(e) = state
-                    .runtime
-                    .journal
-                    .with_lock(|| state.runtime.journal.append(Value::Object(rec)))
-                    .await
-                {
+                let append_res = {
+                    let _guard = state.runtime.journal.lock_guard().await;
+                    let j = state.runtime.journal.clone();
+                    tokio::task::spawn_blocking(move || j.append(Value::Object(rec)))
+                        .await
+                        .map_err(std::io::Error::other)
+                        .and_then(|r| r)
+                };
+                if let Err(e) = append_res {
                     return egress_deny_response(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         DenyReport::from_error_and_closed(
@@ -413,12 +422,15 @@ pub(super) async fn egress_handler(
                 String::from("snapshot"),
                 serde_json::to_value(&audit).unwrap_or(Value::Null),
             );
-            if let Err(e) = state
-                .runtime
-                .journal
-                .with_lock(|| state.runtime.journal.append(Value::Object(rec)))
-                .await
-            {
+            let append_res = {
+                let _guard = state.runtime.journal.lock_guard().await;
+                let j = state.runtime.journal.clone();
+                tokio::task::spawn_blocking(move || j.append(Value::Object(rec)))
+                    .await
+                    .map_err(std::io::Error::other)
+                    .and_then(|r| r)
+            };
+            if let Err(e) = append_res {
                 return egress_deny_response(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     DenyReport::from_error_and_closed(

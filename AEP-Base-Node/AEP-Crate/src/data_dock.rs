@@ -14,8 +14,8 @@ use crate::lattice_log::{
 };
 use crate::task_manifest::TaskManifestV1;
 use crate::{
-    build_transport_frame, default_lattice_db_path, docking_port_specs, process_request,
-    resolve_mesh_peers, runtime_status, DockFrameResponse, DockingRuntime,
+    docking_port_specs, process_request, resolve_mesh_peers, runtime_status, DockFrameResponse,
+    DockingRuntime,
 };
 use aep_base_node_pulse::PULSE_MS;
 use aep_lattice_channel::DockingPort;
@@ -628,7 +628,26 @@ fn health_body(state: &DataDockState) -> DataDockHealth {
 }
 
 async fn health_handler(State(state): State<DataDockState>) -> Json<DataDockHealth> {
-    let body = health_body(&state);
+    let body = match tokio::task::spawn_blocking(move || health_body(&state)).await {
+        Ok(b) => b,
+        Err(_) => DataDockHealth {
+            ok: false,
+            service: String::from(DATA_DOCK_SERVICE),
+            version: String::from(env!("CARGO_PKG_VERSION")),
+            status: String::from("degraded"),
+            port: 0,
+            ucb_port: 0,
+            docks: 0,
+            display_api: false,
+            bind_28429: false,
+            sqlite_closed: true,
+            last_tls_handshake_err: None,
+            drain_aborted_tasks: 0,
+            docking_ports_listening: false,
+            hub_loaded: false,
+            key_required: true,
+        },
+    };
     dock_event!(debug, DockEvent::HealthProbe, status = %body.status, "Data Dock health probe");
     Json(body)
 }
@@ -691,6 +710,20 @@ pub fn public_row_from_export(row: DynAepEventExport) -> DataDockLedgerRow {
         contract_id: row.contract_id,
         payload: strip_public_payload(&row.payload),
     }
+}
+
+fn read_public_row_by_digest(
+    runtime: &DockingRuntime,
+    digest: &str,
+) -> Result<Option<DataDockLedgerRow>, String> {
+    let db = runtime
+        .record
+        .db
+        .lock()
+        .map_err(|_| String::from("db lock poisoned"))?;
+    let row = crate::lattice_log::export_dynaep_event_by_digest(&db, digest)
+        .map_err(|e| e.to_string())?;
+    Ok(row.map(public_row_from_export))
 }
 
 fn read_public_rows(

@@ -24,6 +24,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
+/// Default upper bound on distinct tracked scope keys in a [`BudgetLedger`].
+pub const DEFAULT_MAX_SCOPES: usize = 4_096;
+
 /// The file stem of the budget GAP policy.
 pub const STEM: &str = "budget";
 /// Path of the budget GAP policy inside the policy system directory.
@@ -272,12 +275,48 @@ struct Spend {
     novel: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct ScopeLedger {
     spends: VecDeque<Spend>,
-    /// Target to the last time this scope touched it.
-    seen: BTreeMap<String, i64>,
+    /// Target to `(last_ts_ms, seq)` for O(log N) oldest-target eviction.
+    seen: BTreeMap<String, (i64, u64)>,
+    seen_order: BTreeSet<(i64, u64, String)>,
+    seen_seq: u64,
+    /// Running totals across `spends` for O(1) queries on monotonic clocks.
+    running: Totals,
+    last_ts_ms: i64,
+    has_ts: bool,
+    monotonic: bool,
 }
+
+impl Default for ScopeLedger {
+    fn default() -> Self {
+        Self {
+            spends: VecDeque::new(),
+            seen: BTreeMap::new(),
+            seen_order: BTreeSet::new(),
+            seen_seq: 0,
+            running: Totals::default(),
+            last_ts_ms: i64::MIN,
+            has_ts: false,
+            monotonic: true,
+        }
+    }
+}
+
+impl PartialEq for ScopeLedger {
+    fn eq(&self, other: &Self) -> bool {
+        self.spends == other.spends
+            && self.seen.len() == other.seen.len()
+            && self
+                .seen
+                .iter()
+                .zip(other.seen.iter())
+                .all(|((k1, (t1, _)), (k2, (t2, _)))| k1 == k2 && t1 == t2)
+    }
+}
+
+impl Eq for ScopeLedger {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Totals {
@@ -303,6 +342,23 @@ fn in_window(ts_ms: i64, now_ms: i64, window_ms: i64) -> bool {
 
 impl ScopeLedger {
     fn totals(&self, now_ms: i64, window_ms: i64) -> Totals {
+        if self.monotonic
+            && self.running.volume_bytes < u64::MAX
+            && self.running.sensitivity < u64::MAX
+        {
+            let mut t = self.running;
+            for s in &self.spends {
+                if in_window(s.ts_ms, now_ms, window_ms) {
+                    break;
+                }
+                t.volume_bytes = t.volume_bytes.saturating_sub(s.volume_bytes);
+                t.sensitivity = t.sensitivity.saturating_sub(s.sensitivity);
+                if s.novel {
+                    t.novelty = t.novelty.saturating_sub(1);
+                }
+            }
+            return t;
+        }
         let mut t = Totals::default();
         for s in &self.spends {
             if in_window(s.ts_ms, now_ms, window_ms) {
@@ -317,11 +373,28 @@ impl ScopeLedger {
     }
 
     fn commit(&mut self, charge: &BudgetCharge) {
+        if self.has_ts && charge.ts_ms < self.last_ts_ms {
+            self.monotonic = false;
+        }
+        self.last_ts_ms = charge.ts_ms;
+        self.has_ts = true;
         while let Some(front) = self.spends.front() {
             if in_window(front.ts_ms, charge.ts_ms, charge.window_ms) {
                 break;
             }
-            self.spends.pop_front();
+            if let Some(old) = self.spends.pop_front() {
+                if self.running.volume_bytes < u64::MAX {
+                    self.running.volume_bytes =
+                        self.running.volume_bytes.saturating_sub(old.volume_bytes);
+                }
+                if self.running.sensitivity < u64::MAX {
+                    self.running.sensitivity =
+                        self.running.sensitivity.saturating_sub(old.sensitivity);
+                }
+                if old.novel {
+                    self.running.novelty = self.running.novelty.saturating_sub(1);
+                }
+            }
         }
         let novel = !self.seen.contains_key(&charge.target);
         self.spends.push_back(Spend {
@@ -330,38 +403,96 @@ impl ScopeLedger {
             sensitivity: charge.sensitivity,
             novel,
         });
-        self.seen.insert(charge.target.clone(), charge.ts_ms);
-        while self.seen.len() > charge.known_targets_max.max(1) {
-            let oldest = self
-                .seen
-                .iter()
-                .min_by_key(|(_, ts)| **ts)
-                .map(|(k, _)| k.clone());
-            match oldest {
-                Some(k) => {
-                    self.seen.remove(&k);
-                }
-                None => break,
-            }
+        self.running.volume_bytes = self
+            .running
+            .volume_bytes
+            .saturating_add(charge.volume_bytes);
+        self.running.sensitivity = self.running.sensitivity.saturating_add(charge.sensitivity);
+        if novel {
+            self.running.novelty = self.running.novelty.saturating_add(1);
+        }
+        let seq = self.seen_seq;
+        self.seen_seq = self.seen_seq.wrapping_add(1);
+        if let Some((old_ts, old_seq)) =
+            self.seen.insert(charge.target.clone(), (charge.ts_ms, seq))
+        {
+            self.seen_order
+                .remove(&(old_ts, old_seq, charge.target.clone()));
+        }
+        self.seen_order
+            .insert((charge.ts_ms, seq, charge.target.clone()));
+        let max_seen = charge.known_targets_max.max(1);
+        while self.seen.len() > max_seen {
+            let Some(oldest) = self.seen_order.pop_first() else {
+                break;
+            };
+            self.seen.remove(&oldest.2);
         }
     }
 }
 
 /// What every agent and every wrap spent inside the window. The live entry owns one ledger.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct BudgetLedger {
     scopes: BTreeMap<String, ScopeLedger>,
+    scope_order: BTreeMap<String, (i64, u64)>,
+    scope_lru: BTreeSet<(i64, u64, String)>,
+    scope_seq: u64,
+    max_scopes: usize,
 }
+
+impl Default for BudgetLedger {
+    fn default() -> Self {
+        Self {
+            scopes: BTreeMap::new(),
+            scope_order: BTreeMap::new(),
+            scope_lru: BTreeSet::new(),
+            scope_seq: 0,
+            max_scopes: DEFAULT_MAX_SCOPES,
+        }
+    }
+}
+
+impl PartialEq for BudgetLedger {
+    fn eq(&self, other: &Self) -> bool {
+        self.scopes == other.scopes
+    }
+}
+
+impl Eq for BudgetLedger {}
 
 impl BudgetLedger {
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Construct a ledger with a custom upper bound on tracked scopes (minimum 2).
+    pub fn with_max_scopes(max_scopes: usize) -> Self {
+        Self {
+            max_scopes: max_scopes.max(2),
+            ..Self::default()
+        }
+    }
+
     /// Record an admitted action against its agent and its wrap.
     pub fn commit(&mut self, charge: &BudgetCharge) {
         for key in [&charge.agent_key, &charge.wrap_key] {
             self.scopes.entry(key.clone()).or_default().commit(charge);
+            let seq = self.scope_seq;
+            self.scope_seq = self.scope_seq.wrapping_add(1);
+            if let Some((old_ts, old_seq)) =
+                self.scope_order.insert(key.clone(), (charge.ts_ms, seq))
+            {
+                self.scope_lru.remove(&(old_ts, old_seq, key.clone()));
+            }
+            self.scope_lru.insert((charge.ts_ms, seq, key.clone()));
+        }
+        while self.scopes.len() > self.max_scopes {
+            let Some(oldest) = self.scope_lru.pop_first() else {
+                break;
+            };
+            self.scope_order.remove(&oldest.2);
+            self.scopes.remove(&oldest.2);
         }
     }
 

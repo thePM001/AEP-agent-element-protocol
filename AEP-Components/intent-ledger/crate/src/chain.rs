@@ -340,6 +340,52 @@ impl IntentLedgerStore {
         Ok(out)
     }
 
+    fn read_tail_record_hash(&self) -> Result<String, IntentLedgerError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = self.ledger_path();
+        let mut f = match OpenOptions::new().read(true).open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) => return Err(IntentLedgerError::from(e)),
+        };
+        let len = f.metadata()?.len();
+        if len == 0 {
+            return Ok(String::new());
+        }
+        let mut window: u64 = 8192;
+        loop {
+            let start = len.saturating_sub(window);
+            f.seek(SeekFrom::Start(start))?;
+            let mut buf = Vec::with_capacity((len - start) as usize);
+            f.read_to_end(&mut buf)?;
+            let trimmed_end = buf
+                .iter()
+                .rposition(|b| !b.is_ascii_whitespace())
+                .map_or(0, |i| i + 1);
+            if trimmed_end == 0 {
+                if start == 0 {
+                    return Ok(String::new());
+                }
+            } else if let Some(nl) = buf[..trimmed_end].iter().rposition(|&b| b == b'\n') {
+                let slice = &buf[nl + 1..trimmed_end];
+                let val = serde_json::from_slice::<Value>(slice)?;
+                return Ok(val
+                    .get("record_hash")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string());
+            } else if start == 0 {
+                let val = serde_json::from_slice::<Value>(&buf[..trimmed_end])?;
+                return Ok(val
+                    .get("record_hash")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string());
+            }
+            window = window.saturating_mul(4);
+        }
+    }
+
     /// Append one canonical hash-chained (and optionally Ed25519-signed) solidify record
     /// under an exclusive lockfile with `sync_all`.
     pub fn append_solidify(
@@ -356,13 +402,7 @@ impl IntentLedgerStore {
         let lock_path = self.data_dir.join(".intent-provenance.lock");
         let _lock = LockGuard::acquire(&lock_path)?;
 
-        let chain = self.read_chain()?;
-        let prev_hash = chain
-            .last()
-            .and_then(|v| v.get("record_hash"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let prev_hash = self.read_tail_record_hash()?;
 
         record
             .entry("solidify_version".to_string())
@@ -745,5 +785,47 @@ mod tests {
             panic!("lock stat after");
         };
         assert_eq!(ino_before, ino_after);
+    }
+
+    #[test]
+    fn aep_perf_001_tail_record_hash_matches_chain() {
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("tempdir");
+        };
+        let store = IntentLedgerStore::new(dir.path());
+        assert!(matches!(store.read_tail_record_hash(), Ok(ref s) if s.is_empty()));
+        let mut last_hash = String::new();
+        for idx in 0..6 {
+            let mut rec = Map::new();
+            rec.insert("intent_id".into(), Value::String(format!("INT-{idx:03}")));
+            rec.insert("agent_id".into(), Value::String("agent-perf".into()));
+            rec.insert("statement".into(), Value::String("s".repeat(2500)));
+            let Ok(appended) = store.append_solidify(rec, None) else {
+                panic!("append_solidify failed");
+            };
+            last_hash = appended
+                .get("record_hash")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            assert!(!last_hash.is_empty());
+            let Ok(tail) = store.read_tail_record_hash() else {
+                panic!("read_tail_record_hash failed");
+            };
+            assert_eq!(tail, last_hash, "tail hash mismatch at idx={idx}");
+        }
+        let Ok(verified) = store.verify_chain(None, false) else {
+            panic!("verify_chain failed");
+        };
+        assert!(verified.valid && verified.length == 6);
+        let Ok(chain) = store.read_chain() else {
+            panic!("read_chain failed");
+        };
+        let chain_last = chain
+            .last()
+            .and_then(|v| v.get("record_hash"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert_eq!(chain_last, last_hash);
     }
 }

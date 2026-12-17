@@ -32,14 +32,11 @@ pub(crate) fn is_lrp_allowlisted(runtime: &DockingRuntime, contract_id: &str) ->
     runtime.admit.lrps.iter().any(|lrp| lrp == contract_id)
 }
 
-pub(crate) fn enforce_correctwriting_en_on_payload(plaintext: &[u8]) -> Result<(), BaseNodeError> {
-    let Ok(value) = serde_json::from_slice::<Value>(plaintext) else {
-        return Ok(());
-    };
+pub(crate) fn enforce_correctwriting_en_on_value(value: &Value) -> Result<(), BaseNodeError> {
     let target = if let Some(payload) = value.get("payload") {
         payload
     } else {
-        &value
+        value
     };
     let enforced = enforce_writing_value(target);
     if value_has_writing_violations(&enforced) {
@@ -256,8 +253,8 @@ fn answer_held_capsule(
     cap: &aep_base_node_pulse::QueuedCapsule,
     held: &HeldCapsule,
 ) -> HeldAnswer {
-    let event = serde_json::from_slice::<Value>(&held.plaintext).ok();
-    let action = action_path_of(event.as_ref());
+    let event: Option<&Value> = held.parsed_plaintext.as_deref();
+    let action = action_path_of(event);
     // The hub is asked for the signer of the frame. Its answer is an Admit wall, so a hub
     // deny is decided with every other wall and never after Apply.
     let hub_permitted = runtime.admit.hub.agent_may(&held.frame.agent_id, &action);
@@ -273,7 +270,7 @@ fn answer_held_capsule(
     // Only an event on the gateway path is a request. A url field of any other event is
     // data. The route list and the slot of the signer become Admit walls. The slot guard
     // returns the slot on every path except the one that hands it to the request.
-    let gateway = event.as_ref().and_then(gateway_request_of);
+    let gateway = event.and_then(gateway_request_of);
     let mut slot: Option<outbound::SlotGuard<'_>> = None;
     let dock = match &gateway {
         None => dock,
@@ -286,7 +283,7 @@ fn answer_held_capsule(
             dock.with_gateway(route, slot.is_some())
         }
     };
-    let event_id = match admit_and_apply(runtime, cap, held, event.as_ref(), dock) {
+    let event_id = match admit_and_apply(runtime, cap, held, event, dock) {
         Ok(event_id) => event_id,
         Err(resp) => return HeldAnswer::Now(resp),
     };

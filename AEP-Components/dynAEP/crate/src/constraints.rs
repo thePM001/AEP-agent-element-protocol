@@ -483,6 +483,27 @@ fn eval_authorization(
     ));
 }
 
+fn cached_regex(pat: &str) -> Option<Regex> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    const MAX_CACHED_REGEXES: usize = 1024;
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let map_lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map_lock.lock() {
+        if let Some(cached) = guard.get(pat) {
+            return cached.clone();
+        }
+    }
+    let compiled = Regex::new(pat).ok();
+    if let Ok(mut guard) = map_lock.lock() {
+        if guard.len() >= MAX_CACHED_REGEXES {
+            guard.clear();
+        }
+        guard.insert(pat.to_string(), compiled.clone());
+    }
+    compiled
+}
+
 fn eval_regex(c: &LatticeConstraint, payload: &serde_json::Value, violations: &mut Vec<String>) {
     let Some(ref field) = c.field else {
         violations.push(String::from("regex constraint missing field; DENY on miss"));
@@ -494,7 +515,7 @@ fn eval_regex(c: &LatticeConstraint, payload: &serde_json::Value, violations: &m
         ));
         return;
     };
-    let Ok(re) = Regex::new(pat) else {
+    let Some(re) = cached_regex(pat) else {
         violations.push(format!(
             "invalid regex pattern '{pat}' for '{field}'; DENY on miss"
         ));

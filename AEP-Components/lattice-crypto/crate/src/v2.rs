@@ -7,16 +7,15 @@
 //! for byte.
 
 use crate::{
-    derive_aes_key, kem_fingerprint, mldsa65_sign_detached, mldsa65_verify_detached,
-    random_nonce_12, CryptoError, KemKeypair, SignKeypair,
+    derive_aes_key, dk_from_secret, ek_from_public, kem_fingerprint, mldsa65_sign_detached,
+    mldsa65_verify_detached, random_nonce_12, CryptoError, KemKeypair, SignKeypair,
 };
 use aes_gcm::aead::{Aead, KeyInit as AeadKeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use ml_dsa::{KeyExport as DsaKeyExport, KeyInit as DsaKeyInit, Keypair, MlDsa65, SigningKey};
 use ml_kem::array::Array;
 use ml_kem::{
-    Ciphertext, Decapsulate, DecapsulationKey768, Encapsulate, EncapsulationKey768, KeyExport,
-    KeyInit, MlKem768, TryKeyInit,
+    Ciphertext, Decapsulate, DecapsulationKey768, Encapsulate, KeyExport, KeyInit, MlKem768,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -181,10 +180,7 @@ pub fn seal_v2(
             "PQEncryptedCapsuleV2 requires non-empty canonical AAD".into(),
         ));
     }
-    let encoded_pk = Array::try_from(recipient_kem_public)
-        .map_err(|_| CryptoError::Encrypt("kem public key length invalid".into()))?;
-    let ek: EncapsulationKey768 = TryKeyInit::new(&encoded_pk)
-        .map_err(|e| CryptoError::Encrypt(format!("kem public key: {e:?}")))?;
+    let ek = ek_from_public(recipient_kem_public)?;
     let (ct, ss) = ek.encapsulate();
     let mut aes_key = derive_aes_key(ss.as_slice())?;
     let cipher =
@@ -257,13 +253,10 @@ pub fn open_v2(
     if capsule.nonce.len() != 12 {
         return Err(CryptoError::Decrypt("invalid AES-GCM nonce length".into()));
     }
-    let mut seed: ml_kem::Seed = Array::try_from(recipient_kem_secret)
-        .map_err(|_| CryptoError::Decrypt("kem secret must be 64-byte seed".into()))?;
-    let dk: DecapsulationKey768 = KeyInit::new(&seed);
-    seed.as_mut_slice().zeroize();
+    let dk = dk_from_secret(recipient_kem_secret)?;
     let ct: Ciphertext<MlKem768> = Array::try_from(capsule.encapsulated_key.as_slice())
         .map_err(|_| CryptoError::Decrypt("encapsulated key length invalid".into()))?;
-    let ss = dk.decapsulate(&ct);
+    let ss = dk.0.decapsulate(&ct);
     let mut aes_key = derive_aes_key(ss.as_slice())?;
     let cipher =
         Aes256Gcm::new_from_slice(&aes_key).map_err(|e| CryptoError::Decrypt(e.to_string()))?;

@@ -482,6 +482,11 @@ impl LatticeChangeGovernor {
             recorded_at_ms: now_ms,
             entry_sha256,
         };
+        const MAX_AUDIT_LOG: usize = 10_000;
+        if self.audit_log.len() >= MAX_AUDIT_LOG {
+            let drop_n = self.audit_log.len() + 1 - MAX_AUDIT_LOG;
+            self.audit_log.drain(..drop_n);
+        }
         self.audit_log.push(audit_record.clone());
 
         LatticeChangeDecision {

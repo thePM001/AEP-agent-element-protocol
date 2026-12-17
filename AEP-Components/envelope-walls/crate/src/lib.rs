@@ -6,6 +6,8 @@ use aep_admit::{
 };
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 /// Prove the Rego file is the wall source and that an unknown action path closes compiled walls.
 pub fn run_gate(rego: &Path) -> Result<i32, String> {
@@ -41,14 +43,37 @@ pub fn run_gate(rego: &Path) -> Result<i32, String> {
     Ok(0)
 }
 
-fn try_load_live_policy_sets() -> Result<PolicySets, String> {
-    if let Ok(p) = std::env::var("AEP_LATTICE_REGO") {
+type PolicyStamp = (PathBuf, u64, u128);
+
+struct CachedPolicySets {
+    env_override: Option<String>,
+    stamp: PolicyStamp,
+    sets: Arc<PolicySets>,
+}
+
+fn file_stamp(path: &Path) -> Option<PolicyStamp> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((path.to_path_buf(), meta.len(), mtime_ns))
+}
+
+fn resolve_live_rego_path(env_override: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(p) = env_override {
         if !p.is_empty() {
-            return load_policy_sets(Path::new(&p));
+            return Ok(PathBuf::from(p));
         }
     }
-    if let Ok(sets) = load_policy_sets(&default_rego_path()) {
-        return Ok(sets);
+    let default = default_rego_path();
+    if default.is_file() {
+        return Ok(default);
     }
     let mut dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| String::from(".")));
@@ -56,9 +81,7 @@ fn try_load_live_policy_sets() -> Result<PolicySets, String> {
     while i < 8 {
         let p = dir.join("AEP-Components/dynAEP/policies/lattice-policy.rego");
         if p.is_file() {
-            if let Ok(sets) = load_policy_sets(&p) {
-                return Ok(sets);
-            }
+            return Ok(p);
         }
         match dir.parent() {
             Some(parent) => dir = parent.to_path_buf(),
@@ -67,6 +90,36 @@ fn try_load_live_policy_sets() -> Result<PolicySets, String> {
         i = i.saturating_add(1);
     }
     Err(String::from("lattice-policy.rego missing (DENY on miss)"))
+}
+
+fn try_load_live_policy_sets() -> Result<Arc<PolicySets>, String> {
+    static CACHE: OnceLock<Mutex<Option<CachedPolicySets>>> = OnceLock::new();
+    let env_override = std::env::var("AEP_LATTICE_REGO")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.env_override == env_override {
+                if let Some(current) = file_stamp(&entry.stamp.0) {
+                    if current == entry.stamp {
+                        return Ok(Arc::clone(&entry.sets));
+                    }
+                }
+            }
+        }
+    }
+    let path = resolve_live_rego_path(env_override.as_deref())?;
+    let stamp = file_stamp(&path);
+    let sets = Arc::new(load_policy_sets(&path)?);
+    if let (Some(stamp), Ok(mut guard)) = (stamp, cache.lock()) {
+        *guard = Some(CachedPolicySets {
+            env_override,
+            stamp,
+            sets: Arc::clone(&sets),
+        });
+    }
+    Ok(sets)
 }
 
 /// Compile lattice-policy walls for one live collect-all pass.

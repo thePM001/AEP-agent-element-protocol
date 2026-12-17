@@ -394,6 +394,40 @@ fn deny_text(e: &EgressDeny) -> String {
     }
 }
 
+struct DnsJob {
+    target: aep_egress_address::EgressTarget,
+    policy: SsrfPolicy,
+    reply: std::sync::mpsc::SyncSender<Result<Vec<std::net::SocketAddr>, String>>,
+}
+
+fn dns_worker_pool() -> &'static std::sync::mpsc::SyncSender<DnsJob> {
+    use std::sync::{mpsc, Arc, Mutex, OnceLock};
+    const WORKERS: usize = 4;
+    const QUEUE_CAP: usize = 64;
+    static POOL: OnceLock<mpsc::SyncSender<DnsJob>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<DnsJob>(QUEUE_CAP);
+        let shared_rx = Arc::new(Mutex::new(rx));
+        for idx in 0..WORKERS {
+            let rx_clone = Arc::clone(&shared_rx);
+            let _ = std::thread::Builder::new()
+                .name(format!("aep-dns-{idx}"))
+                .spawn(move || loop {
+                    let job = match rx_clone.lock() {
+                        Ok(guard) => match guard.recv() {
+                            Ok(j) => j,
+                            Err(_) => break,
+                        },
+                        Err(_) => break,
+                    };
+                    let res = resolve_checked(&job.target, &job.policy).map_err(|e| deny_text(&e));
+                    let _ = job.reply.try_send(res);
+                });
+        }
+        tx
+    })
+}
+
 fn resolve_checked_bounded(
     target: &aep_egress_address::EgressTarget,
     policy: &SsrfPolicy,
@@ -401,17 +435,69 @@ fn resolve_checked_bounded(
     if target.literal.is_some() {
         return resolve_checked(target, policy).map_err(|e| deny_text(&e));
     }
-    let target_cloned = target.clone();
-    let policy_cloned = *policy;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let res = resolve_checked(&target_cloned, &policy_cloned).map_err(|e| deny_text(&e));
-        let _ = tx.send(res);
-    });
-    match rx.recv_timeout(DNS_TIMEOUT) {
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    let job = DnsJob {
+        target: target.clone(),
+        policy: *policy,
+        reply: reply_tx,
+    };
+    dns_worker_pool()
+        .try_send(job)
+        .map_err(|_| String::from("lattice-gated-fetch: DNS resolver pool saturated"))?;
+    match reply_rx.recv_timeout(DNS_TIMEOUT) {
         Ok(res) => res,
         Err(_) => Err(String::from("lattice-gated-fetch: DNS resolve timed out")),
     }
+}
+
+type PinnedClientKey = (Option<String>, Vec<std::net::SocketAddr>, u64);
+
+fn pooled_pinned_blocking_client(
+    host: Option<&str>,
+    pinned: &[std::net::SocketAddr],
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    const MAX_CLIENTS: usize = 64;
+    static POOL: OnceLock<Mutex<HashMap<PinnedClientKey, reqwest::blocking::Client>>> =
+        OnceLock::new();
+    let mut addrs = if host.is_some() {
+        pinned.to_vec()
+    } else {
+        Vec::new()
+    };
+    addrs.sort();
+    addrs.dedup();
+    let key: PinnedClientKey = (
+        host.map(str::to_string),
+        addrs.clone(),
+        timeout.as_millis().min(u64::MAX as u128) as u64,
+    );
+    let map_lock = POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map_lock.lock() {
+        if let Some(client) = guard.get(&key) {
+            return Ok(client.clone());
+        }
+    }
+    let mut builder = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(timeout);
+    if let Some(h) = host {
+        builder = builder.resolve_to_addrs(h, &addrs);
+    }
+    let client = builder
+        .build()
+        .map_err(|e| format!("lattice-gated-fetch: http client: {e}"))?;
+    if let Ok(mut guard) = map_lock.lock() {
+        if guard.len() >= MAX_CLIENTS {
+            guard.clear();
+        }
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
 }
 
 /// Check a URL and every address of its host against the policy.
@@ -457,6 +543,12 @@ pub fn execute_bound_http_after_allow_with_policy_and_timeout(
     if spec.url.is_empty() {
         return Err(String::from("lattice-gated-fetch: missing url"));
     }
+    if spec.body.len() > MAX_HTTP_BODY {
+        return Err(format!(
+            "lattice-gated-fetch: request body exceeds {} byte limit",
+            MAX_HTTP_BODY
+        ));
+    }
     let target = check_url(&spec.url, policy).map_err(|e| deny_text(&e))?;
     let pinned = resolve_checked_bounded(&target, policy)?;
     let method = if spec.method.is_empty() {
@@ -464,17 +556,12 @@ pub fn execute_bound_http_after_allow_with_policy_and_timeout(
     } else {
         spec.method.to_ascii_uppercase()
     };
-    let mut builder = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(effective_timeout);
-    if target.literal.is_none() {
-        builder = builder.resolve_to_addrs(&target.host, &pinned);
-    }
-    let client = builder
-        .build()
-        .map_err(|e| format!("lattice-gated-fetch: http client: {e}"))?;
+    let pin_host = if target.literal.is_none() {
+        Some(target.host.as_str())
+    } else {
+        None
+    };
+    let client = pooled_pinned_blocking_client(pin_host, &pinned, effective_timeout)?;
     let reqwest_method =
         reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
     let mut rb = client.request(reqwest_method, target.url.as_str());
@@ -899,5 +986,18 @@ mod tests {
             r#"{"routes":[{"id":"zero","scheme":"https","host":"api.openai.com","methods":["POST"],"max_timeout_secs":0}]}"#,
         )
         .is_err());
+    }
+
+    #[test]
+    fn aep_perf_001_oversized_request_body_rejected() {
+        let mut s = spec("POST", "https://example.com/upload");
+        s.body = vec![b'x'; MAX_HTTP_BODY + 1];
+        let err = execute_bound_http_after_allow_with_policy_and_timeout(
+            &s,
+            &SsrfPolicy::default(),
+            REQUEST_TIMEOUT,
+        )
+        .expect_err("oversized request body must be refused");
+        assert!(err.contains("exceeds"), "{err}");
     }
 }

@@ -453,32 +453,145 @@ pub mod compile_writing_walls {
         }
     }
 
+    fn has_spaced_sign(line: &str) -> bool {
+        line.bytes()
+            .any(|b| matches!(b, b'?' | b'!' | b'[' | b']' | b'(' | b')'))
+            || (!line.is_ascii() && (line.contains('\u{FF1F}') || line.contains('\u{FF01}')))
+    }
+
+    fn spaced_sign_violations(line: &str) -> (bool, bool) {
+        if !has_spaced_sign(line) {
+            return (false, false);
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let protected = protected_writing_token_mask(&chars);
+        let mut after = false;
+        let mut before = false;
+        for i in 0..chars.len() {
+            if !is_spaced_sign(chars[i]) || protected[i] {
+                continue;
+            }
+            if !after
+                && i + 1 < chars.len()
+                && chars[i + 1].is_ascii_alphanumeric()
+                && !skip_spaced_sign_after_context(&chars, i)
+            {
+                after = true;
+            }
+            if !before && i > 0 && chars[i - 1].is_ascii_alphanumeric() {
+                before = true;
+            }
+            if after && before {
+                break;
+            }
+        }
+        (after, before)
+    }
+
+    fn scan_line_into(line: &str, walls: &mut [AdmitWall], open_count: &mut usize) {
+        if line.is_empty() || *open_count == 0 {
+            return;
+        }
+        let non_ascii = !line.is_ascii();
+        let mut em = false;
+        let mut en = false;
+        let mut dash_sub = false;
+        let mut box_dash = false;
+        let mut minus = false;
+        if non_ascii {
+            for ch in line.chars() {
+                match ch {
+                    '\u{2014}' => em = true,
+                    '\u{2013}' => en = true,
+                    '\u{2015}' | '\u{2e3a}' | '\u{2e3b}' => dash_sub = true,
+                    '\u{2500}' | '\u{2501}' => box_dash = true,
+                    '\u{2212}' => minus = true,
+                    _ => {}
+                }
+            }
+            if box_dash && is_tree_diagram_line(line) {
+                box_dash = false;
+            }
+        }
+        let mut spaced: Option<(bool, bool)> = None;
+        for (idx, rule) in WRITING_RULES.iter().enumerate() {
+            if walls[idx].closed {
+                continue;
+            }
+            let closed = match rule.id {
+                RULE_NO_EM_DASHES => em,
+                RULE_NO_EN_DASHES => en,
+                RULE_NO_DASH_SUBSTITUTES => dash_sub,
+                RULE_NO_BOX_DRAWING_DASHES => box_dash,
+                RULE_NO_MINUS_AS_DASH => minus,
+                RULE_NO_DOUBLE_HYPHEN => {
+                    line.contains(" -- ") && !is_allowed_double_hyphen_line(line)
+                }
+                RULE_NO_OXFORD_COMMA => line.contains(", and ") || line.contains(", or "),
+                RULE_PUNCTUATION_WORD_SPACE => {
+                    spaced.get_or_insert_with(|| spaced_sign_violations(line)).0
+                }
+                RULE_SPACE_BEFORE_SPACED_SIGNS => {
+                    spaced.get_or_insert_with(|| spaced_sign_violations(line)).1
+                }
+                RULE_ATTACH_COMMA_SEMICOLON => line.contains(" ,") || line.contains(" ;"),
+                RULE_ATTACH_DOUBLE_COLON => line.contains(" ::"),
+                _ => true,
+            };
+            if closed {
+                walls[idx] = wall(rule.id, true, rule.description);
+                *open_count -= 1;
+                if *open_count == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Compile one line into one wall per rule of the compiled set.
     pub fn compile_writing_walls_line(line: &str) -> Vec<AdmitWall> {
-        WRITING_RULES
+        let mut walls: Vec<AdmitWall> = WRITING_RULES
             .iter()
-            .map(|rule| wall(rule.id, line_closes_rule(rule.id, line), rule.description))
-            .collect()
+            .map(|rule| wall(rule.id, false, rule.description))
+            .collect();
+        let mut open = walls.len();
+        scan_line_into(line, &mut walls, &mut open);
+        walls
     }
 
     /// Compile writing.gap denies into Admit walls. One wall per rule, closed when any
     /// line of the text closes it. Collect-all later.
     pub fn compile_writing_walls(text: &str) -> Vec<AdmitWall> {
-        let mut walls = compile_writing_walls_line("");
+        let mut walls: Vec<AdmitWall> = WRITING_RULES
+            .iter()
+            .map(|rule| wall(rule.id, false, rule.description))
+            .collect();
+        let mut open = walls.len();
         for line in text.lines() {
-            let line_walls = compile_writing_walls_line(line);
-            for (index, wall) in line_walls.into_iter().enumerate() {
-                if wall.closed {
-                    walls[index] = wall;
-                }
+            scan_line_into(line, &mut walls, &mut open);
+            if open == 0 {
+                break;
             }
         }
         walls
     }
 
-    /// Join payload strings then compile. Same closed set as compiling the join.
+    /// Compile payload strings across lines without joining into an intermediate buffer.
     pub fn compile_writing_walls_for_strings(strings: &[String]) -> Vec<AdmitWall> {
-        compile_writing_walls(&strings.join("\n"))
+        let mut walls: Vec<AdmitWall> = WRITING_RULES
+            .iter()
+            .map(|rule| wall(rule.id, false, rule.description))
+            .collect();
+        let mut open = walls.len();
+        for s in strings {
+            for line in s.lines() {
+                scan_line_into(line, &mut walls, &mut open);
+                if open == 0 {
+                    return walls;
+                }
+            }
+        }
+        walls
     }
 
     /// Split payload text on newlines. Empty lines dropped.
@@ -527,6 +640,18 @@ pub mod compile_writing_walls {
                 .collect();
             assert!(closed.contains(&writing_wall_id(RULE_NO_EM_DASHES)));
             assert!(closed.contains(&writing_wall_id(RULE_NO_OXFORD_COMMA)));
+            assert_eq!(closed.len(), 2);
+            let lines: Vec<String> = text.lines().map(str::to_string).collect();
+            let from_strings = compile_writing_walls_for_strings(&lines);
+            assert_eq!(from_strings, walls);
+            for rule in WRITING_RULES {
+                let expected = text.lines().any(|l| line_closes_rule(rule.id, l));
+                let got = walls
+                    .iter()
+                    .find(|w| w.id == writing_wall_id(rule.id))
+                    .is_some_and(|w| w.closed);
+                assert_eq!(got, expected, "fused mismatch for {}", rule.id);
+            }
         }
 
         #[test]
@@ -534,6 +659,15 @@ pub mod compile_writing_walls {
             let walls = compile_writing_walls("clean sentence");
             assert_eq!(walls.len(), WRITING_RULES.len());
             assert!(walls.iter().all(|w| !w.closed));
+            let line_walls = compile_writing_walls_line("clean sentence");
+            assert_eq!(line_walls, walls);
+            assert_eq!(
+                compile_writing_walls_for_strings(&[String::from("clean sentence")]),
+                walls
+            );
+            for rule in WRITING_RULES {
+                assert!(!line_closes_rule(rule.id, "clean sentence"));
+            }
         }
 
         #[test]

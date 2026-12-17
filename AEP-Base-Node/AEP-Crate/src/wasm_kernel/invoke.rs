@@ -8,29 +8,12 @@ impl BaseNodeWasmKernel {
         now_ms: i64,
         now_rfc3339: &str,
     ) -> AdmitResult {
-        let Some(component) = self.components.get(&KernelComponentKind::Admit) else {
+        let Some(pre) = self.admit_pre.as_ref() else {
             return AdmitResult::from_walls(&[AdmitWall::close(
                 "wasm.kernel.not_loaded",
                 "admit component is not loaded",
             )]);
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                "wasm.kernel.linker",
-                e.to_string(),
-            )]);
-        }
-        if let Err(e) = admit_world::Admit::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                "wasm.kernel.linker",
-                e.to_string(),
-            )]);
-        }
         let mut store = match self.make_store(now_ms, now_rfc3339, now_rfc3339) {
             Ok(s) => s,
             Err(e) => {
@@ -40,7 +23,7 @@ impl BaseNodeWasmKernel {
                 )])
             }
         };
-        let instance = match admit_world::Admit::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return AdmitResult::from_walls(&[Self::trap_wall(&store, &err)]),
         };
@@ -55,29 +38,12 @@ impl BaseNodeWasmKernel {
 
     /// Evaluate pre-evaluated walls through `aep:admit/gate::collect-all`. Trap or fuel counts as DENY.
     pub fn collect_all(&self, walls: &[AdmitWall], strict: bool) -> AdmitResult {
-        let Some(component) = self.components.get(&KernelComponentKind::Admit) else {
+        let Some(pre) = self.admit_pre.as_ref() else {
             return AdmitResult::from_walls(&[AdmitWall::close(
                 "wasm.kernel.not_loaded",
                 "admit component is not loaded",
             )]);
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                "wasm.kernel.linker",
-                e.to_string(),
-            )]);
-        }
-        if let Err(e) = admit_world::Admit::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                "wasm.kernel.linker",
-                e.to_string(),
-            )]);
-        }
         let mut store = match self.make_store(0, "1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z") {
             Ok(s) => s,
             Err(e) => {
@@ -87,7 +53,7 @@ impl BaseNodeWasmKernel {
                 )])
             }
         };
-        let instance = match admit_world::Admit::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return AdmitResult::from_walls(&[Self::trap_wall(&store, &err)]),
         };
@@ -110,29 +76,12 @@ impl BaseNodeWasmKernel {
 
     /// Evaluate compiled `writing.gap` walls through `aep:admit/gate::check-writing`. Trap or fuel counts as DENY.
     pub fn check_writing(&self, text: &str) -> AdmitResult {
-        let Some(component) = self.components.get(&KernelComponentKind::Admit) else {
+        let Some(pre) = self.admit_pre.as_ref() else {
             return AdmitResult::from_walls(&[AdmitWall::close(
                 "wasm.kernel.not_loaded",
                 "admit component is not loaded",
             )]);
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                "wasm.kernel.linker",
-                e.to_string(),
-            )]);
-        }
-        if let Err(e) = admit_world::Admit::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                "wasm.kernel.linker",
-                e.to_string(),
-            )]);
-        }
         let mut store = match self.make_store(0, "1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z") {
             Ok(s) => s,
             Err(e) => {
@@ -142,7 +91,7 @@ impl BaseNodeWasmKernel {
                 )])
             }
         };
-        let instance = match admit_world::Admit::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return AdmitResult::from_walls(&[Self::trap_wall(&store, &err)]),
         };
@@ -169,28 +118,17 @@ impl BaseNodeWasmKernel {
             bridge_ts_ms: now_ms,
             evaluation_chain_json: "{}".to_string(),
         };
-        let Some(component) = self.components.get(&KernelComponentKind::Envelope) else {
+        let Some(pre) = self.envelope_pre.as_ref() else {
             return deny(AdmitWall::close(
                 "wasm.kernel.not_loaded",
                 "envelope component is not loaded",
             ));
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return deny(AdmitWall::close("wasm.kernel.linker", e.to_string()));
-        }
-        if let Err(e) = envelope_world::Envelope::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        {
-            return deny(AdmitWall::close("wasm.kernel.linker", e.to_string()));
-        }
         let mut store = match self.make_store(now_ms, now_rfc3339, now_rfc3339) {
             Ok(s) => s,
             Err(e) => return deny(AdmitWall::close("wasm.kernel.store", e.to_string())),
         };
-        let instance = match envelope_world::Envelope::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return deny(Self::trap_wall(&store, &err)),
         };
@@ -230,7 +168,7 @@ impl BaseNodeWasmKernel {
 
     /// Parse and validate GAP v1.3 documents through `aep:policy/evaluator::load-gap`.
     pub fn load_gap(&self, text: &str) -> GapProfileResult {
-        let Some(component) = self.components.get(&KernelComponentKind::Policy) else {
+        let Some(pre) = self.policy_pre.as_ref() else {
             return GapProfileResult {
                 valid: false,
                 error: Some("policy component is not loaded".to_string()),
@@ -239,16 +177,6 @@ impl BaseNodeWasmKernel {
                 canonical_json: None,
             };
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return GapProfileResult {
-                valid: false,
-                error: Some(e.to_string()),
-                document_count: 0,
-                permission_count: 0,
-                canonical_json: None,
-            };
-        }
         let mut store = match self.make_store(0, "1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z") {
             Ok(s) => s,
             Err(e) => {
@@ -261,7 +189,7 @@ impl BaseNodeWasmKernel {
                 }
             }
         };
-        let instance = match policy_world::Policy::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => {
                 let wall = Self::trap_wall(&store, &err);
@@ -300,19 +228,12 @@ impl BaseNodeWasmKernel {
 
     /// Evaluate dynAEP events JSON through `aep:policy/evaluator::dynaep-check`. Trap or fuel counts as DENY.
     pub fn dynaep_check(&self, events_json: &str) -> AdmitResult {
-        let Some(component) = self.components.get(&KernelComponentKind::Policy) else {
+        let Some(pre) = self.policy_pre.as_ref() else {
             return AdmitResult::from_walls(&[AdmitWall::close(
                 "wasm.kernel.not_loaded",
                 "policy component is not loaded",
             )]);
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                "wasm.kernel.linker",
-                e.to_string(),
-            )]);
-        }
         let mut store = match self.make_store(0, "1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z") {
             Ok(s) => s,
             Err(e) => {
@@ -322,7 +243,7 @@ impl BaseNodeWasmKernel {
                 )])
             }
         };
-        let instance = match policy_world::Policy::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return AdmitResult::from_walls(&[Self::trap_wall(&store, &err)]),
         };
@@ -362,25 +283,14 @@ impl BaseNodeWasmKernel {
             frame_digest: None,
             kem_fingerprint: None,
         };
-        let Some(component) = self.components.get(&KernelComponentKind::Lattice) else {
+        let Some(pre) = self.lattice_pre.as_ref() else {
             return fail("lattice component is not loaded".to_string());
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return fail(e.to_string());
-        }
-        if let Err(e) = lattice_world::Lattice::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        {
-            return fail(e.to_string());
-        }
         let mut store = match self.make_store(0, "1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z") {
             Ok(s) => s,
             Err(e) => return fail(e.to_string()),
         };
-        let instance = match lattice_world::Lattice::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return fail(Self::trap_wall(&store, &err).reason),
         };
@@ -411,25 +321,14 @@ impl BaseNodeWasmKernel {
             frame_digest: None,
             kem_fingerprint: None,
         };
-        let Some(component) = self.components.get(&KernelComponentKind::Lattice) else {
+        let Some(pre) = self.lattice_pre.as_ref() else {
             return fail("lattice component is not loaded".to_string());
         };
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return fail(e.to_string());
-        }
-        if let Err(e) = lattice_world::Lattice::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        {
-            return fail(e.to_string());
-        }
         let mut store = match self.make_store(0, "1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z") {
             Ok(s) => s,
             Err(e) => return fail(e.to_string()),
         };
-        let instance = match lattice_world::Lattice::instantiate(&mut store, component, &linker) {
+        let instance = match pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return fail(Self::trap_wall(&store, &err).reason),
         };
@@ -450,21 +349,15 @@ impl BaseNodeWasmKernel {
     /// Evaluate a UCM program through `aep:ucm/engine::eval` with receipt signing delegated
     /// strictly to the native host via `aep:host/signer@2.9.0`.
     pub fn eval_ucm(&self, request_json: &str, issued_at: &str) -> Result<String, String> {
-        let component = self
-            .components
-            .get(&KernelComponentKind::Ucm)
+        let pre = self
+            .ucm_pre
+            .as_ref()
             .ok_or_else(|| "ucm component is not loaded".to_string())?;
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        add_restricted_wasi_sync(&mut linker).map_err(|e| e.to_string())?;
-        ucm_world::Ucm::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        .map_err(|e| e.to_string())?;
         let mut store = self
             .make_store(0, issued_at, issued_at)
             .map_err(|e| e.to_string())?;
-        let instance = ucm_world::Ucm::instantiate(&mut store, component, &linker)
+        let instance = pre
+            .instantiate(&mut store)
             .map_err(|err| Self::trap_wall(&store, &err).reason)?;
         instance
             .aep_ucm_engine()
@@ -474,21 +367,15 @@ impl BaseNodeWasmKernel {
 
     /// Verify a signed UCM receipt through `aep:ucm/engine::verify`.
     pub fn verify_ucm(&self, request_json: &str) -> Result<String, String> {
-        let component = self
-            .components
-            .get(&KernelComponentKind::Ucm)
+        let pre = self
+            .ucm_pre
+            .as_ref()
             .ok_or_else(|| "ucm component is not loaded".to_string())?;
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        add_restricted_wasi_sync(&mut linker).map_err(|e| e.to_string())?;
-        ucm_world::Ucm::add_to_linker::<
-            KernelHostState,
-            wasmtime::component::HasSelf<KernelHostState>,
-        >(&mut linker, |s| s)
-        .map_err(|e| e.to_string())?;
         let mut store = self
             .make_store(0, "1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z")
             .map_err(|e| e.to_string())?;
-        let instance = ucm_world::Ucm::instantiate(&mut store, component, &linker)
+        let instance = pre
+            .instantiate(&mut store)
             .map_err(|err| Self::trap_wall(&store, &err).reason)?;
         instance
             .aep_ucm_engine()

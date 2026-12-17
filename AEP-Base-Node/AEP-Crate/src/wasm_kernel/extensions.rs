@@ -83,7 +83,7 @@ pub struct LoadedExtensionWallInfo {
 
 pub(crate) struct LoadedExtensionWall {
     pub(crate) id: String,
-    pub(crate) component: Component,
+    pub(crate) pre: extension_wall_world::ExtensionWallPre<KernelHostState>,
     pub(crate) limits: WasmKernelLimits,
     pub(crate) info: LoadedExtensionWallInfo,
 }
@@ -230,11 +230,17 @@ impl BaseNodeWasmKernel {
             imports,
             exports,
         };
+        let mut linker = Linker::<KernelHostState>::new(&self.engine);
+        add_restricted_wasi_sync(&mut linker)?;
+        let pre = linker
+            .instantiate_pre(&component)
+            .and_then(extension_wall_world::ExtensionWallPre::new)
+            .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
         self.extension_walls.insert(
             clean_id.to_string(),
             LoadedExtensionWall {
                 id: clean_id.to_string(),
-                component,
+                pre,
                 limits: clamped_limits,
                 info: info.clone(),
             },
@@ -412,23 +418,15 @@ impl BaseNodeWasmKernel {
         ext: &LoadedExtensionWall,
         envelope_json: &str,
     ) -> AdmitWall {
-        let mut linker = Linker::<KernelHostState>::new(&self.engine);
-        if let Err(e) = add_restricted_wasi_sync(&mut linker) {
-            return AdmitWall::close(
-                format!("ext.{}.linker", ext.id),
-                format!("extension wall linker setup failed: {e}"),
-            );
-        }
-
         // Strict isolation: zero host signer, zero public keys, zero policies.
         let state = KernelHostState::new(
             &ext.limits,
             0,
             "1970-01-01T00:00:00Z",
-            BTreeMap::new(),
+            Arc::new(BTreeMap::new()),
             None,
             "1970-01-01T00:00:00Z",
-            BTreeMap::new(),
+            Arc::new(BTreeMap::new()),
         );
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limiter);
@@ -439,11 +437,7 @@ impl BaseNodeWasmKernel {
             );
         }
 
-        let instance = match extension_wall_world::ExtensionWall::instantiate(
-            &mut store,
-            &ext.component,
-            &linker,
-        ) {
+        let instance = match ext.pre.instantiate(&mut store) {
             Ok(inst) => inst,
             Err(err) => return Self::extension_trap_wall(&ext.id, &store, &err),
         };

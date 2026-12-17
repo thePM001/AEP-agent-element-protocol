@@ -27,16 +27,17 @@ mod rate;
 mod serve;
 
 pub use outbound::DockOutbound;
+pub(crate) use pulse::{collect_applied, pulse_next_wake_ms_async};
 pub use pulse::{pulse_beat, DockingRuntime, PulseState};
 pub(crate) use serve::on_blocking_pool;
 pub use serve::{drain_docking_servers, run_docking_servers, sockets_exist, unlink_sockets};
 
 use apply::{
-    enforce_correctwriting_en_on_payload, is_lrp_allowlisted, reject_side_channel,
+    enforce_correctwriting_en_on_value, is_lrp_allowlisted, reject_side_channel,
     resolve_signer_public,
 };
 use freshness::frame_is_fresh;
-use pulse::{collect_applied, pulse_beat_if_due, pulse_clocks_ms, pulse_enqueue};
+use pulse::{pulse_beat_if_due, pulse_clocks_ms, pulse_enqueue};
 use rate::rate_limit_response;
 use serve::DockRequest;
 
@@ -175,27 +176,28 @@ pub(crate) fn pending_held_response(digest: String) -> DockFrameResponse {
     }
 }
 
-/// Answer one dock line from a connection that presented no certificate.
-pub fn process_request(
+pub(crate) fn record_invalid_json_request(
     runtime: &DockingRuntime,
     port: &DockingPort,
-    line: &str,
+    err: &str,
 ) -> DockFrameResponse {
-    let req: DockRequest = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(e) => {
-            let db = dock_lock!(&runtime.record.db, "db");
-            let _ = record_side_channel_anomaly(
-                &db,
-                SideChannelAnomalyKind::InvalidJson,
-                "unknown",
-                port,
-                format!("invalid JSON: {e}"),
-            );
-            return deny_resp(None, format!("invalid JSON: {e}"));
-        }
-    };
+    let db = dock_lock!(&runtime.record.db, "db");
+    let _ = record_side_channel_anomaly(
+        &db,
+        SideChannelAnomalyKind::InvalidJson,
+        "unknown",
+        port,
+        format!("invalid JSON: {err}"),
+    );
+    deny_resp(None, format!("invalid JSON: {err}"))
+}
 
+pub(crate) fn process_parsed_request(
+    runtime: &DockingRuntime,
+    port: &DockingPort,
+    req: DockRequest,
+    presented: Option<&aep_agentmesh::PresentedCertificate>,
+) -> DockFrameResponse {
     match req {
         DockRequest::Frame {
             frame,
@@ -206,7 +208,7 @@ pub fn process_request(
             &frame,
             FrameClaims {
                 signer_public_hex,
-                presented: None,
+                presented: presented.cloned(),
             },
         ),
         DockRequest::Ping { .. } => reject_side_channel(
@@ -238,34 +240,31 @@ pub fn process_request(
     }
 }
 
-/// Answer one dock line. `presented` is the certificate the peer presented on the
-/// connection that carried the line. The ledger row of an admitted frame names it.
-/// Every line that is not a frame is answered by `process_request`, because no answer
-/// but the ledger row of a frame depends on the certificate.
+/// Answer one dock line from a connection that presented no certificate.
+pub fn process_request(
+    runtime: &DockingRuntime,
+    port: &DockingPort,
+    line: &str,
+) -> DockFrameResponse {
+    match serde_json::from_str::<DockRequest>(line) {
+        Ok(DockRequest::Collect { collect }) => collect_applied(runtime, &collect),
+        Ok(other) => process_parsed_request(runtime, port, other, None),
+        Err(e) => record_invalid_json_request(runtime, port, &e.to_string()),
+    }
+}
+
+/// Answer one dock line parsed once. `presented` is the certificate the peer presented
+/// on the connection that carried the line. The ledger row of an admitted frame names it.
 pub fn process_request_presented(
     runtime: &DockingRuntime,
     port: &DockingPort,
     line: &str,
     presented: Option<&aep_agentmesh::PresentedCertificate>,
 ) -> DockFrameResponse {
-    if let Some(cert) = presented {
-        if let Ok(DockRequest::Frame {
-            frame,
-            signer_public_hex,
-        }) = serde_json::from_str::<DockRequest>(line)
-        {
-            return answer_frame(
-                runtime,
-                port,
-                &frame,
-                FrameClaims {
-                    signer_public_hex,
-                    presented: Some(cert.clone()),
-                },
-            );
-        }
+    match serde_json::from_str::<DockRequest>(line) {
+        Ok(req) => process_parsed_request(runtime, port, req, presented),
+        Err(e) => record_invalid_json_request(runtime, port, &e.to_string()),
     }
-    process_request(runtime, port, line)
 }
 
 /// Answer one frame: read both kernel clocks, flush any due batch, verify and enqueue.
@@ -426,22 +425,10 @@ fn handle_frame(
             }
         }
     } else {
-        // Lock order: the contracts guard is released before record.db is taken.
-        let verified = {
-            let contracts = dock_lock!(&runtime.admit.contracts, "contracts");
-            if contracts.is_active(&frame.contract_id) {
-                Some(crate::verify_inbound_dock_frame(
-                    frame,
-                    &runtime.keys.dock_kem,
-                    &signer_public,
-                    &contracts,
-                    false,
-                ))
-            } else {
-                None
-            }
-        };
-        let Some(verified) = verified else {
+        // Release the contracts mutex before ML-KEM decapsulation and ML-DSA verification.
+        let contract_active =
+            dock_lock!(&runtime.admit.contracts, "contracts").is_active(&frame.contract_id);
+        if !contract_active {
             let db = dock_lock!(&runtime.record.db, "db");
             let detail = format!("contract inactive: {}", frame.contract_id);
             let _ = record_side_channel_anomaly(
@@ -452,7 +439,14 @@ fn handle_frame(
                 detail.clone(),
             );
             return deny_resp(None, detail);
-        };
+        }
+        let verified = crate::verify_inbound_dock_frame(
+            frame,
+            &runtime.keys.dock_kem,
+            &signer_public,
+            &ContractRegistry::default(),
+            true,
+        );
         match verified {
             Ok(p) => p,
             Err(err) => {
@@ -480,35 +474,35 @@ fn handle_frame(
         return rate_limit_response(runtime, expected_port, &frame.agent_id, e.to_string());
     }
 
-    if expected_port == &DockingPort::RegulationModule {
-        if let Ok(value) = serde_json::from_slice::<Value>(&plaintext) {
-            if value.get("action").and_then(|v| v.as_str()) == Some("register_lrp")
-                && !is_lrp_allowlisted(runtime, &frame.contract_id)
-            {
-                let db = dock_lock!(&runtime.record.db, "db");
-                let detail = format!(
-                    "lrp {} not allowlisted in AEP-Base-Node config lrps[]",
-                    frame.contract_id
-                );
-                let _ = record_side_channel_anomaly(
-                    &db,
-                    SideChannelAnomalyKind::LrpNotAllowlisted,
-                    &frame.agent_id,
-                    expected_port,
-                    detail.clone(),
-                );
-                return deny_resp(None, detail);
-            }
-        }
-    }
-
-    let register_lrp = matches!(
+    // Parse decrypted plaintext JSON once and share across enqueue and apply.
+    let parsed_plaintext: Option<std::sync::Arc<Value>> =
         serde_json::from_slice::<Value>(&plaintext)
             .ok()
-            .and_then(|v| v.get("action").and_then(|x| x.as_str()).map(String::from))
-            .as_deref(),
-        Some("register_lrp")
-    );
+            .map(std::sync::Arc::new);
+    let register_lrp = parsed_plaintext
+        .as_deref()
+        .and_then(|v| v.get("action").and_then(|x| x.as_str()))
+        == Some("register_lrp");
+
+    if expected_port == &DockingPort::RegulationModule
+        && register_lrp
+        && !is_lrp_allowlisted(runtime, &frame.contract_id)
+    {
+        let db = dock_lock!(&runtime.record.db, "db");
+        let detail = format!(
+            "lrp {} not allowlisted in AEP-Base-Node config lrps[]",
+            frame.contract_id
+        );
+        let _ = record_side_channel_anomaly(
+            &db,
+            SideChannelAnomalyKind::LrpNotAllowlisted,
+            &frame.agent_id,
+            expected_port,
+            detail.clone(),
+        );
+        return deny_resp(None, detail);
+    }
+
     let inactive_action = !register_lrp
         && !dock_lock!(&runtime.admit.contracts, "contracts").is_active(&frame.contract_id);
     {
@@ -526,17 +520,19 @@ fn handle_frame(
         }
     }
 
-    if let Err(err) = enforce_correctwriting_en_on_payload(&plaintext) {
-        let detail = err.to_string();
-        let db = dock_lock!(&runtime.record.db, "db");
-        let _ = record_side_channel_anomaly(
-            &db,
-            SideChannelAnomalyKind::CorrectwritingEnViolationRejected,
-            &frame.agent_id,
-            expected_port,
-            detail.clone(),
-        );
-        return deny_closed(None, detail, "writing:correctwriting_en", CLASS_WRITING);
+    if let Some(ref parsed) = parsed_plaintext {
+        if let Err(err) = enforce_correctwriting_en_on_value(parsed) {
+            let detail = err.to_string();
+            let db = dock_lock!(&runtime.record.db, "db");
+            let _ = record_side_channel_anomaly(
+                &db,
+                SideChannelAnomalyKind::CorrectwritingEnViolationRejected,
+                &frame.agent_id,
+                expected_port,
+                detail.clone(),
+            );
+            return deny_closed(None, detail, "writing:correctwriting_en", CLASS_WRITING);
+        }
     }
 
     // Freeze and enqueue after digest replay. Admit collect-all then Apply runs on pulse_beat.
@@ -570,9 +566,9 @@ fn handle_frame(
             return deny_closed(None, detail, "digest.replay", "frame.replay");
         }
     }
-    // Lock order: the manifests guard is released before record.db is taken.
-    let staging_lease: Option<String> = serde_json::from_slice::<Value>(&plaintext)
-        .ok()
+    // Lock order: scan disk outside the manifests mutex and release it before record.db.
+    let staging_lease: Option<String> = parsed_plaintext
+        .as_deref()
         .filter(|v| v.get("event_type").and_then(Value::as_str) == Some("UCB_INGEST"))
         .and_then(|v| {
             v.get("payload")
@@ -580,15 +576,17 @@ fn handle_frame(
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
-    let manifest_check = {
-        let mut manifests = dock_lock!(&runtime.admit.manifests, "manifests");
-        manifests.reload_if_stale();
-        manifests.validate_agent_with_lease(
+    let reload_dir = dock_lock!(&runtime.admit.manifests, "manifests").prepare_reload();
+    if let Some(dir) = reload_dir {
+        let (map, stamp) = crate::task_manifest::ManifestRegistry::read_dir_snapshot(&dir);
+        dock_lock!(&runtime.admit.manifests, "manifests").apply_snapshot(map, stamp);
+    }
+    let manifest_check = dock_lock!(&runtime.admit.manifests, "manifests")
+        .validate_agent_with_lease(
             &frame.agent_id,
             Some(frame.session_id.as_str()),
             staging_lease.as_deref(),
-        )
-    };
+        );
     {
         if let Err(err) = manifest_check {
             let detail = err.to_string();
@@ -741,6 +739,7 @@ fn handle_frame(
         runtime,
         frame,
         &plaintext,
+        parsed_plaintext,
         expected_port,
         digest,
         mesh,

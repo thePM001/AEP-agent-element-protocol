@@ -14,6 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use thiserror::Error;
 use wasmparser::{Validator, WasmFeatures};
 use wasmtime::component::{Component, Linker, ResourceTable};
@@ -302,10 +303,10 @@ struct KernelHostState {
     limiter: KernelResourceLimiter,
     now_ms: i64,
     now_rfc3339: String,
-    policies: BTreeMap<String, String>,
+    policies: Arc<BTreeMap<String, String>>,
     signer: Option<HostSigner>,
     issued_at: String,
-    public_keys: BTreeMap<String, Vec<u8>>,
+    public_keys: Arc<BTreeMap<String, Vec<u8>>>,
 }
 
 impl KernelHostState {
@@ -313,10 +314,10 @@ impl KernelHostState {
         limits: &WasmKernelLimits,
         now_ms: i64,
         now_rfc3339: impl Into<String>,
-        policies: BTreeMap<String, String>,
+        policies: Arc<BTreeMap<String, String>>,
         signer: Option<HostSigner>,
         issued_at: impl Into<String>,
-        public_keys: BTreeMap<String, Vec<u8>>,
+        public_keys: Arc<BTreeMap<String, Vec<u8>>>,
     ) -> Self {
         Self {
             table: ResourceTable::new(),
@@ -573,9 +574,14 @@ pub struct BaseNodeWasmKernel {
     components: BTreeMap<KernelComponentKind, Component>,
     inspections: BTreeMap<KernelComponentKind, LoadedComponentInfo>,
     extension_walls: BTreeMap<String, extensions::LoadedExtensionWall>,
+    admit_pre: Option<admit_world::AdmitPre<KernelHostState>>,
+    envelope_pre: Option<envelope_world::EnvelopePre<KernelHostState>>,
+    policy_pre: Option<policy_world::PolicyPre<KernelHostState>>,
+    lattice_pre: Option<lattice_world::LatticePre<KernelHostState>>,
+    ucm_pre: Option<ucm_world::UcmPre<KernelHostState>>,
     signer: Option<HostSigner>,
-    public_keys: BTreeMap<String, Vec<u8>>,
-    policies: BTreeMap<String, String>,
+    public_keys: Arc<BTreeMap<String, Vec<u8>>>,
+    policies: Arc<BTreeMap<String, String>>,
 }
 
 impl BaseNodeWasmKernel {
@@ -603,9 +609,14 @@ impl BaseNodeWasmKernel {
             components: BTreeMap::new(),
             inspections: BTreeMap::new(),
             extension_walls: BTreeMap::new(),
+            admit_pre: None,
+            envelope_pre: None,
+            policy_pre: None,
+            lattice_pre: None,
+            ucm_pre: None,
             signer,
-            public_keys: BTreeMap::new(),
-            policies: BTreeMap::new(),
+            public_keys: Arc::new(BTreeMap::new()),
+            policies: Arc::new(BTreeMap::new()),
         })
     }
 
@@ -642,12 +653,12 @@ impl BaseNodeWasmKernel {
     /// Register a trusted public verifying key for `aep:host/keys@2.9.0`.
     /// Only public keys are accepted; private keys never enter this map.
     pub fn register_public_key(&mut self, key_id: impl Into<String>, public_key: Vec<u8>) {
-        self.public_keys.insert(key_id.into(), public_key);
+        Arc::make_mut(&mut self.public_keys).insert(key_id.into(), public_key);
     }
 
     /// Register a host policy document for `aep:host/policy-source@2.9.0`.
     pub fn register_policy(&mut self, name: impl Into<String>, body: impl Into<String>) {
-        self.policies.insert(name.into(), body.into());
+        Arc::make_mut(&mut self.policies).insert(name.into(), body.into());
     }
 
     /// Inspect metadata for a loaded component.
@@ -779,6 +790,65 @@ impl BaseNodeWasmKernel {
             imports,
             exports,
         };
+        let mut linker = Linker::<KernelHostState>::new(&self.engine);
+        add_restricted_wasi_sync(&mut linker)?;
+        match kind {
+            KernelComponentKind::Admit => {
+                admit_world::Admit::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+                    &mut linker,
+                    |s| s,
+                )
+                .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                let pre = linker
+                    .instantiate_pre(&component)
+                    .and_then(admit_world::AdmitPre::new)
+                    .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                self.admit_pre = Some(pre);
+            }
+            KernelComponentKind::Envelope => {
+                envelope_world::Envelope::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+                    &mut linker,
+                    |s| s,
+                )
+                .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                let pre = linker
+                    .instantiate_pre(&component)
+                    .and_then(envelope_world::EnvelopePre::new)
+                    .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                self.envelope_pre = Some(pre);
+            }
+            KernelComponentKind::Policy => {
+                let pre = linker
+                    .instantiate_pre(&component)
+                    .and_then(policy_world::PolicyPre::new)
+                    .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                self.policy_pre = Some(pre);
+            }
+            KernelComponentKind::Lattice => {
+                lattice_world::Lattice::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+                    &mut linker,
+                    |s| s,
+                )
+                .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                let pre = linker
+                    .instantiate_pre(&component)
+                    .and_then(lattice_world::LatticePre::new)
+                    .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                self.lattice_pre = Some(pre);
+            }
+            KernelComponentKind::Ucm => {
+                ucm_world::Ucm::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+                    &mut linker,
+                    |s| s,
+                )
+                .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                let pre = linker
+                    .instantiate_pre(&component)
+                    .and_then(ucm_world::UcmPre::new)
+                    .map_err(|e| WasmKernelError::Runtime(e.to_string()))?;
+                self.ucm_pre = Some(pre);
+            }
+        }
         self.components.insert(kind, component);
         self.inspections.insert(kind, info.clone());
         Ok(info)
@@ -794,10 +864,10 @@ impl BaseNodeWasmKernel {
             &self.limits,
             now_ms,
             now_rfc3339,
-            self.policies.clone(),
+            Arc::clone(&self.policies),
             self.signer.clone(),
             issued_at,
-            self.public_keys.clone(),
+            Arc::clone(&self.public_keys),
         );
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limiter);

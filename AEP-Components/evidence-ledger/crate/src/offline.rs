@@ -91,11 +91,42 @@ impl PersistentOfflineBranch {
         })
     }
 
-    pub fn load_entries(&self) -> Result<Vec<OfflineBranchEntry>, OfflineError> {
-        if !self.file_path.exists() {
-            return Ok(Vec::new());
+    fn lock_branch(&self) -> Result<File, OfflineError> {
+        let name = self
+            .file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("offline");
+        let lock_path = self.file_path.with_file_name(format!(".{name}.lock"));
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent)?;
         }
-        let file = File::open(&self.file_path)?;
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .mode(0o600);
+        }
+        let file = opts.open(&lock_path)?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub fn load_entries(&self) -> Result<Vec<OfflineBranchEntry>, OfflineError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = match opts.open(&self.file_path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(OfflineError::from(e)),
+        };
         let reader = BufReader::new(file);
         let mut out = Vec::new();
         for (idx, line_res) in reader.lines().enumerate() {
@@ -142,6 +173,7 @@ impl PersistentOfflineBranch {
         entry_type: impl Into<String>,
         data: Value,
     ) -> Result<OfflineBranchEntry, OfflineError> {
+        let _lock = self.lock_branch()?;
         let existing = self.load_entries()?;
         Self::verify_entries(&existing)?;
 
@@ -164,10 +196,14 @@ impl PersistentOfflineBranch {
             local_hash,
         };
 
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.file_path)?;
+        let mut f_opts = OpenOptions::new();
+        f_opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            f_opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let mut f = f_opts.open(&self.file_path)?;
         let line = serde_json::to_string(&entry)?;
         writeln!(f, "{line}")?;
         f.sync_all()?;
@@ -184,6 +220,7 @@ impl PersistentOfflineBranch {
         witness_id: impl Into<String>,
         signatures: Vec<WitnessSignature>,
     ) -> Result<(OfflineMergeReport, VerificationVertex), OfflineError> {
+        let _lock = self.lock_branch()?;
         let entries = self.load_entries()?;
         if entries.is_empty() {
             return Err(OfflineError::EmptyBranch);
@@ -332,5 +369,34 @@ mod tests {
             let report = l.verify_helix(&HelixVerifyOptions::default());
             assert!(report.valid, "errors: {:?}", report.errors);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_perf_001_offline_branch_refuses_symlink() {
+        let Ok(td) = tempfile::tempdir() else {
+            panic!("tempdir");
+        };
+        let victim = td.path().join("victim.jsonl");
+        assert!(std::fs::write(&victim, b"keep\n").is_ok());
+        let Ok(b) = PersistentOfflineBranch::open(td.path(), "branch-sym", "edge-1") else {
+            panic!("open branch");
+        };
+        assert!(b
+            .append("2026-12-17T00:00:00Z", "action:ok", json!({}))
+            .is_ok());
+        let path = b.file_path.clone();
+        assert!(std::fs::remove_file(&path).is_ok());
+        assert!(std::os::unix::fs::symlink(&victim, &path).is_ok());
+        assert!(
+            b.load_entries().is_err(),
+            "load_entries must refuse symlink"
+        );
+        assert!(
+            b.append("2026-12-17T00:00:01Z", "action:bad", json!({}))
+                .is_err(),
+            "append must refuse symlink"
+        );
+        assert_eq!(std::fs::read(&victim).ok().as_deref(), Some(&b"keep\n"[..]));
     }
 }

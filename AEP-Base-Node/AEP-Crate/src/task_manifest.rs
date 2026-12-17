@@ -10,8 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tracing::warn;
+
+/// Default periodic refresh interval when `.reload-stamp` has not changed (seconds).
+pub const DEFAULT_RELOAD_INTERVAL_SECS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,10 +49,11 @@ pub struct TaskManifestV1 {
 pub struct ManifestRegistry {
     dir: PathBuf,
     strict: bool,
-    cache: HashMap<String, TaskManifestV1>,
+    cache: Arc<HashMap<String, TaskManifestV1>>,
     last_reload: Option<Instant>,
     reload_interval: Duration,
     last_stamp_mtime: Option<SystemTime>,
+    reload_count: u64,
 }
 
 impl ManifestRegistry {
@@ -57,18 +62,24 @@ impl ManifestRegistry {
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .map(Duration::from_secs)
-            .unwrap_or(Duration::ZERO)
+            .unwrap_or_else(|| Duration::from_secs(DEFAULT_RELOAD_INTERVAL_SECS))
     }
 
     /// Construct with explicit directory and strict flag (tests + controlled embeds).
     pub fn new(dir: PathBuf, strict: bool) -> Self {
+        Self::with_reload_interval(dir, strict, Self::reload_interval_from_env())
+    }
+
+    /// Construct with an explicit reload interval (used by tests and embedded callers).
+    pub fn with_reload_interval(dir: PathBuf, strict: bool, reload_interval: Duration) -> Self {
         let mut reg = Self {
             dir,
             strict,
-            cache: HashMap::new(),
+            cache: Arc::new(HashMap::new()),
             last_reload: None,
-            reload_interval: Self::reload_interval_from_env(),
+            reload_interval,
             last_stamp_mtime: None,
+            reload_count: 0,
         };
         reg.reload();
         reg
@@ -97,9 +108,23 @@ impl ManifestRegistry {
         self.strict
     }
 
-    fn stamp_mtime(&self) -> Option<SystemTime> {
-        let path = self.dir.join(".reload-stamp");
+    /// Total number of full directory reloads completed by this registry.
+    pub fn reload_count(&self) -> u64 {
+        self.reload_count
+    }
+
+    /// Clone the current immutable manifest snapshot for lock-free reads.
+    pub fn snapshot(&self) -> Arc<HashMap<String, TaskManifestV1>> {
+        Arc::clone(&self.cache)
+    }
+
+    fn stamp_mtime_in(dir: &Path) -> Option<SystemTime> {
+        let path = dir.join(".reload-stamp");
         fs::metadata(&path).ok().and_then(|m| m.modified().ok())
+    }
+
+    fn stamp_mtime(&self) -> Option<SystemTime> {
+        Self::stamp_mtime_in(&self.dir)
     }
 
     pub fn touch_reload_stamp(dir: &Path) -> std::io::Result<()> {
@@ -112,44 +137,33 @@ impl ManifestRegistry {
         fs::write(&path, format!("{now_ns}\n"))
     }
 
-    fn stamp_changed(&mut self) -> bool {
-        let Some(mtime) = self.stamp_mtime() else {
+    fn is_stale_now(&self) -> bool {
+        let Some(last) = self.last_reload else {
             return true;
         };
-        if self.last_stamp_mtime != Some(mtime) {
-            self.last_stamp_mtime = Some(mtime);
+        let mtime = self.stamp_mtime();
+        if mtime != self.last_stamp_mtime {
             return true;
         }
-        false
+        self.reload_interval.is_zero() || last.elapsed() >= self.reload_interval
     }
 
-    pub fn reload_if_stale(&mut self) {
-        if self.stamp_changed() {
-            self.reload();
-            return;
-        }
-        if self.reload_interval.is_zero() {
-            self.reload();
-            return;
-        }
-        if self
-            .last_reload
-            .is_some_and(|t| t.elapsed() < self.reload_interval)
-        {
-            return;
-        }
-        self.reload();
+    /// Return the manifest directory when a reload is due so callers can read disk
+    /// without holding the `ManifestRegistry` mutex, then commit via [`apply_snapshot`].
+    pub fn prepare_reload(&self) -> Option<PathBuf> {
+        self.is_stale_now().then(|| self.dir.clone())
     }
 
-    pub fn reload(&mut self) {
-        self.cache.clear();
-        self.last_reload = Some(Instant::now());
-        self.last_stamp_mtime = self.stamp_mtime();
-        if !self.dir.is_dir() {
-            return;
+    /// Read and parse all manifest JSON files from `dir` without acquiring any registry lock.
+    pub fn read_dir_snapshot(dir: &Path) -> (HashMap<String, TaskManifestV1>, Option<SystemTime>) {
+        let stamp = Self::stamp_mtime_in(dir);
+        let mut map = HashMap::new();
+        if !dir.is_dir() {
+            return (map, stamp);
         }
-        let entries = fs::read_dir(&self.dir).ok();
-        let Some(entries) = entries else { return };
+        let Some(entries) = fs::read_dir(dir).ok() else {
+            return (map, stamp);
+        };
         let mut paths: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
@@ -166,7 +180,7 @@ impl ManifestRegistry {
             };
             match serde_json::from_str::<TaskManifestV1>(&text) {
                 Ok(m) => {
-                    if self.cache.contains_key(&m.agent_id) {
+                    if map.contains_key(&m.agent_id) {
                         warn!(
                             agent_id = %m.agent_id,
                             path = %path.display(),
@@ -174,13 +188,38 @@ impl ManifestRegistry {
                         );
                         continue;
                     }
-                    self.cache.insert(m.agent_id.clone(), m);
+                    map.insert(m.agent_id.clone(), m);
                 }
                 Err(e) => {
                     warn!(path = %path.display(), error = %e, "task manifest parse failed");
                 }
             }
         }
+        (map, stamp)
+    }
+
+    /// Atomically swap a freshly read manifest snapshot into the registry cache.
+    pub fn apply_snapshot(
+        &mut self,
+        map: HashMap<String, TaskManifestV1>,
+        stamp: Option<SystemTime>,
+    ) {
+        self.cache = Arc::new(map);
+        self.last_reload = Some(Instant::now());
+        self.last_stamp_mtime = stamp;
+        self.reload_count = self.reload_count.saturating_add(1);
+    }
+
+    pub fn reload_if_stale(&mut self) {
+        if let Some(dir) = self.prepare_reload() {
+            let (map, stamp) = Self::read_dir_snapshot(&dir);
+            self.apply_snapshot(map, stamp);
+        }
+    }
+
+    pub fn reload(&mut self) {
+        let (map, stamp) = Self::read_dir_snapshot(&self.dir);
+        self.apply_snapshot(map, stamp);
     }
 
     pub fn signer_public_hex(&self, agent_id: &str) -> Option<String> {
@@ -412,5 +451,35 @@ mod tests {
         assert!(reg.strict(), "from_env must always be strict");
         std::env::remove_var("AEP_DOCK_STRICT_IDENTITY");
         std::env::remove_var("AEP_TASK_MANIFEST_DIR");
+    }
+
+    #[test]
+    fn aep_perf_001_unchanged_100_frames_single_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(dir.path(), &sample_manifest("AG-PERF", false, Some("s1")));
+        let mut reg = ManifestRegistry::new(dir.path().to_path_buf(), true);
+        let fault = std::env::var("AEP_PERF001_FAULT").ok().as_deref() == Some("1");
+        let interval = std::hint::black_box(DEFAULT_RELOAD_INTERVAL_SECS);
+        if fault {
+            assert_eq!(interval, 0, "fault: forced zero reload interval");
+        }
+        assert!(interval > 0);
+        for _ in 0..100 {
+            reg.reload_if_stale();
+        }
+        assert_eq!(
+            reg.reload_count(),
+            1,
+            "100 unchanged frames must load manifests once"
+        );
+        assert!(reg.snapshot().contains_key("AG-PERF"));
+        std::thread::sleep(Duration::from_millis(15));
+        ManifestRegistry::touch_reload_stamp(dir.path()).expect("touch stamp");
+        reg.reload_if_stale();
+        assert_eq!(
+            reg.reload_count(),
+            2,
+            "touching .reload-stamp must trigger reload"
+        );
     }
 }

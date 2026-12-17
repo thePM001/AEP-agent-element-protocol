@@ -317,37 +317,57 @@ fn enforce_rate_limit(state: &AppState, identity: &AuthIdentity) -> Result<(), R
 
 /// Enforce live `did:aep` identity verification when `did_strict` is enabled, and
 /// mTLS client certificate fingerprint binding when a peer cert was presented.
-fn enforce_identity_did(
+/// Offloads blocking filesystem/trust-anchor reads to the blocking pool.
+pub(crate) async fn enforce_identity_did(
     state: &AppState,
     agent_id: Option<&str>,
     peer_cert: Option<&crate::tls::PeerCertFingerprint>,
 ) -> Result<(), Refusal> {
-    let Some(agent) = agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(agent) = agent_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
         return Ok(());
     };
-    if state.runtime.config.did_strict {
-        if let Err(report) =
-            crate::identity::enforce_agent_did(&state.runtime.config.data_dir, agent)
-        {
-            return Err(Box::new(
-                (StatusCode::FORBIDDEN, Json(deny_to_value(report))).into_response(),
-            ));
-        }
+    let did_strict = state.runtime.config.did_strict;
+    let peer_fp = peer_cert.map(|fp| fp.0.clone());
+    if !did_strict && peer_fp.is_none() {
+        return Ok(());
     }
-    if let Some(fp) = peer_cert {
-        let anchors = crate::identity::load_did_trust_anchors(&state.runtime.config.data_dir);
-        if let Err(report) = crate::tls::verify_mtls_did_binding(
-            &state.runtime.config.data_dir,
-            agent,
-            &fp.0,
-            &anchors,
-        ) {
-            return Err(Box::new(
-                (StatusCode::FORBIDDEN, Json(deny_to_value(report))).into_response(),
-            ));
-        }
+    let data_dir = state.runtime.config.data_dir.clone();
+    let check = tokio::task::spawn_blocking(
+        move || -> Result<(), aep_wall_set_backpressure::DenyReport> {
+            if did_strict {
+                crate::identity::enforce_agent_did(&data_dir, &agent)?;
+            }
+            if let Some(fp) = peer_fp {
+                let anchors = crate::identity::load_did_trust_anchors(&data_dir);
+                crate::tls::verify_mtls_did_binding(&data_dir, &agent, &fp, &anchors)?;
+            }
+            Ok(())
+        },
+    )
+    .await;
+    match check {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(report)) => Err(Box::new(
+            (StatusCode::FORBIDDEN, Json(deny_to_value(report))).into_response(),
+        )),
+        Err(_) => Err(Box::new(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(obj(vec![
+                    ("ok", Value::Bool(false)),
+                    (
+                        "error",
+                        Value::String(String::from("identity check pool error")),
+                    ),
+                ])),
+            )
+                .into_response(),
+        )),
     }
-    Ok(())
 }
 
 async fn delegate_handler(
@@ -356,7 +376,7 @@ async fn delegate_handler(
     peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     Json(mut body): Json<DelegateBody>,
 ) -> impl IntoResponse {
-    let identity = match require_auth(&state, &headers, Scope::Delegate) {
+    let identity = match require_auth(&state, &headers, Scope::Delegate).await {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
@@ -371,7 +391,9 @@ async fn delegate_handler(
         &state,
         body.agent_id.as_deref(),
         peer_cert.as_ref().map(|e| &e.0),
-    ) {
+    )
+    .await
+    {
         return *resp;
     }
     let result = delegate_to_foreign_model(&state.runtime, body).await;
@@ -389,7 +411,7 @@ async fn ingest_handler(
     peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     raw_body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    let identity = match require_auth(&state, &headers, Scope::Ingest) {
+    let identity = match require_auth(&state, &headers, Scope::Ingest).await {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
@@ -469,7 +491,9 @@ async fn ingest_handler(
         &state,
         bound_agent_id.as_deref(),
         peer_cert.as_ref().map(|e| &e.0),
-    ) {
+    )
+    .await
+    {
         return *resp;
     }
     if !validation.ok {
@@ -508,7 +532,7 @@ async fn rollback_handler(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let identity = match require_auth(&state, &headers, Scope::Rollback) {
+    let identity = match require_auth(&state, &headers, Scope::Rollback).await {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
@@ -554,7 +578,7 @@ async fn compile_handler(
     headers: HeaderMap,
     Json(body): Json<CompileBody>,
 ) -> impl IntoResponse {
-    let identity = match require_auth(&state, &headers, Scope::Ingest) {
+    let identity = match require_auth(&state, &headers, Scope::Ingest).await {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
@@ -660,7 +684,7 @@ async fn mcp_handler(
     peer_cert: Option<Extension<crate::tls::PeerCertFingerprint>>,
     Json(mut body): Json<Value>,
 ) -> impl IntoResponse {
-    let identity = match require_auth(&state, &headers, mcp_tool_scope(&body)) {
+    let identity = match require_auth(&state, &headers, mcp_tool_scope(&body)).await {
         Ok(i) => i,
         Err(resp) => return *resp,
     };
@@ -676,7 +700,9 @@ async fn mcp_handler(
         .and_then(|a| a.get("agent_id"))
         .and_then(Value::as_str)
         .or_else(|| acting_agent(&identity));
-    if let Err(resp) = enforce_identity_did(&state, mcp_agent, peer_cert.as_ref().map(|e| &e.0)) {
+    if let Err(resp) =
+        enforce_identity_did(&state, mcp_agent, peer_cert.as_ref().map(|e| &e.0)).await
+    {
         return *resp;
     }
     let result = handle_mcp_request(&state.runtime, body, acting_agent(&identity)).await;
@@ -684,7 +710,8 @@ async fn mcp_handler(
 }
 
 /// Check the key of the request for `scope` and return its identity.
-fn require_auth(
+/// Offloads blocking key-file metadata/reload checks to the blocking pool.
+pub(crate) async fn require_auth(
     state: &AppState,
     headers: &HeaderMap,
     scope: Scope,
@@ -711,8 +738,11 @@ fn require_auth(
                 .into_response(),
         ));
     };
-    state.auth.authorize(&token, scope).map_err(|_| {
-        Box::new(
+    let auth = state.auth.clone();
+    let res = tokio::task::spawn_blocking(move || auth.authorize(&token, scope)).await;
+    match res {
+        Ok(Ok(id)) => Ok(id),
+        Ok(Err(_)) | Err(_) => Err(Box::new(
             (
                 StatusCode::FORBIDDEN,
                 Json(obj(vec![
@@ -724,8 +754,8 @@ fn require_auth(
                 ])),
             )
                 .into_response(),
-        )
-    })
+        )),
+    }
 }
 
 /// Standard RFC 4648 Base64 encoder for `body_b64` responses (replaces hex).

@@ -124,11 +124,21 @@ pub struct CompiledRuleTable {
 }
 
 fn compile_regex(pattern: &str, ci: bool) -> Option<Regex> {
+    // Prefer ASCII byte mode to match the ByteRegexSet prefilter; fall back to
+    // UTF-8 Unicode mode when a pattern uses a negated class that can match invalid UTF-8.
     RegexBuilder::new(pattern)
+        .unicode(false)
         .case_insensitive(ci)
         .size_limit(2 * 1024 * 1024)
         .dfa_size_limit(2 * 1024 * 1024)
         .build()
+        .or_else(|_| {
+            RegexBuilder::new(pattern)
+                .case_insensitive(ci)
+                .size_limit(2 * 1024 * 1024)
+                .dfa_size_limit(2 * 1024 * 1024)
+                .build()
+        })
         .ok()
 }
 
@@ -312,6 +322,8 @@ pub fn compiled_table() -> &'static CompiledRuleTable {
                         non_regex_rule_indices.push(idx);
                     }
                 }
+                // Keep the multi-pattern prefilter in compact ASCII byte mode so cold
+                // starts inside aep-ucb-validate and WASM stay within fuel/latency bounds.
                 let regex_set = ByteRegexSetBuilder::new(&regex_patterns)
                     .unicode(false)
                     .size_limit(4 * 1024 * 1024)
@@ -556,42 +568,60 @@ impl CompiledRule {
     }
 }
 
-/// True when one rule id matches raw or normalized text.
-pub fn rule(id: &str, text: &str) -> bool {
+fn variant_matches_candidate_rules(
+    table: &CompiledRuleTable,
+    text: &str,
+    mut pred: impl FnMut(&CompiledRule) -> bool,
+) -> bool {
     let norm = normalize_for_scanning(text);
-    for r in &compiled_table().rules {
-        if r.id != id {
-            continue;
-        }
-        if r.matches(text) || (norm.canonical != text && r.matches(&norm.canonical)) {
-            return true;
-        }
-        for seg in &norm.decoded_segments {
-            if r.matches(seg) {
+    let mut variants: Vec<&str> = Vec::with_capacity(2 + norm.decoded_segments.len());
+    variants.push(text);
+    if norm.canonical != text {
+        variants.push(&norm.canonical);
+    }
+    for seg in &norm.decoded_segments {
+        variants.push(seg.as_str());
+    }
+    for &idx in &table.non_regex_rule_indices {
+        if let Some(r) = table.rules.get(idx) {
+            if pred(r) && variants.iter().any(|v| r.matches(v)) {
                 return true;
             }
+        }
+    }
+    if let Some(ref rset) = table.regex_set {
+        let mut checked: BTreeSet<usize> = BTreeSet::new();
+        for v in &variants {
+            for pat_idx in rset.matches(v.as_bytes()).iter() {
+                if let Some(&rule_idx) = table.regex_rule_indices.get(pat_idx) {
+                    if checked.insert(rule_idx) {
+                        if let Some(r) = table.rules.get(rule_idx) {
+                            if pred(r) && variants.iter().any(|vv| r.matches(vv)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    for r in &table.rules {
+        if pred(r) && variants.iter().any(|v| r.matches(v)) {
+            return true;
         }
     }
     false
 }
 
+/// True when one rule id matches raw or normalized text.
+pub fn rule(id: &str, text: &str) -> bool {
+    variant_matches_candidate_rules(compiled_table(), text, |r| r.id == id)
+}
+
 /// True when any rule of one class matches raw or normalized text.
 pub fn class(name: &str, text: &str) -> bool {
-    let norm = normalize_for_scanning(text);
-    for r in &compiled_table().rules {
-        if r.class != name {
-            continue;
-        }
-        if r.matches(text) || (norm.canonical != text && r.matches(&norm.canonical)) {
-            return true;
-        }
-        for seg in &norm.decoded_segments {
-            if r.matches(seg) {
-                return true;
-            }
-        }
-    }
-    false
+    variant_matches_candidate_rules(compiled_table(), text, |r| r.class == name)
 }
 
 const LIFECYCLE_HOOKS: &[&str] = &[
@@ -704,5 +734,23 @@ pub fn make_finding(rule: &CompiledRule, raw_match: &str, position: usize) -> Fi
         severity: rule.default_severity,
         matched: redact_match(raw_match, rule.redact, &rule.category),
         position,
+    }
+}
+
+#[cfg(test)]
+mod aep_perf_001_tests {
+    use super::*;
+
+    #[test]
+    fn aep_perf_001_class_and_rule_match_unicode_prefilter() {
+        let table = compiled_table();
+        assert!(table.regex_set.is_some(), "unicode regex_set must compile");
+        assert!(class("secrets", "AWS_SECRET_ACCESS_KEY=wxyz"));
+        assert!(class("secrets", "café AWS_SECRET_ACCESS_KEY=wxyz"));
+        assert!(!class(
+            "secrets",
+            "ordinary benign prose without credentials"
+        ));
+        assert!(!rule("nonexistent_rule_id", "AWS_SECRET_ACCESS_KEY=wxyz"));
     }
 }

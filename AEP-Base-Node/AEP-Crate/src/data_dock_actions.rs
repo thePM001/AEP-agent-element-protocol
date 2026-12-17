@@ -19,18 +19,6 @@ pub(super) fn wire_to_port(wire: &DockingPortWire) -> DockingPort {
     }
 }
 
-pub(super) fn db_path_from_runtime(runtime: &DockingRuntime) -> Result<PathBuf, String> {
-    let db = runtime
-        .record
-        .db
-        .lock()
-        .map_err(|_| String::from("db lock poisoned"))?;
-    Ok(db
-        .path()
-        .map(PathBuf::from)
-        .unwrap_or_else(default_lattice_db_path))
-}
-
 pub(super) fn signer_public_hex(
     runtime: &DockingRuntime,
     agent_id: &str,
@@ -173,28 +161,53 @@ pub(super) async fn submit_action(
                     json!({ "ok": false, "error": detail }),
                 ));
             }
-            let db_path = db_path_from_runtime(&rt_build).map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "ok": false, "error": error }),
-                )
-            })?;
-            let contracts = rt_build.admit.contracts.lock().map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "ok": false, "error": "contracts lock poisoned" }),
-                )
-            })?;
-            let frame =
-                build_transport_frame(&input_for_build, &contracts, &db_path).map_err(|e| {
+            let contract_active = {
+                let contracts = rt_build.admit.contracts.lock().map_err(|_| {
                     (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        json!({
-                            "ok": false,
-                            "error": e.to_string()
-                        }),
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "ok": false, "error": "contracts lock poisoned" }),
                     )
                 })?;
+                contracts.is_active(&input_for_build.contract_id)
+            };
+            if !contract_active {
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({
+                        "ok": false,
+                        "error": format!("contract inactive: {}", input_for_build.contract_id)
+                    }),
+                ));
+            }
+            let sign = {
+                let store = rt_build.keys.agent_sign_keys.lock().map_err(|_| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "ok": false, "error": "agent_sign_keys lock poisoned" }),
+                    )
+                })?;
+                store.get(&input_for_build.agent_id).map_err(|e| {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        json!({ "ok": false, "error": e.to_string() }),
+                    )
+                })?
+            };
+            // Contracts lock is released before ML-KEM/ML-DSA sealing; reuse in-memory keys.
+            let frame = crate::lattice_log::build_transport_frame_with_keys(
+                &input_for_build,
+                &rt_build.keys.dock_kem.public,
+                &sign,
+            )
+            .map_err(|e| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({
+                        "ok": false,
+                        "error": e.to_string()
+                    }),
+                )
+            })?;
             Ok((signer, frame))
         },
     )
@@ -254,12 +267,16 @@ pub(super) async fn submit_action(
         }
     };
     let rt_rows = runtime.clone();
-    let rows_res = match tokio::task::spawn_blocking(move || read_public_rows(&rt_rows, 500)).await
+    let digest_for_lookup = digest.clone();
+    let row_res = match tokio::task::spawn_blocking(move || {
+        read_public_row_by_digest(&rt_rows, &digest_for_lookup)
+    })
+    .await
     {
         Ok(res) => res,
         Err(e) => Err(format!("blocking pool error: {e}")),
     };
-    let rows = match rows_res {
+    let found = match row_res {
         Ok(r) => r,
         Err(error) => {
             return Err((
@@ -268,7 +285,7 @@ pub(super) async fn submit_action(
             ));
         }
     };
-    if let Some(row) = rows.into_iter().find(|r| r.frame_digest == digest) {
+    if let Some(row) = found {
         return Ok(row);
     }
     Ok(DataDockLedgerRow {
@@ -293,21 +310,34 @@ pub(super) async fn wait_for_admit(
         return first;
     };
     let deadline = tokio::time::Instant::now() + Duration::from_millis((3 * PULSE_MS as u64) + 250);
-    let line = json!({ "collect": digest }).to_string();
+    let mut settle_rx = runtime.record.settle_notify.subscribe();
+    let mut stop_rx = runtime.io.stop.subscribe();
     loop {
-        let rt = runtime.clone();
-        let l = line.clone();
-        if tokio::time::Instant::now() >= deadline {
-            return on_blocking_pool(move || {
-                process_request(&rt, &DockingPort::ValidationEngine, &l)
-            })
-            .await;
+        let now = tokio::time::Instant::now();
+        if runtime.is_stopping() || now >= deadline {
+            let rt = runtime.clone();
+            let d = digest.clone();
+            return on_blocking_pool(move || crate::docking::collect_applied(&rt, &d)).await;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        let next_ms = crate::docking::pulse_next_wake_ms_async(runtime)
+            .await
+            .map(|ms| ms.clamp(10, PULSE_MS as u64))
+            .unwrap_or(50);
+        let wake_at = (now + Duration::from_millis(next_ms)).min(deadline);
+        tokio::select! {
+            biased;
+            _ = async { let _ = stop_rx.wait_for(|v| *v).await; } => {
+                let rt = runtime.clone();
+                let d = digest.clone();
+                return on_blocking_pool(move || crate::docking::collect_applied(&rt, &d)).await;
+            }
+            _ = settle_rx.changed() => {}
+            _ = tokio::time::sleep_until(wake_at) => {}
+        }
         // A collect beats first, so a capsule that became ready is applied by this call.
-        let resp =
-            on_blocking_pool(move || process_request(&rt, &DockingPort::ValidationEngine, &l))
-                .await;
+        let rt = runtime.clone();
+        let d = digest.clone();
+        let resp = on_blocking_pool(move || crate::docking::collect_applied(&rt, &d)).await;
         if resp.pending != Some(true) {
             return resp;
         }

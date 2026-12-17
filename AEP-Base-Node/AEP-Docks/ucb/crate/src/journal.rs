@@ -21,6 +21,8 @@ const JOURNAL_KEY_FILE: &str = ".ucb-journal.key";
 const REPLAY_LOG_FILE: &str = "ucb-replay-window.log";
 /// Bounded persistent replay window capacity.
 pub const MAX_REPLAY_ENTRIES: usize = 10_000;
+/// Default maximum number of rotated journal segments retained on disk.
+pub const DEFAULT_MAX_ROTATED_SEGMENTS: usize = 16;
 
 static ROTATION_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -61,19 +63,22 @@ struct FileStamp {
 #[derive(Debug, Default)]
 struct TailCache {
     initialized: bool,
+    chain_verified: bool,
     last_digest: Option<String>,
-    /// Carried across rotation so the first record of the new segment links back
-    /// to the tail of the rotated segment.
     pending_segment_anchor: Option<String>,
     stamp: Option<FileStamp>,
+    rotated_stamps: Vec<(String, Option<FileStamp>)>,
 }
 
+#[derive(Clone)]
 pub struct DiffJournal {
     path: PathBuf,
-    hmac_key: [u8; 32],
-    lock: Mutex<()>,
-    tail: StdMutex<TailCache>,
+    hmac_key: Arc<Zeroizing<[u8; 32]>>,
+    lock: Arc<Mutex<()>>,
+    tail: Arc<StdMutex<TailCache>>,
     max_bytes: usize,
+    max_rotated_segments: usize,
+    full_verify_count: Arc<AtomicU64>,
 }
 
 impl DiffJournal {
@@ -82,14 +87,30 @@ impl DiffJournal {
     }
 
     pub fn with_max_bytes(data_dir: &Path, max_bytes: usize) -> Self {
-        let hmac_key = load_or_create_journal_key(data_dir);
+        let cap = std::env::var("UCB_JOURNAL_MAX_SEGMENTS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(DEFAULT_MAX_ROTATED_SEGMENTS);
+        Self::with_limits(data_dir, max_bytes, cap)
+    }
+
+    pub fn with_limits(data_dir: &Path, max_bytes: usize, max_rotated_segments: usize) -> Self {
+        let hmac_key = Arc::new(Zeroizing::new(load_or_create_journal_key(data_dir)));
         Self {
             path: data_dir.join(JOURNAL_FILE),
             hmac_key,
-            lock: Mutex::new(()),
-            tail: StdMutex::new(TailCache::default()),
+            lock: Arc::new(Mutex::new(())),
+            tail: Arc::new(StdMutex::new(TailCache::default())),
             max_bytes,
+            max_rotated_segments: max_rotated_segments.max(1),
+            full_verify_count: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Number of full-history `verify_chain` passes executed by this handle.
+    pub fn full_verify_count(&self) -> u64 {
+        self.full_verify_count.load(Ordering::Relaxed)
     }
 
     pub fn path(&self) -> &Path {
@@ -151,9 +172,11 @@ impl DiffJournal {
                     self.path
                         .with_file_name(format!("{}-{}-{seq}", JOURNAL_FILE, now_ms()));
                 fs::rename(&self.path, &rotated)?;
+                self.prune_rotated_segments();
                 sync_parent_dir(&self.path);
                 cache.pending_segment_anchor = cache.last_digest.clone();
                 cache.stamp = None;
+                cache.rotated_stamps = self.rotated_segment_stamps();
             }
         }
 
@@ -165,9 +188,14 @@ impl DiffJournal {
         let diff_id = format!("ucb-diff-{}-{}", now_ms(), rand_suffix());
         let payload = snapshot_from_record(&record);
         let prev_opt = cache.last_digest.as_deref();
-        let chained =
-            chain_append_keyed(&self.hmac_key, prev_opt, &diff_id, &operation, payload)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        let chained = chain_append_keyed(
+            self.hmac_key.as_slice(),
+            prev_opt,
+            &diff_id,
+            &operation,
+            payload,
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
         let segment_anchor = if cache.stamp.is_none() {
             cache.pending_segment_anchor.clone()
         } else {
@@ -213,6 +241,7 @@ impl DiffJournal {
         cache.last_digest = Some(chained.record_digest);
         cache.pending_segment_anchor = None;
         cache.stamp = file_stamp_from_meta(&file.metadata()?);
+        cache.rotated_stamps = self.rotated_segment_stamps();
         Ok(entry)
     }
 
@@ -237,13 +266,17 @@ impl DiffJournal {
     /// Verify the node-keyed HMAC-SHA256 chain across all rotated segments and the
     /// active segment in chronological order.
     pub fn verify_chain(&self) -> Result<(), String> {
+        self.full_verify_count.fetch_add(1, Ordering::Relaxed);
         let mut expected_prev: Option<String> = None;
         for seg in self.rotated_segments() {
             let entries = read_entries_checked(&seg)?;
             if entries.is_empty() {
                 continue;
             }
-            verify_segment(&self.hmac_key, expected_prev.as_deref(), &entries)?;
+            let initial = expected_prev
+                .as_deref()
+                .or_else(|| entries[0].prev_segment_digest.as_deref());
+            verify_segment(&self.hmac_key, initial, &entries)?;
             expected_prev = entries.last().map(|r| r.record_digest.clone());
         }
         let active = read_entries_checked(&self.path)?;
@@ -253,6 +286,22 @@ impl DiffJournal {
                 .or_else(|| active[0].prev_segment_digest.as_deref());
             verify_segment(&self.hmac_key, initial, &active)?;
         }
+        Ok(())
+    }
+
+    /// Verify chain using cached stamps; runs `verify_chain` on startup or metadata change.
+    pub fn verify_chain_cached(&self) -> Result<(), String> {
+        let (disk_stamp, rot_stamps) = (read_file_stamp(&self.path), self.rotated_segment_stamps());
+        let cache = self.tail.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.chain_verified && cache.stamp == disk_stamp && cache.rotated_stamps == rot_stamps {
+            return Ok(());
+        }
+        drop(cache);
+        self.verify_chain()?;
+        let mut cache = self.tail.lock().unwrap_or_else(|p| p.into_inner());
+        cache.chain_verified = true;
+        cache.stamp = disk_stamp;
+        cache.rotated_stamps = rot_stamps;
         Ok(())
     }
 
@@ -355,6 +404,8 @@ impl DiffJournal {
             None
         };
         cache.stamp = read_file_stamp(&self.path);
+        cache.rotated_stamps = self.rotated_segment_stamps();
+        cache.chain_verified = true;
         cache.initialized = true;
         Ok(last)
     }
@@ -392,6 +443,28 @@ impl DiffJournal {
             .collect();
         out.sort_by_key(|(ts, seq, _)| (*ts, *seq));
         out.into_iter().map(|(_, _, p)| p).collect()
+    }
+
+    fn rotated_segment_stamps(&self) -> Vec<(String, Option<FileStamp>)> {
+        let mut out = Vec::new();
+        for p in self.rotated_segments() {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.push((name, read_file_stamp(&p)));
+        }
+        out
+    }
+
+    fn prune_rotated_segments(&self) {
+        let segs = self.rotated_segments();
+        for old in segs
+            .iter()
+            .take(segs.len().saturating_sub(self.max_rotated_segments))
+        {
+            let _ = fs::remove_file(old);
+        }
     }
 
     fn latest_rotated_tail_digest(&self) -> Option<String> {
@@ -1081,5 +1154,54 @@ mod tests {
         assert!(err.contains("corrupt diff journal line"), "{err}");
         let append_err = j.append(sample(2)).unwrap_err();
         assert!(append_err.to_string().contains("corrupt diff journal line"));
+    }
+
+    #[test]
+    fn aep_perf_001_cached_verify_tamper_and_segment_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = DiffJournal::with_limits(dir.path(), 256, 3);
+        let _a = j.append(sample(1)).unwrap();
+        let fault = std::env::var("AEP_PERF001_FAULT").ok().as_deref() == Some("1");
+        for _ in 0..10 {
+            j.verify_chain_cached().expect("cached verify ok");
+            if fault {
+                assert!(
+                    j.full_verify_count() == 0,
+                    "fault: forced full verify regression check"
+                );
+            }
+        }
+        assert_eq!(
+            j.full_verify_count(),
+            1,
+            "10 cached checks must run 1 full verify"
+        );
+
+        // Trigger multiple rotations and confirm retained rotated segment cap holds.
+        for i in 2..=18 {
+            let mut rec = sample(i);
+            rec["payload"] = Value::String("x".repeat(220));
+            let _ = j.append(rec).unwrap();
+        }
+        let rotated = j.rotated_segments();
+        assert!(
+            !rotated.is_empty() && rotated.len() <= 3,
+            "rotated segments must stay bounded at <= 3, got {}",
+            rotated.len()
+        );
+        j.verify_chain().expect("capped chain remains verifiable");
+        let before = j.full_verify_count();
+        j.verify_chain_cached()
+            .expect("post-rotation cached verify");
+        assert!(j.full_verify_count() <= before + 1);
+
+        // Tamper the active segment: cached verify must detect stamp change and deny.
+        let mut raw = std::fs::read_to_string(j.path()).unwrap();
+        raw.push_str("{\"tampered\":true}\n");
+        std::fs::write(j.path(), raw).unwrap();
+        assert!(
+            j.verify_chain_cached().is_err(),
+            "tampered active segment must deny"
+        );
     }
 }

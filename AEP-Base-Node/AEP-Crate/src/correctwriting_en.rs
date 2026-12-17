@@ -135,59 +135,50 @@ pub fn fix_writing_prose_line(line: &str) -> String {
         return line.to_string();
     }
     let mut out = line.to_string();
-    for ch in [
-        '\u{2014}', '\u{2013}', '\u{2015}', '\u{2e3a}', '\u{2e3b}', '\u{2212}',
+    if !out.is_ascii() {
+        for ch in [
+            '\u{2014}', '\u{2013}', '\u{2015}', '\u{2e3a}', '\u{2e3b}', '\u{2212}',
+        ] {
+            if out.contains(ch) {
+                out = out.replace(ch, dash_replacement(ch));
+            }
+        }
+        for ch in ['\u{2500}', '\u{2501}'] {
+            if out.contains(ch) {
+                out = out.replace(ch, "-");
+            }
+        }
+    }
+    for (pat, rep) in [
+        (", and ", " and "),
+        (", or ", " or "),
+        (" ,", ","),
+        (" ;", ";"),
+        (" ::", "::"),
     ] {
-        if out.contains(ch) {
-            out = out.replace(ch, dash_replacement(ch));
+        if out.contains(pat) {
+            out = out.replace(pat, rep);
         }
     }
-    for ch in ['\u{2500}', '\u{2501}'] {
-        if out.contains(ch) {
-            out = out.replace(ch, "-");
-        }
+    let has_spaced = out
+        .bytes()
+        .any(|b| matches!(b, b'?' | b'!' | b'[' | b']' | b'(' | b')'))
+        || (!out.is_ascii() && (out.contains('\u{FF1F}') || out.contains('\u{FF01}')));
+    if !has_spaced {
+        return out;
     }
-    out = out.replace(", and ", " and ");
-    out = out.replace(", or ", " or ");
-    out = out.replace(" ,", ",");
-    out = out.replace(" ;", ";");
-    out = out.replace(" ::", "::");
-    let mut prefixed = String::new();
-    let pre_chars: Vec<char> = out.chars().collect();
-    let pre_mask = protected_writing_token_mask(&pre_chars);
-    for i in 0..pre_chars.len() {
-        let ch = pre_chars[i];
-        if is_spaced_sign(ch) && i > 0 && pre_chars[i - 1].is_ascii_alphanumeric() && !pre_mask[i] {
-            prefixed.push(' ');
-        }
-        prefixed.push(ch);
-    }
-    out = prefixed;
-    let mut fixed = String::new();
     let chars: Vec<char> = out.chars().collect();
     let mask = protected_writing_token_mask(&chars);
-    let mut i = 0;
-    while i < chars.len() {
+    let mut fixed = String::with_capacity(out.len() + 8);
+    for i in 0..chars.len() {
         let ch = chars[i];
         if mask[i] {
             fixed.push(ch);
-            i += 1;
             continue;
         }
-        if is_spaced_sign(ch)
-            && i + 1 < chars.len()
-            && chars[i + 1].is_ascii_alphanumeric()
-            && !skip_spaced_sign_after_context(&chars, i)
-        {
-            let normalized = match ch {
-                '\u{FF1F}' => '?',
-                '\u{FF01}' => '!',
-                other => other,
-            };
-            fixed.push(normalized);
+        let spaced = is_spaced_sign(ch);
+        if spaced && i > 0 && chars[i - 1].is_ascii_alphanumeric() {
             fixed.push(' ');
-            i += 1;
-            continue;
         }
         let normalized = match ch {
             '\u{FF1F}' => '?',
@@ -195,7 +186,13 @@ pub fn fix_writing_prose_line(line: &str) -> String {
             other => other,
         };
         fixed.push(normalized);
-        i += 1;
+        if spaced
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_alphanumeric()
+            && !skip_spaced_sign_after_context(&chars, i)
+        {
+            fixed.push(' ');
+        }
     }
     fixed
 }

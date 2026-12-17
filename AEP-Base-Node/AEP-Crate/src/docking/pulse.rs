@@ -40,6 +40,7 @@ const HELD_DIGEST_PRUNE_MARGIN_SECS: u64 = 60;
 pub(crate) struct HeldCapsule {
     pub(crate) frame: LatticeChannelFrame,
     pub(crate) plaintext: Vec<u8>,
+    pub(crate) parsed_plaintext: Option<Arc<serde_json::Value>>,
     pub(crate) expected_port: DockingPort,
     /// AgentMesh column of the ledger row: the certificate the peer presented, or none.
     pub(crate) mesh: aep_agentmesh::LedgerMeshRecord,
@@ -324,9 +325,18 @@ impl DockingRuntime {
 }
 
 /// Strictly standardized on `_sequenceNumber` (matching `live-entry`).
-fn sequence_from_plaintext(plaintext: &[u8]) -> i64 {
-    serde_json::from_slice::<serde_json::Value>(plaintext)
-        .ok()
+fn sequence_from_value(value: Option<&serde_json::Value>) -> i64 {
+    value
+        .and_then(|v| v.get("_sequenceNumber").and_then(|x| x.as_i64()))
+        .unwrap_or(0)
+}
+
+/// Strictly standardized on `_sequenceNumber` for callers holding raw plaintext bytes.
+#[allow(dead_code)]
+pub(crate) fn sequence_from_plaintext(plaintext: &[u8]) -> i64 {
+    let parsed = serde_json::from_slice::<serde_json::Value>(plaintext).ok();
+    parsed
+        .as_ref()
         .and_then(|v| v.get("_sequenceNumber").and_then(|x| x.as_i64()))
         .unwrap_or(0)
 }
@@ -390,17 +400,32 @@ pub(crate) fn pulse_next_wake_ms(runtime: &DockingRuntime) -> Option<u64> {
     pulse.queue.next_due_in_ms(now_mono)
 }
 
-/// Stamp of the agent in milliseconds, when the opened event carries a positive `i64`.
-///
-/// The stamp is a claim of the agent. The kernel never adopts it as its own clock:
-/// the freeze reads the kernel clocks and the stamp is compared with the kernel wall clock.
-pub(crate) fn agent_stamp_ms(plaintext: &[u8]) -> Option<i64> {
-    let value: serde_json::Value = serde_json::from_slice(plaintext).ok()?;
+/// Async-safe wrapper around [`pulse_next_wake_ms`] that runs on Tokio's blocking pool
+/// so async worker threads never lock `std::sync::Mutex` on the collect wait path.
+pub(crate) async fn pulse_next_wake_ms_async(runtime: &Arc<DockingRuntime>) -> Option<u64> {
+    let rt = Arc::clone(runtime);
+    tokio::task::spawn_blocking(move || pulse_next_wake_ms(&rt))
+        .await
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn agent_stamp_ms_from_value(value: &serde_json::Value) -> Option<i64> {
     let ms = value.get("timestamp")?.as_i64()?;
     if ms <= 0 {
         return None;
     }
     Some(ms)
+}
+
+/// Stamp of the agent in milliseconds, when the opened event carries a positive `i64`.
+///
+/// The stamp is a claim of the agent. The kernel never adopts it as its own clock:
+/// the freeze reads the kernel clocks and the stamp is compared with the kernel wall clock.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn agent_stamp_ms(plaintext: &[u8]) -> Option<i64> {
+    let value: serde_json::Value = serde_json::from_slice(plaintext).ok()?;
+    agent_stamp_ms_from_value(&value)
 }
 
 /// Closed wall id and detail when the stamp of the agent sits outside its clamped window
@@ -459,6 +484,7 @@ pub(crate) fn pulse_enqueue(
     runtime: &DockingRuntime,
     frame: &LatticeChannelFrame,
     plaintext: &[u8],
+    parsed_plaintext: Option<Arc<serde_json::Value>>,
     expected_port: &DockingPort,
     digest: String,
     mesh: aep_agentmesh::LedgerMeshRecord,
@@ -474,9 +500,7 @@ pub(crate) fn pulse_enqueue(
     // Reject any explicitly present timestamp that is non-integer, out of i64 range
     // (including u64 > i64::MAX), or <= 0 before consuming a queue slot. Absent
     // timestamps continue to Admit per TemporalBounds.tla collect-all contract.
-    if let Ok(serde_json::Value::Object(map)) =
-        serde_json::from_slice::<serde_json::Value>(plaintext)
-    {
+    if let Some(serde_json::Value::Object(map)) = parsed_plaintext.as_deref() {
         if let Some(ts_val) = map.get("timestamp") {
             match ts_val.as_i64() {
                 Some(raw_ts) if raw_ts > 0 => {}
@@ -507,7 +531,9 @@ pub(crate) fn pulse_enqueue(
             }
         }
     }
-    let stamp = agent_stamp_ms(plaintext);
+    let stamp = parsed_plaintext
+        .as_deref()
+        .and_then(agent_stamp_ms_from_value);
     if let Some(stamp_ms) = stamp {
         if let Some((wall_id, detail)) =
             stamp_outside_window(stamp_ms, kernel_wall_ms, max_drift_ms, max_age_ms)
@@ -524,7 +550,7 @@ pub(crate) fn pulse_enqueue(
         }
     }
     let wall_bridge_ms = stamp.unwrap_or(kernel_wall_ms);
-    let seq = sequence_from_plaintext(plaintext);
+    let seq = sequence_from_value(parsed_plaintext.as_deref());
     // Record the held digest before the capsule enters the queue. When the ledger
     // refuses the record the caller reads a deny and no capsule exists that a later beat
     // could apply.
@@ -563,6 +589,7 @@ pub(crate) fn pulse_enqueue(
                     HeldCapsule {
                         frame: frame.clone(),
                         plaintext: plaintext.to_vec(),
+                        parsed_plaintext,
                         expected_port: *expected_port,
                         mesh,
                         wall_bridge_ms,

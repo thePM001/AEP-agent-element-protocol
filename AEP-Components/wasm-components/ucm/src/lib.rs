@@ -91,14 +91,28 @@ fn resolve_limits(over: Option<&LimitsOverride>) -> Limits {
     l
 }
 
+fn cached_builtin_library() -> Result<&'static Library, String> {
+    static LIB: std::sync::OnceLock<Result<Library, String>> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| Library::builtin().map_err(|e| err_json(e.code(), e.to_string())))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn cached_builtin_index() -> Result<&'static Index, String> {
+    static IX: std::sync::OnceLock<Result<Index, String>> = std::sync::OnceLock::new();
+    IX.get_or_init(|| cached_builtin_library().map(Index::build))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 /// Pure `explain` request handler shared by native tests and the `wasm32-wasip2` export.
 pub fn handle_explain_request(request_json: &str) -> Result<String, String> {
     let req: ExplainRequest = serde_json::from_str(request_json)
         .map_err(|e| err_json("form", format!("invalid explain request JSON: {e}")))?;
-    let lib = Library::builtin().map_err(|e| err_json(e.code(), e.to_string()))?;
+    let lib = cached_builtin_library()?;
     let program = load_program(req.program.as_deref(), req.program_json.as_ref())
         .map_err(|e| err_json(e.code(), e.to_string()))?;
-    let doc = ucm_explain(&program, &lib).map_err(|e| err_json(e.code(), e.to_string()))?;
+    let doc = ucm_explain(&program, lib).map_err(|e| err_json(e.code(), e.to_string()))?;
     serde_json::to_string(&doc)
         .map_err(|e| err_json("internal", format!("serialize explain response: {e}")))
 }
@@ -107,8 +121,7 @@ pub fn handle_explain_request(request_json: &str) -> Result<String, String> {
 pub fn handle_lookup_request(request_json: &str) -> Result<String, String> {
     let req: LookupRequest = serde_json::from_str(request_json)
         .map_err(|e| err_json("form", format!("invalid lookup request JSON: {e}")))?;
-    let lib = Library::builtin().map_err(|e| err_json(e.code(), e.to_string()))?;
-    let ix = Index::build(&lib);
+    let ix = cached_builtin_index()?;
     let k = req.k.clamp(1, 50);
     let ranked = ix.search(&req.query, k);
     let reply = ix.reply(&req.query, "tier1", &ranked);
@@ -145,11 +158,11 @@ mod component {
         init_host_tzdb();
         let req: EvalRequest = serde_json::from_str(&request_json)
             .map_err(|e| err_json("form", format!("invalid eval request JSON: {e}")))?;
-        let lib = Library::builtin().map_err(|e| err_json(e.code(), e.to_string()))?;
+        let lib = cached_builtin_library()?;
         let program = load_program(req.program.as_deref(), req.program_json.as_ref())
             .map_err(|e| err_json(e.code(), e.to_string()))?;
         let limits = resolve_limits(req.limits.as_ref());
-        let outcome = evaluate(&program, &req.inputs, limits, &lib)
+        let outcome = evaluate(&program, &req.inputs, limits, lib)
             .map_err(|e| err_json(e.code(), e.to_string()))?;
         let result = outcome.result_json();
         let res_digest = canon::digest(&result).map_err(|e| err_json(e.code(), e.to_string()))?;
@@ -222,8 +235,8 @@ mod component {
                 err_json("receipt_form", format!("invalid verify request JSON: {e}"))
             })?;
             let check = if req.replay {
-                let lib = Library::builtin().map_err(|e| err_json(e.code(), e.to_string()))?;
-                verify_replay(&req.receipt, &req.trusted_keys, &lib)
+                let lib = cached_builtin_library()?;
+                verify_replay(&req.receipt, &req.trusted_keys, lib)
                     .map_err(|e| err_json(e.code(), e.to_string()))?
             } else {
                 verify_signature(&req.receipt, &req.trusted_keys)

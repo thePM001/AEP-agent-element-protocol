@@ -26,6 +26,10 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 pub const LOG_DIR_NAME: &str = "log";
 pub const LOG_FILE_NAME: &str = "aep-base-node.log";
 pub const REDACTED: &str = "[redacted]";
+/// Default per-file byte limit before rotating the official log file (16 MiB).
+pub const DEFAULT_LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Default number of rotated log files kept alongside the active file.
+pub const DEFAULT_LOG_MAX_FILES: usize = 5;
 
 /// Field names whose values never reach a log line.
 pub const REDACTED_FIELDS: &[&str] = &[
@@ -203,21 +207,33 @@ pub fn open_log_file(data_dir: &Path) -> io::Result<File> {
     let dir = data_dir.join(LOG_DIR_NAME);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(LOG_FILE_NAME);
+    open_log_path(&dir, &path)
+}
+
+fn open_log_path(dir: &Path, path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
     }
-    let file = opts.open(&path)?;
+    let file = opts.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        let dir_mode = std::fs::metadata(&dir)?.permissions().mode() & 0o777;
-        let file_mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                String::from("log target is not a regular file"),
+            ));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let dir_mode = std::fs::symlink_metadata(dir)?.permissions().mode() & 0o777;
+        let file_mode = file.metadata()?.permissions().mode() & 0o777;
         if dir_mode != 0o700 || file_mode != 0o600 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -226,6 +242,112 @@ pub fn open_log_file(data_dir: &Path) -> io::Result<File> {
         }
     }
     Ok(file)
+}
+
+fn log_max_bytes_from_env() -> u64 {
+    std::env::var("AEP_LOG_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n >= 1024)
+        .unwrap_or(DEFAULT_LOG_MAX_BYTES)
+}
+
+fn log_max_files_from_env() -> usize {
+    std::env::var("AEP_LOG_MAX_FILES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(DEFAULT_LOG_MAX_FILES)
+}
+
+struct RotatingLogState {
+    dir: PathBuf,
+    path: PathBuf,
+    file: File,
+    written: u64,
+    max_bytes: u64,
+    max_files: usize,
+}
+
+impl RotatingLogState {
+    fn rotate(&mut self) -> io::Result<()> {
+        let _ = self.file.flush();
+        let oldest = self.dir.join(format!("{LOG_FILE_NAME}.{}", self.max_files));
+        let _ = std::fs::remove_file(&oldest);
+        for idx in (1..self.max_files).rev() {
+            let src = self.dir.join(format!("{LOG_FILE_NAME}.{idx}"));
+            let dst = self.dir.join(format!("{LOG_FILE_NAME}.{}", idx + 1));
+            if std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
+                let _ = std::fs::rename(&src, &dst);
+            }
+        }
+        let first = self.dir.join(format!("{LOG_FILE_NAME}.1"));
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file()) {
+            std::fs::rename(&self.path, &first)?;
+        }
+        self.file = open_log_path(&self.dir, &self.path)?;
+        self.written = self.file.metadata().map(|m| m.len()).unwrap_or(0);
+        Ok(())
+    }
+
+    fn write_bytes(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.written > 0 && self.written.saturating_add(buf.len() as u64) > self.max_bytes {
+            self.rotate()?;
+        }
+        self.file.write_all(buf)?;
+        self.written = self.written.saturating_add(buf.len() as u64);
+        Ok(buf.len())
+    }
+}
+
+/// Size-bounded rotating log file writer opening every generation with `O_NOFOLLOW` and mode `0600`.
+#[derive(Clone)]
+pub struct RotatingLogWriter {
+    inner: Arc<Mutex<RotatingLogState>>,
+}
+
+impl RotatingLogWriter {
+    pub fn open(data_dir: &Path, max_bytes: u64, max_files: usize) -> io::Result<Self> {
+        let file = open_log_file(data_dir)?;
+        let written = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let dir = data_dir.join(LOG_DIR_NAME);
+        let path = dir.join(LOG_FILE_NAME);
+        Ok(Self {
+            inner: Arc::new(Mutex::new(RotatingLogState {
+                dir,
+                path,
+                file,
+                written,
+                max_bytes: max_bytes.max(1024),
+                max_files: max_files.max(1),
+            })),
+        })
+    }
+}
+
+pub struct RotatingLogGuard(Arc<Mutex<RotatingLogState>>);
+
+impl Write for RotatingLogGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.0.lock() {
+            Ok(mut g) => g.write_bytes(buf),
+            Err(p) => p.into_inner().write_bytes(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.0.lock() {
+            Ok(mut g) => g.file.flush(),
+            Err(p) => p.into_inner().file.flush(),
+        }
+    }
+}
+
+impl<'a> MakeWriter<'a> for RotatingLogWriter {
+    type Writer = RotatingLogGuard;
+    fn make_writer(&'a self) -> Self::Writer {
+        RotatingLogGuard(self.inner.clone())
+    }
 }
 
 /// Collects event fields into a JSON map with seal and credential values redacted.
@@ -370,8 +492,10 @@ pub fn init(cfg: &LogConfig) -> Result<Option<PathBuf>, String> {
     let mut layers: Vec<BoxedLayer> = vec![layer_for(&cfg.filter, cfg.json, !cfg.json, io::stderr)];
     let mut file_path = None;
     if let Some(data_dir) = &cfg.file {
-        let file = open_log_file(data_dir).map_err(|e| format!("official log file: {e}"))?;
-        layers.push(layer_for(&cfg.filter, cfg.json, false, Mutex::new(file)));
+        let writer =
+            RotatingLogWriter::open(data_dir, log_max_bytes_from_env(), log_max_files_from_env())
+                .map_err(|e| format!("official log file: {e}"))?;
+        layers.push(layer_for(&cfg.filter, cfg.json, false, writer));
         file_path = Some(data_dir.join(LOG_DIR_NAME).join(LOG_FILE_NAME));
     }
     tracing_subscriber::registry()
@@ -505,6 +629,53 @@ mod tests {
                     Some("frame denied")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn aep_perf_001_rotating_log_bounds_size_and_refuses_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("chmod 700");
+        }
+        let fault = std::env::var("AEP_PERF001_FAULT").ok().as_deref() == Some("1");
+        let max_bytes = std::hint::black_box(DEFAULT_LOG_MAX_BYTES);
+        if fault {
+            assert_eq!(max_bytes, u64::MAX, "fault: forced unbounded log");
+        }
+        let writer = RotatingLogWriter::open(dir.path(), 1024, 2).expect("open rotating log");
+        let chunk = vec![b'a'; 400];
+        for _ in 0..16 {
+            let mut g = writer.make_writer();
+            g.write_all(&chunk).expect("write");
+            g.write_all(b"\n").expect("nl");
+        }
+        let log_dir = dir.path().join(LOG_DIR_NAME);
+        assert!(log_dir.join(LOG_FILE_NAME).is_file());
+        assert!(log_dir.join(format!("{LOG_FILE_NAME}.1")).is_file());
+        assert!(log_dir.join(format!("{LOG_FILE_NAME}.2")).is_file());
+        assert!(!log_dir.join(format!("{LOG_FILE_NAME}.3")).exists());
+        let active_len = std::fs::metadata(log_dir.join(LOG_FILE_NAME))
+            .expect("meta")
+            .len();
+        assert!(active_len <= 1024, "active log exceeded cap: {active_len}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let sym_dir = tempfile::tempdir().expect("sym tempdir");
+            std::fs::set_permissions(sym_dir.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("chmod 700");
+            let ld = sym_dir.path().join(LOG_DIR_NAME);
+            std::fs::create_dir(&ld).expect("mkdir log");
+            std::fs::set_permissions(&ld, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+            let victim = sym_dir.path().join("victim");
+            std::fs::write(&victim, b"keep").expect("victim");
+            std::os::unix::fs::symlink(&victim, ld.join(LOG_FILE_NAME)).expect("symlink");
+            assert!(RotatingLogWriter::open(sym_dir.path(), 1024, 2).is_err());
         }
     }
 }

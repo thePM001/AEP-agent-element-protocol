@@ -401,7 +401,9 @@ pub fn record_channel_frame(
         "DELETE FROM held_frame_digests WHERE frame_digest = ?1",
         params![digest],
     );
-    Ok(conn.last_insert_rowid())
+    let row_id = conn.last_insert_rowid();
+    crate::lattice_log::maybe_prune_action_lattice_events(conn);
+    Ok(row_id)
 }
 
 #[derive(Serialize)]
@@ -442,6 +444,7 @@ pub fn record_lattice_event(
             agentmesh_json,
         ],
     )?;
+    crate::lattice_log::maybe_prune_action_lattice_events(conn);
     Ok(())
 }
 

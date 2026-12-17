@@ -261,23 +261,14 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn build_sealed_frame(
+fn build_sealed_frame_with_keys(
     input: &DynAepEventInput,
-    contracts: &ContractRegistry,
-    db_path: &Path,
+    dock_kem_public: &[u8],
+    sign: &aep_lattice_crypto::SignKeypair,
 ) -> Result<(LatticeChannelFrame, Vec<u8>, i64), BaseNodeError> {
-    if !contracts.is_active(&input.contract_id) {
-        return Err(BaseNodeError::ContractInactive(input.contract_id.clone()));
-    }
-
     let mut governed = input.clone();
     governed.payload = enforce_writing_payload(&input.payload);
     governed.action_path = resolve_action_path(&governed);
-
-    let keys_dir = resolve_keys_dir(db_path);
-    let dock_kem = load_or_create_dock_kem(&keys_dir);
-    let sign_store = AgentSignKeyStore::load(&keys_dir);
-    let sign = sign_store.get(&input.agent_id)?;
 
     let now = now_unix();
     // The sealed stamp is milliseconds. A stamp truncated to the
@@ -316,12 +307,27 @@ fn build_sealed_frame(
         governed.docking_port.as_port(),
         &governed.contract_id,
         &plain_bytes,
-        &dock_kem.public,
-        &sign,
+        dock_kem_public,
+        sign,
         now,
     )
     .map_err(|e| BaseNodeError::Channel(e.to_string()))?;
     Ok((frame, plain_bytes, ts_ms))
+}
+
+fn build_sealed_frame(
+    input: &DynAepEventInput,
+    contracts: &ContractRegistry,
+    db_path: &Path,
+) -> Result<(LatticeChannelFrame, Vec<u8>, i64), BaseNodeError> {
+    if !contracts.is_active(&input.contract_id) {
+        return Err(BaseNodeError::ContractInactive(input.contract_id.clone()));
+    }
+    let keys_dir = resolve_keys_dir(db_path);
+    let dock_kem = load_or_create_dock_kem(&keys_dir);
+    let sign_store = AgentSignKeyStore::load(&keys_dir);
+    let sign = sign_store.get(&input.agent_id)?;
+    build_sealed_frame_with_keys(input, &dock_kem.public, &sign)
 }
 
 pub fn record_dynaep_event(
@@ -390,6 +396,7 @@ pub fn record_dynaep_event(
     ?;
 
     let event_id = conn.last_insert_rowid();
+    maybe_prune_action_lattice_events(conn);
     Ok(DynAepEventRecord {
         ok: true,
         event_id,
@@ -439,6 +446,90 @@ pub fn default_lrps() -> Vec<String> {
 
 pub fn correctwriting_en_priority() -> u8 {
     CORRECTWRITING_EN_PRIORITY
+}
+
+/// Default row retention cap for `action_lattice_events` (overridable via `AEP_LATTICE_MAX_EVENTS`).
+pub const DEFAULT_MAX_LATTICE_EVENTS: i64 = 200_000;
+
+/// Configured row retention cap for `action_lattice_events`.
+pub fn max_lattice_events_from_env() -> i64 {
+    std::env::var("AEP_LATTICE_MAX_EVENTS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|&n| n >= 100)
+        .unwrap_or(DEFAULT_MAX_LATTICE_EVENTS)
+}
+
+/// Delete the oldest `action_lattice_events` rows beyond `max_rows` using the primary key index.
+pub fn prune_action_lattice_events(conn: &Connection, max_rows: i64) -> rusqlite::Result<usize> {
+    let keep = max_rows.max(1);
+    conn.execute(
+        "DELETE FROM action_lattice_events WHERE id <= COALESCE((SELECT id FROM action_lattice_events ORDER BY id DESC LIMIT 1 OFFSET ?1), 0)",
+        [keep],
+    )
+}
+
+/// Periodically prune `action_lattice_events` to keep SQLite ledger growth strictly bounded.
+pub fn maybe_prune_action_lattice_events(conn: &Connection) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let cap = max_lattice_events_from_env();
+    let stride = if cap <= 1024 { 1 } else { 256 };
+    if COUNTER
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(stride)
+    {
+        let _ = prune_action_lattice_events(conn, cap);
+    }
+}
+
+/// Fetch a single `action_lattice_events` row by its indexed `frame_digest`.
+pub fn export_dynaep_event_by_digest(
+    conn: &Connection,
+    frame_digest: &str,
+) -> Result<Option<DynAepEventExport>, BaseNodeError> {
+    use rusqlite::OptionalExtension;
+    let row = conn
+        .query_row(
+            "SELECT id, agent_id, channel_id, contract_id, event_type, frame_digest,
+                    recorded_at_unix, payload_json, agentmesh_json
+             FROM action_lattice_events
+             WHERE frame_digest = ?1
+             ORDER BY id DESC
+             LIMIT 1",
+            [frame_digest],
+            |row| {
+                let payload_raw: String = row.get(7)?;
+                let agentmesh_raw: String = row.get(8)?;
+                Ok(DynAepEventExport {
+                    id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    channel_id: row.get(2)?,
+                    contract_id: row.get(3)?,
+                    event_type: row.get(4)?,
+                    frame_digest: row.get(5)?,
+                    recorded_at_unix: row.get::<_, i64>(6)? as u64,
+                    payload: serde_json::from_str(&payload_raw).unwrap_or_else(
+                        |_| serde_json::json!({ "_corrupt": true, "raw": payload_raw }),
+                    ),
+                    agentmesh: serde_json::from_str(&agentmesh_raw).unwrap_or_else(
+                        |_| serde_json::json!({ "_corrupt": true, "raw": agentmesh_raw }),
+                    ),
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+pub fn build_transport_frame_with_keys(
+    input: &DynAepEventInput,
+    dock_kem_public: &[u8],
+    sign: &aep_lattice_crypto::SignKeypair,
+) -> Result<LatticeChannelFrame, BaseNodeError> {
+    let (frame, _plaintext, _sealed_ts) =
+        build_sealed_frame_with_keys(input, dock_kem_public, sign)?;
+    Ok(frame)
 }
 
 pub fn build_transport_frame(
@@ -680,5 +771,43 @@ mod tests {
         let err = open_lattice_db(&db).expect_err("refuse open");
         let msg = err.to_string();
         assert!(msg.contains("world-writable lattice db parent refused"));
+    }
+
+    #[test]
+    fn aep_perf_001_prune_action_lattice_events_and_digest_lookup() {
+        let (_dir, path) = temp_db();
+        let conn = open_lattice_db(&path).expect("open db");
+        for i in 1..=20 {
+            let digest = format!("digest-{i:04}");
+            conn.execute(
+                "INSERT INTO action_lattice_events
+                 (agent_id, channel_id, contract_id, event_type, frame_digest, recorded_at_unix, payload_json, agentmesh_json)
+                 VALUES (?1, 'ch', 'ctr', 'STATE_DELTA', ?2, ?3, '{}', '{}')",
+                rusqlite::params![format!("ag-{i}"), digest, i as i64],
+            )
+            .expect("insert");
+        }
+        let hit = export_dynaep_event_by_digest(&conn, "digest-0018")
+            .expect("lookup")
+            .expect("row");
+        assert_eq!(hit.agent_id, "ag-18");
+        assert_eq!(hit.frame_digest, "digest-0018");
+        assert!(export_dynaep_event_by_digest(&conn, "digest-missing")
+            .expect("missing")
+            .is_none());
+        let removed = prune_action_lattice_events(&conn, 5).expect("prune");
+        assert_eq!(removed, 15);
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM action_lattice_events", [], |r| {
+                r.get(0)
+            })
+            .expect("count");
+        assert_eq!(remaining, 5);
+        assert!(export_dynaep_event_by_digest(&conn, "digest-0001")
+            .expect("old pruned")
+            .is_none());
+        assert!(export_dynaep_event_by_digest(&conn, "digest-0020")
+            .expect("newest kept")
+            .is_some());
     }
 }

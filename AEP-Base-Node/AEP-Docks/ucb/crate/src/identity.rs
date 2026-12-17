@@ -11,8 +11,23 @@ use aep_agentmesh::tls::now_unix;
 use aep_agentmesh::{create_bundle_in, AgentMeshBundle, AgentMeshError};
 use aep_wall_set_backpressure::{ClosedWall, DenyReport, CLASS_SECURITY};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+const DID_ANCHOR_CACHE_CAP: usize = 32;
+
+type AnchorStamp = (
+    Option<(Option<SystemTime>, u64)>,
+    Option<(Option<SystemTime>, u64)>,
+);
+
+fn anchor_file_stamp(path: &Path) -> Option<(Option<SystemTime>, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
 
 /// Relative path under `AEP_DATA` holding explicit AgentMesh DID trust anchors.
 pub const DID_TRUST_ANCHORS_FILE: &str = "agentmesh/did-trust-anchors.json";
@@ -39,11 +54,39 @@ pub fn has_configured_did_anchors(data_dir: &Path) -> bool {
 }
 
 /// Load trust-anchored Ed25519 DID verification keys from `agentmesh/did-trust-anchors.json`
-/// and `ucb-agent-keys.json` (`did_public_hex` field).
+/// and `ucb-agent-keys.json` (`did_public_hex` field), cached by `(mtime, len)` stamp.
 pub fn load_did_trust_anchors(data_dir: &Path) -> DidTrustAnchors {
-    let mut anchors = DidTrustAnchors::new();
     let anchors_path = data_dir.join(DID_TRUST_ANCHORS_FILE);
-    if let Ok(text) = fs::read_to_string(&anchors_path) {
+    let keys_path = data_dir.join(crate::auth::AGENT_KEYS_FILE);
+    let stamp = (
+        anchor_file_stamp(&anchors_path),
+        anchor_file_stamp(&keys_path),
+    );
+    let cache = {
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, (AnchorStamp, DidTrustAnchors)>>> =
+            OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    };
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_stamp, anchors)) = guard.get(data_dir) {
+            if *cached_stamp == stamp {
+                return anchors.clone();
+            }
+        }
+    }
+    let anchors = load_did_trust_anchors_uncached(&anchors_path, &keys_path);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= DID_ANCHOR_CACHE_CAP && !guard.contains_key(data_dir) {
+            guard.clear();
+        }
+        guard.insert(data_dir.to_path_buf(), (stamp, anchors.clone()));
+    }
+    anchors
+}
+
+fn load_did_trust_anchors_uncached(anchors_path: &Path, keys_path: &Path) -> DidTrustAnchors {
+    let mut anchors = DidTrustAnchors::new();
+    if let Ok(text) = fs::read_to_string(anchors_path) {
         if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
             if let Some(obj) = parsed.get("pinned_keys").and_then(Value::as_object) {
                 for (agent_id, val) in obj {
@@ -72,7 +115,7 @@ pub fn load_did_trust_anchors(data_dir: &Path) -> DidTrustAnchors {
             }
         }
     }
-    if let Ok(text) = fs::read_to_string(data_dir.join(crate::auth::AGENT_KEYS_FILE)) {
+    if let Ok(text) = fs::read_to_string(keys_path) {
         if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
             if let Some(arr) = parsed.get("agents").and_then(Value::as_array) {
                 for item in arr {
@@ -267,5 +310,24 @@ mod tests {
         assert_eq!(json["did"], "did:aep:AG-UCB-1");
         assert_eq!(json["verification_key_hex"], hex::encode(&pk));
         assert_eq!(json["mtls_fingerprint"], fp);
+    }
+
+    #[test]
+    fn aep_perf_001_did_anchor_cache_reloads_on_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (sk, pk) = generate_ed25519_keypair().expect("kp");
+        register_agent_did(dir.path(), "AG-CACHE", &sk, &pk, None).expect("register");
+        let empty = load_did_trust_anchors(dir.path());
+        assert!(validate_bundle_present_in(dir.path(), "AG-CACHE", &empty).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let anchors_path = dir.path().join(DID_TRUST_ANCHORS_FILE);
+        std::fs::create_dir_all(anchors_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &anchors_path,
+            serde_json::json!({ "pinned_keys": { "AG-CACHE": hex::encode(&pk) } }).to_string(),
+        )
+        .expect("write anchors");
+        let refreshed = load_did_trust_anchors(dir.path());
+        validate_bundle_present_in(dir.path(), "AG-CACHE", &refreshed).expect("reloaded");
     }
 }

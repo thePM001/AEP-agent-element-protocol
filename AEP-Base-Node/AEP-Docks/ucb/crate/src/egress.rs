@@ -334,20 +334,71 @@ pub async fn resolve_upstream(target: &EgressTarget) -> Result<Vec<SocketAddr>, 
     check_resolved(addrs, &UPSTREAM_POLICY).map_err(|e| upstream_deny(&e))
 }
 
-/// A client for one upstream URL: checked, resolved once and pinned to the checked
+type UcbClientKey = (Option<String>, Vec<SocketAddr>, u64, u64);
+
+fn pooled_egress_client(
+    host: Option<&str>,
+    pinned: &[SocketAddr],
+    connect_ms: u64,
+    total_ms: u64,
+) -> Result<reqwest::Client, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    const MAX_CLIENTS: usize = 64;
+    static POOL: OnceLock<Mutex<HashMap<UcbClientKey, reqwest::Client>>> = OnceLock::new();
+    let mut addrs = if host.is_some() {
+        pinned.to_vec()
+    } else {
+        Vec::new()
+    };
+    addrs.sort();
+    addrs.dedup();
+    let key: UcbClientKey = (
+        host.map(str::to_string),
+        addrs.clone(),
+        connect_ms,
+        total_ms,
+    );
+    let map_lock = POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map_lock.lock() {
+        if let Some(client) = guard.get(&key) {
+            return Ok(client.clone());
+        }
+    }
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_millis(connect_ms))
+        .timeout(std::time::Duration::from_millis(total_ms));
+    if let Some(h) = host {
+        builder = builder.resolve_to_addrs(h, &addrs);
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = map_lock.lock() {
+        if guard.len() >= MAX_CLIENTS {
+            guard.clear();
+        }
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
+/// A pooled client for one upstream URL: checked, resolved once and pinned to the checked
 /// addresses, with no redirects and the connect and total bounds of the wire limits.
 pub async fn pinned_client(url: &str) -> Result<(reqwest::Client, String), String> {
     let target = check_upstream_url(url)?;
     let pinned = resolve_upstream(&target).await?;
     let limits = WireLimits::default();
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(std::time::Duration::from_millis(limits.egress_connect_ms))
-        .timeout(std::time::Duration::from_millis(limits.egress_total_ms));
-    if target.literal.is_none() {
-        builder = builder.resolve_to_addrs(&target.host, &pinned);
-    }
-    let client = builder.build().map_err(|e| e.to_string())?;
+    let pin_host = if target.literal.is_none() {
+        Some(target.host.as_str())
+    } else {
+        None
+    };
+    let client = pooled_egress_client(
+        pin_host,
+        &pinned,
+        limits.egress_connect_ms,
+        limits.egress_total_ms,
+    )?;
     Ok((client, target.url.to_string()))
 }
 

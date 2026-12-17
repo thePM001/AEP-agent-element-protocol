@@ -62,6 +62,63 @@ pub fn compute_root<S: AsRef<str>>(entries: &[S]) -> String {
     hex::encode(mth_bytes(&slices))
 }
 
+/// Incremental RFC 6962 Merkle frontier storing at most O(log N) peak hashes
+/// (`(subtree_size_power_of_two, root_bytes)`) for amortized O(1) append and
+/// O(log N) root computation identical to [`compute_root`].
+#[derive(Debug, Clone, Default)]
+pub struct MerkleFrontier {
+    peaks: Vec<(usize, [u8; 32])>,
+    len: usize,
+}
+
+impl MerkleFrontier {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_entries<S: AsRef<str>>(entries: &[S]) -> Self {
+        let mut f = Self::new();
+        for e in entries {
+            f.push_leaf(e.as_ref().as_bytes());
+        }
+        f
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn push_leaf(&mut self, leaf: &[u8]) {
+        let mut cur = hash_leaf_bytes(leaf);
+        let mut size = 1usize;
+        while let Some(&(top_size, top_hash)) = self.peaks.last() {
+            if top_size != size {
+                break;
+            }
+            self.peaks.pop();
+            cur = hash_node_bytes(&top_hash, &cur);
+            size <<= 1;
+        }
+        self.peaks.push((size, cur));
+        self.len += 1;
+    }
+
+    pub fn root_hex(&self) -> String {
+        let mut iter = self.peaks.iter().rev();
+        let Some(&(_, mut acc)) = iter.next() else {
+            return hex::encode(empty_root_bytes());
+        };
+        for &(_, left) in iter {
+            acc = hash_node_bytes(&left, &acc);
+        }
+        hex::encode(acc)
+    }
+}
+
 fn inclusion_path(index: usize, leaves: &[&[u8]], out: &mut Vec<String>) {
     let n = leaves.len();
     if n <= 1 {
@@ -283,5 +340,29 @@ mod tests {
         let leaf_of_concat = hash_leaf_bytes(&concat);
         let internal_ab = hash_node_bytes(&left, &right);
         assert_ne!(leaf_of_concat, internal_ab);
+    }
+
+    #[test]
+    fn aep_perf_001_merkle_frontier_matches_compute_root() {
+        let mut frontier = MerkleFrontier::new();
+        let mut leaves: Vec<String> = Vec::new();
+        assert_eq!(frontier.root_hex(), compute_root(&leaves));
+        assert!(frontier.is_empty());
+        for i in 0..35 {
+            let item = format!("leaf-vertex-{i}");
+            frontier.push_leaf(item.as_bytes());
+            leaves.push(item);
+            assert_eq!(frontier.len(), leaves.len());
+            assert_eq!(
+                frontier.root_hex(),
+                compute_root(&leaves),
+                "mismatch at n={}",
+                i + 1
+            );
+        }
+        assert_eq!(
+            MerkleFrontier::from_entries(&leaves).root_hex(),
+            compute_root(&leaves)
+        );
     }
 }

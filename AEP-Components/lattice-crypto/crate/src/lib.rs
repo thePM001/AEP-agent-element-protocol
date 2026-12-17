@@ -20,8 +20,86 @@ use ml_kem::{
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+const EXPANDED_KEY_CACHE_CAP: usize = 64;
+
+/// Expanded ML-KEM-768 decapsulation key that relies on `ml-kem`'s `zeroize`
+/// implementation to wipe secret lattice polynomials on drop.
+pub(crate) struct CachedKemSecret(pub(crate) DecapsulationKey768);
+impl ZeroizeOnDrop for CachedKemSecret {}
+
+/// Expanded ML-DSA-65 signing key that relies on `ml-dsa`'s `zeroize`
+/// implementation to wipe secret lattice polynomials on drop.
+struct CachedDsaSecret(SigningKey<MlDsa65>);
+impl ZeroizeOnDrop for CachedDsaSecret {}
+
+fn key_cache_id(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(domain);
+    h.update(bytes);
+    h.finalize().into()
+}
+
+type KeyCache<T> = OnceLock<Mutex<HashMap<[u8; 32], Arc<T>>>>;
+
+fn cache_get_or_insert<T, F>(
+    cell: &KeyCache<T>,
+    domain: &[u8],
+    raw: &[u8],
+    build: F,
+) -> Result<Arc<T>, CryptoError>
+where
+    F: FnOnce() -> Result<T, CryptoError>,
+{
+    let id = key_cache_id(domain, raw);
+    let map = cell.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(hit) = guard.get(&id) {
+            return Ok(Arc::clone(hit));
+        }
+    }
+    let val = Arc::new(build()?);
+    if let Ok(mut guard) = map.lock() {
+        if guard.len() >= EXPANDED_KEY_CACHE_CAP && !guard.contains_key(&id) {
+            guard.clear();
+        }
+        guard.insert(id, Arc::clone(&val));
+    }
+    Ok(val)
+}
+
+static EK_CACHE: KeyCache<EncapsulationKey768> = OnceLock::new();
+static DK_CACHE: KeyCache<CachedKemSecret> = OnceLock::new();
+static VK_CACHE: KeyCache<VerifyingKey<MlDsa65>> = OnceLock::new();
+static SK_CACHE: KeyCache<CachedDsaSecret> = OnceLock::new();
+
+/// Drop and zeroize all cached expanded PQC keys.
+pub fn clear_expanded_key_caches() {
+    if let Some(m) = EK_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.clear();
+        }
+    }
+    if let Some(m) = DK_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.clear();
+        }
+    }
+    if let Some(m) = VK_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.clear();
+        }
+    }
+    if let Some(m) = SK_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.clear();
+        }
+    }
+}
 
 pub mod v2;
 pub use v2::{
@@ -126,30 +204,39 @@ fn dsa_seed_from_slice(secret: &[u8]) -> Result<ml_dsa::Seed, CryptoError> {
         .map_err(|_| CryptoError::Decrypt("sign secret must be 32-byte seed".into()))
 }
 
-fn ek_from_public(public: &[u8]) -> Result<EncapsulationKey768, CryptoError> {
-    let encoded = Array::try_from(public)
-        .map_err(|_| CryptoError::Encrypt("kem public key length invalid".into()))?;
-    TryKeyInit::new(&encoded).map_err(|e| CryptoError::Encrypt(format!("kem public key: {e:?}")))
+pub(crate) fn ek_from_public(public: &[u8]) -> Result<Arc<EncapsulationKey768>, CryptoError> {
+    cache_get_or_insert(&EK_CACHE, b"ek768\0", public, || {
+        let encoded = Array::try_from(public)
+            .map_err(|_| CryptoError::Encrypt("kem public key length invalid".into()))?;
+        TryKeyInit::new(&encoded)
+            .map_err(|e| CryptoError::Encrypt(format!("kem public key: {e:?}")))
+    })
 }
 
-fn dk_from_secret(secret: &[u8]) -> Result<DecapsulationKey768, CryptoError> {
-    let mut seed = kem_seed_from_slice(secret)?;
-    let dk = KeyInit::new(&seed);
-    seed.as_mut_slice().zeroize();
-    Ok(dk)
+pub(crate) fn dk_from_secret(secret: &[u8]) -> Result<Arc<CachedKemSecret>, CryptoError> {
+    cache_get_or_insert(&DK_CACHE, b"dk768\0", secret, || {
+        let mut seed = kem_seed_from_slice(secret)?;
+        let dk = KeyInit::new(&seed);
+        seed.as_mut_slice().zeroize();
+        Ok(CachedKemSecret(dk))
+    })
 }
 
-fn sk_from_secret(secret: &[u8]) -> Result<SigningKey<MlDsa65>, CryptoError> {
-    let mut seed = dsa_seed_from_slice(secret)?;
-    let sk = DsaKeyInit::new(&seed);
-    seed.as_mut_slice().zeroize();
-    Ok(sk)
+fn sk_from_secret(secret: &[u8]) -> Result<Arc<CachedDsaSecret>, CryptoError> {
+    cache_get_or_insert(&SK_CACHE, b"sk65\0", secret, || {
+        let mut seed = dsa_seed_from_slice(secret)?;
+        let sk = DsaKeyInit::new(&seed);
+        seed.as_mut_slice().zeroize();
+        Ok(CachedDsaSecret(sk))
+    })
 }
 
-fn vk_from_public(public: &[u8]) -> Result<VerifyingKey<MlDsa65>, CryptoError> {
-    let encoded = Array::try_from(public)
-        .map_err(|_| CryptoError::Decrypt("sign public key length invalid".into()))?;
-    Ok(DsaKeyInit::new(&encoded))
+fn vk_from_public(public: &[u8]) -> Result<Arc<VerifyingKey<MlDsa65>>, CryptoError> {
+    cache_get_or_insert(&VK_CACHE, b"vk65\0", public, || {
+        let encoded = Array::try_from(public)
+            .map_err(|_| CryptoError::Decrypt("sign public key length invalid".into()))?;
+        Ok(DsaKeyInit::new(&encoded))
+    })
 }
 
 fn ct_from_bytes(bytes: &[u8]) -> Result<Ciphertext<MlKem768>, CryptoError> {
@@ -183,9 +270,9 @@ pub fn generate_sign_keypair() -> SignKeypair {
 /// Detached ML-DSA-65 sign over an arbitrary message (ledger / identity use).
 pub fn mldsa65_sign_detached(message: &[u8], signer: &SignKeypair) -> Result<Vec<u8>, CryptoError> {
     let sk = sk_from_secret(&signer.secret).map_err(|e| CryptoError::Encrypt(e.to_string()))?;
-    let sig = sk
-        .try_sign(message)
-        .map_err(|e| CryptoError::Encrypt(format!("sign: {e}")))?;
+    let sig =
+        sk.0.try_sign(message)
+            .map_err(|e| CryptoError::Encrypt(format!("sign: {e}")))?;
     Ok(array_to_vec(sig.encode()))
 }
 
@@ -204,7 +291,7 @@ pub fn mldsa65_verify_detached(
 /// Derive public key bytes from a secret seed (FIPS seed form).
 pub fn mldsa65_public_from_secret(secret_key: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let sk = sk_from_secret(secret_key).map_err(|e| CryptoError::Encrypt(e.to_string()))?;
-    Ok(array_to_vec(DsaKeyExport::to_bytes(&sk.verifying_key())))
+    Ok(array_to_vec(DsaKeyExport::to_bytes(&sk.0.verifying_key())))
 }
 
 pub fn kem_fingerprint(public_key: &[u8]) -> String {
@@ -314,9 +401,9 @@ pub fn seal_with_binding(
     };
 
     let sk = sk_from_secret(&signer.secret).map_err(|e| CryptoError::Encrypt(e.to_string()))?;
-    let sig = sk
-        .try_sign(&signable_bytes(&capsule, binding_aad)?)
-        .map_err(|e| CryptoError::Encrypt(format!("sign: {e}")))?;
+    let sig =
+        sk.0.try_sign(&signable_bytes(&capsule, binding_aad)?)
+            .map_err(|e| CryptoError::Encrypt(format!("sign: {e}")))?;
     capsule.signature = Some(array_to_vec(sig.encode()));
     Ok(capsule)
 }
@@ -387,7 +474,7 @@ pub fn open_with_binding(
 
     verify_capsule_signature_bound(capsule, signer_public, binding_aad)?;
 
-    let ss = dk.decapsulate(&ct);
+    let ss = dk.0.decapsulate(&ct);
     let mut aes_key = derive_aes_key_from_shared(&ss)?;
     let cipher =
         Aes256Gcm::new_from_slice(&aes_key).map_err(|e| CryptoError::Decrypt(e.to_string()))?;
@@ -602,5 +689,33 @@ mod tests {
         let bytes = signable_bytes(&cap, &[]).unwrap();
         assert!(bytes.starts_with(CAPSULE_SIG_DOMAIN_V1));
         assert!(!bytes.starts_with(CAPSULE_SIG_DOMAIN_V2));
+    }
+
+    #[test]
+    fn aep_perf_001_expanded_key_caches_roundtrip_and_zeroize() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<CachedKemSecret>();
+        assert_zeroize_on_drop::<CachedDsaSecret>();
+        let kem = generate_kem_keypair();
+        let sign = generate_sign_keypair();
+        let ek1 = ek_from_public(&kem.public).expect("ek1");
+        let ek2 = ek_from_public(&kem.public).expect("ek2");
+        assert!(Arc::ptr_eq(&ek1, &ek2));
+        let dk1 = dk_from_secret(&kem.secret).expect("dk1");
+        let dk2 = dk_from_secret(&kem.secret).expect("dk2");
+        assert!(Arc::ptr_eq(&dk1, &dk2));
+        let sk1 = sk_from_secret(&sign.secret).expect("sk1");
+        let sk2 = sk_from_secret(&sign.secret).expect("sk2");
+        assert!(Arc::ptr_eq(&sk1, &sk2));
+        let vk1 = vk_from_public(&sign.public).expect("vk1");
+        let vk2 = vk_from_public(&sign.public).expect("vk2");
+        assert!(Arc::ptr_eq(&vk1, &vk2));
+        let cap = seal(b"cached-pqc", &kem.public, &sign).expect("seal");
+        let pt = open(&cap, &kem.secret, &kem.public, &sign.public).expect("open");
+        assert_eq!(pt, b"cached-pqc");
+        drop((ek1, ek2, dk1, dk2, sk1, sk2, vk1, vk2));
+        clear_expanded_key_caches();
+        let pt2 = open(&cap, &kem.secret, &kem.public, &sign.public).expect("open after clear");
+        assert_eq!(pt2, b"cached-pqc");
     }
 }

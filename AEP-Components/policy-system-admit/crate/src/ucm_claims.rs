@@ -63,18 +63,46 @@ impl Finding {
     }
 }
 
+type TrustedKeyCacheEntry = (String, u64, u128, Vec<String>);
+
 fn trusted_keys() -> Vec<String> {
-    let Ok(path) = std::env::var("AEP_UCM_TRUSTED_KEYS") else {
+    static CACHE: OnceLock<std::sync::Mutex<Option<TrustedKeyCacheEntry>>> = OnceLock::new();
+    let Ok(raw_path) = std::env::var("AEP_UCM_TRUSTED_KEYS") else {
         return Vec::new();
     };
-    std::fs::read_to_string(path.trim())
+    let trimmed = raw_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let meta_stamp = std::fs::metadata(&trimmed).ok().map(|m| {
+        let ns = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        (m.len(), ns)
+    });
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let (Some((len, ns)), Ok(guard)) = (meta_stamp, cache.lock()) {
+        if let Some((ref p, clen, cns, ref keys)) = *guard {
+            if p == &trimmed && clen == len && cns == ns {
+                return keys.clone();
+            }
+        }
+    }
+    let parsed: Vec<String> = std::fs::read_to_string(&trimmed)
         .map(|raw| {
             raw.lines()
                 .map(|l| l.trim().to_string())
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let (Some((len, ns)), Ok(mut guard)) = (meta_stamp, cache.lock()) {
+        *guard = Some((trimmed, len, ns, parsed.clone()));
+    }
+    parsed
 }
 
 fn library() -> Option<&'static Library> {

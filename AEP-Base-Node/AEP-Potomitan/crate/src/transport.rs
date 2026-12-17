@@ -26,7 +26,7 @@ pub enum PlaneError {
 }
 
 /// Where a peer endpoint should deliver a datagram.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DatagramTarget {
     Memory(String),
     Udp(String),

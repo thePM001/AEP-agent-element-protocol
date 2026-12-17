@@ -162,6 +162,15 @@ fn ok_json<T: Serialize>(status: StatusCode, body: &T) -> (StatusCode, Json<Valu
     }
 }
 
+async fn resolve_allowed_dir_async(
+    raw: PathBuf,
+    allowed_roots: Vec<PathBuf>,
+) -> Result<PathBuf, (StatusCode, Json<Value>)> {
+    tokio::task::spawn_blocking(move || resolve_allowed_dir(&raw, &allowed_roots))
+        .await
+        .map_err(|_| deny(StatusCode::INTERNAL_SERVER_ERROR, "path check pool error"))?
+}
+
 // --- /v1/routines handlers ---
 
 async fn list_routines(State(ctx): State<SharedHubCtx>) -> impl IntoResponse {
@@ -494,11 +503,15 @@ async fn create_checkpoint(
     if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
         return resp;
     }
-    let canonical_root =
-        match resolve_allowed_dir(&body.workspace_root, &ctx.security.allowed_root_dirs) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
+    let canonical_root = match resolve_allowed_dir_async(
+        body.workspace_root.clone(),
+        ctx.security.allowed_root_dirs.clone(),
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
     let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
@@ -531,11 +544,15 @@ async fn rollback_to_seq(
     if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
         return resp;
     }
-    let canonical_root =
-        match resolve_allowed_dir(&body.workspace_root, &ctx.security.allowed_root_dirs) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
+    let canonical_root = match resolve_allowed_dir_async(
+        body.workspace_root.clone(),
+        ctx.security.allowed_root_dirs.clone(),
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
     let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
@@ -577,7 +594,11 @@ async fn attach_mount(
     State(ctx): State<SharedHubCtx>,
     Json(body): Json<AttachMountBody>,
 ) -> impl IntoResponse {
-    let canonical_path = match resolve_allowed_dir(&body.host_path, &ctx.security.allowed_root_dirs)
+    let canonical_path = match resolve_allowed_dir_async(
+        body.host_path.clone(),
+        ctx.security.allowed_root_dirs.clone(),
+    )
+    .await
     {
         Ok(p) => p,
         Err(resp) => return resp,

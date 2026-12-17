@@ -9,7 +9,7 @@
 
 use crate::canonical::{canonical_json_string, sha256_prefixed};
 use crate::crypto::{verify_witness_signature, verify_witness_signature_pinned, WitnessSignature};
-use crate::merkle::{compute_root, generate_consistency_proof, verify_consistency_proof};
+use crate::merkle::{generate_consistency_proof, verify_consistency_proof, MerkleFrontier};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -266,6 +266,8 @@ pub struct HelicalLedger {
     pub max_unverified_pitch: Option<usize>,
     pub entries: Vec<EntryVertex>,
     pub verifications: Vec<VerificationVertex>,
+    #[serde(skip)]
+    frontier: MerkleFrontier,
 }
 
 impl HelicalLedger {
@@ -280,6 +282,7 @@ impl HelicalLedger {
             max_unverified_pitch,
             entries: Vec::new(),
             verifications: Vec::new(),
+            frontier: MerkleFrontier::new(),
         })
     }
 
@@ -449,6 +452,9 @@ impl HelicalLedger {
             coords,
         };
         vertex.vertex_id = compute_entry_vertex_id(&vertex)?;
+        if self.frontier.len() == self.entries.len() {
+            self.frontier.push_leaf(vertex.vertex_id.as_bytes());
+        }
         self.entries.push(vertex.clone());
         Ok(vertex)
     }
@@ -507,7 +513,13 @@ impl HelicalLedger {
 
         let all_leaf_ids: Vec<&str> = self.entries.iter().map(|e| e.vertex_id.as_str()).collect();
         let covered_count = all_leaf_ids.len();
-        let merkle_root = compute_root(&all_leaf_ids);
+        if self.frontier.len() > covered_count {
+            self.frontier = MerkleFrontier::new();
+        }
+        for leaf in &all_leaf_ids[self.frontier.len()..] {
+            self.frontier.push_leaf(leaf.as_bytes());
+        }
+        let merkle_root = self.frontier.root_hex();
         let consistency_proof =
             generate_consistency_proof(&all_leaf_ids, parent_covered).unwrap_or_default();
 
@@ -728,6 +740,7 @@ impl HelicalLedger {
         if opts.require_signatures && opts.trusted_witness_keys.is_empty() {
             errors.push("require_signatures set with empty trusted_witness_keys".into());
         }
+        let mut v_frontier = MerkleFrontier::new();
         for v in &self.verifications {
             if v.entry_frontier.is_empty() {
                 errors.push(format!(
@@ -751,7 +764,13 @@ impl HelicalLedger {
                     all_leaf_ids.len()
                 ));
             } else {
-                let expected_root = compute_root(&all_leaf_ids[..v.covered_count]);
+                if v.covered_count < v_frontier.len() {
+                    v_frontier = MerkleFrontier::new();
+                }
+                for leaf in &all_leaf_ids[v_frontier.len()..v.covered_count] {
+                    v_frontier.push_leaf(leaf.as_bytes());
+                }
+                let expected_root = v_frontier.root_hex();
                 if v.merkle_root != expected_root {
                     errors.push(format!(
                         "verif rung {} RFC 6962 merkle_root mismatch: expected {expected_root}, got {}",

@@ -176,11 +176,47 @@ fn record_in_lattice(cfg: &Config, receipt: &J, digest: &str) -> String {
             return format!("failed: {e}");
         }
     }
-    match child.wait_with_output() {
-        Ok(o) if o.status.success() => "recorded".into(),
-        Ok(o) => format!(
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stderr_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(ref mut err) = stderr_pipe {
+            let _ = err.take(8192).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stdout_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut sink = Vec::new();
+        if let Some(ref mut out) = stdout_pipe {
+            let _ = out.take(4096).read_to_end(&mut sink);
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(String::from("aep-lattice-log timed out after 10 s"));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(e.to_string());
+            }
+        }
+    };
+    let _ = stdout_handle.join();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    match status {
+        Ok(st) if st.success() => "recorded".into(),
+        Ok(_) => format!(
             "failed: {}",
-            String::from_utf8_lossy(&o.stderr)
+            String::from_utf8_lossy(&stderr_bytes)
                 .trim()
                 .chars()
                 .take(200)

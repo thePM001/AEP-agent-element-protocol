@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Folder of the memory under the data folder of the node.
 pub const MEMORY_DIR: &str = "lattice-memory";
@@ -465,6 +465,8 @@ struct Stats {
     failing: AtomicBool,
     /// True once the writer thread ended.
     ended: AtomicBool,
+    idle_mu: Mutex<()>,
+    idle_cv: std::sync::Condvar,
 }
 
 /// One verdict as the dock hands it to the memory.
@@ -626,6 +628,11 @@ fn write_loop(
                 }
             }
         }
+        let done = stats.recorded.load(Ordering::SeqCst) + stats.failed.load(Ordering::SeqCst);
+        if stats.enqueued.load(Ordering::SeqCst) <= done {
+            let _g = stats.idle_mu.lock();
+            stats.idle_cv.notify_all();
+        }
         if behind >= ANCHOR_EVERY {
             if let Some(ledger) = &ledger {
                 if write_heads(backend.as_mut(), ledger, records(stats), false) {
@@ -640,6 +647,8 @@ fn write_loop(
     }
     drop(backend);
     stats.ended.store(true, Ordering::SeqCst);
+    let _g = stats.idle_mu.lock();
+    stats.idle_cv.notify_all();
 }
 
 /// How the memory of a node on disk is opened.
@@ -905,19 +914,14 @@ impl VerdictMemory {
         self.ledger.as_ref()?.gap(self.records())
     }
 
-    /// Wait until the writer has taken every note the dock handed over, or until
-    /// `timeout` has passed. True when the queue is empty.
+    /// Wait until the writer has taken every note or `timeout` has passed. True when empty.
     pub fn wait_idle(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if self.queue_depth() == 0 {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(1));
+        if let Ok(guard) = self.stats.idle_mu.lock() {
+            let _ = self.stats.idle_cv.wait_timeout_while(guard, timeout, |_| {
+                self.queue_depth() > 0 && !self.stats.ended.load(Ordering::SeqCst)
+            });
         }
+        self.queue_depth() == 0
     }
 
     /// Close the queue and wait for the writer to write what the queue still holds.

@@ -126,15 +126,42 @@ stop_on_config_error() {
   fi
 }
 
+# Short startup polling backoff (100 ms -> 200 ms -> 500 ms -> 1000 ms) keeping total cap 30 s.
+poll_step_ms() {
+  step="$1"
+  if [ "$step" -lt 5 ]; then
+    echo 100
+  elif [ "$step" -lt 10 ]; then
+    echo 200
+  elif [ "$step" -lt 18 ]; then
+    echo 500
+  else
+    echo 1000
+  fi
+}
+
+sleep_ms() {
+  ms="$1"
+  case "$ms" in
+    100) sleep 0.1 2>/dev/null || sleep 1 ;;
+    200) sleep 0.2 2>/dev/null || sleep 1 ;;
+    500) sleep 0.5 2>/dev/null || sleep 1 ;;
+    *) sleep 1 ;;
+  esac
+}
+
 wait_for_docks() {
   i=0
-  while [ "$i" -lt 30 ]; do
+  elapsed_ms=0
+  while [ "$elapsed_ms" -lt 30000 ]; do
     if [ -S "${AEP_SOCKET_BASE}/validation" ]; then
       return 0
     fi
     stop_on_config_error
+    dt="$(poll_step_ms "$i")"
+    sleep_ms "$dt"
+    elapsed_ms=$((elapsed_ms + dt))
     i=$((i + 1))
-    sleep 1
   done
   return 1
 }
@@ -145,12 +172,15 @@ wait_for_ucb() {
     UCB_HEALTH_PATH="${UCB_BASE_PATH%/}/health"
   fi
   i=0
-  while [ "$i" -lt 30 ]; do
+  elapsed_ms=0
+  while [ "$elapsed_ms" -lt 30000 ]; do
     if node -e "fetch('http://127.0.0.1:${UCB_PORT:-8412}${UCB_HEALTH_PATH}').then(()=>process.exit(0)).catch(()=>process.exit(1))" 2>/dev/null; then
       return 0
     fi
+    dt="$(poll_step_ms "$i")"
+    sleep_ms "$dt"
+    elapsed_ms=$((elapsed_ms + dt))
     i=$((i + 1))
-    sleep 1
   done
   return 1
 }
@@ -160,13 +190,16 @@ wait_for_data_dock() {
     return 0
   fi
   i=0
-  while [ "$i" -lt 30 ]; do
+  elapsed_ms=0
+  while [ "$elapsed_ms" -lt 30000 ]; do
     # Ready means GET /health answers 200 with a status other than error.
     if /usr/local/bin/aep-health-probe 2>/dev/null; then
       return 0
     fi
+    dt="$(poll_step_ms "$i")"
+    sleep_ms "$dt"
+    elapsed_ms=$((elapsed_ms + dt))
     i=$((i + 1))
-    sleep 1
   done
   return 1
 }
@@ -193,12 +226,15 @@ start_ucb() {
 # receipt log live under ${AEP_DATA}/ucm.
 wait_for_ucm() {
   i=0
-  while [ "$i" -lt 30 ]; do
+  elapsed_ms=0
+  while [ "$elapsed_ms" -lt 30000 ]; do
     if node -e "fetch('http://127.0.0.1:${UCM_PORT:-8414}/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
       return 0
     fi
+    dt="$(poll_step_ms "$i")"
+    sleep_ms "$dt"
+    elapsed_ms=$((elapsed_ms + dt))
     i=$((i + 1))
-    sleep 1
   done
   return 1
 }

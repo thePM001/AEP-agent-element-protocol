@@ -1,9 +1,9 @@
 //! Simplified Yggdrasil-style routing table for POTOMITAN mesh fallback.
 
 use crate::peer::MeshPeer;
-use crate::transport::datagram_target;
+use crate::transport::{datagram_target, DatagramTarget};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Adapted from Yggdrasil routing concepts: node key -> next hop + path cost.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,6 +17,7 @@ pub struct RouteEntry {
 #[derive(Debug, Default, Clone)]
 pub struct RoutingTable {
     routes: BTreeMap<String, RouteEntry>,
+    endpoints: HashSet<DatagramTarget>,
 }
 
 impl RoutingTable {
@@ -25,21 +26,31 @@ impl RoutingTable {
     }
 
     pub fn insert(&mut self, entry: RouteEntry) {
-        self.routes.insert(entry.destination.clone(), entry);
+        if let Ok(target) = datagram_target(&entry.via_endpoint) {
+            self.endpoints.insert(target);
+        }
+        if let Some(prev) = self.routes.insert(entry.destination.clone(), entry) {
+            if let Ok(old_target) = datagram_target(&prev.via_endpoint) {
+                if !self
+                    .routes
+                    .values()
+                    .any(|r| datagram_target(&r.via_endpoint).ok().as_ref() == Some(&old_target))
+                {
+                    self.endpoints.remove(&old_target);
+                }
+            }
+        }
     }
 
     pub fn rebuild_from_peers(peers: &[MeshPeer]) -> Self {
         let mut table = Self::new();
         for peer in peers.iter().filter(|p| p.active) {
-            table.routes.insert(
-                peer.node_id.clone(),
-                RouteEntry {
-                    destination: peer.node_id.clone(),
-                    next_hop: peer.node_id.clone(),
-                    cost: 1,
-                    via_endpoint: peer.endpoint.clone(),
-                },
-            );
+            table.insert(RouteEntry {
+                destination: peer.node_id.clone(),
+                next_hop: peer.node_id.clone(),
+                cost: 1,
+                via_endpoint: peer.endpoint.clone(),
+            });
         }
         table
     }
@@ -64,9 +75,7 @@ impl RoutingTable {
         let Ok(sender) = datagram_target(endpoint) else {
             return false;
         };
-        self.routes
-            .values()
-            .any(|r| datagram_target(&r.via_endpoint).is_ok_and(|t| t == sender))
+        self.endpoints.contains(&sender)
     }
 }
 
@@ -135,5 +144,26 @@ mod tests {
         let r = table.route_to("c").expect("route");
         assert_eq!(r.next_hop, "b");
         assert_eq!(r.cost, 2);
+    }
+
+    #[test]
+    fn aep_perf_001_knows_endpoint_hashset_parity() {
+        let mut table = RoutingTable::new();
+        assert!(!table.knows_endpoint("mem://peer-a"));
+        table.insert(RouteEntry {
+            destination: "peer-a".into(),
+            next_hop: "peer-a".into(),
+            cost: 1,
+            via_endpoint: "mem://peer-a".into(),
+        });
+        assert!(table.knows_endpoint("mem://peer-a"));
+        assert!(!table.knows_endpoint("mem://peer-b"));
+        table.insert(RouteEntry {
+            destination: "peer-a".into(),
+            next_hop: "peer-a".into(),
+            cost: 1,
+            via_endpoint: "mem://peer-c".into(),
+        });
+        assert!(table.knows_endpoint("mem://peer-c"));
     }
 }

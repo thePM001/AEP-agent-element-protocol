@@ -8,6 +8,7 @@ pub mod http;
 
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -43,12 +44,26 @@ pub struct HubAgentPermission {
     pub action: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentControlHub {
     pub sessions: Vec<HubSession>,
     pub mounts: Vec<HubMount>,
     pub permissions: Vec<HubAgentPermission>,
+    #[serde(skip)]
+    perm_index: HashMap<String, HashSet<String>>,
+    #[serde(skip)]
+    perm_index_count: usize,
 }
+
+impl PartialEq for AgentControlHub {
+    fn eq(&self, other: &Self) -> bool {
+        self.sessions == other.sessions
+            && self.mounts == other.mounts
+            && self.permissions == other.permissions
+    }
+}
+
+impl Eq for AgentControlHub {}
 
 impl AgentControlHub {
     pub fn empty() -> Self {
@@ -113,6 +128,12 @@ impl AgentControlHub {
     }
 
     pub fn agent_may(&self, agent_id: &str, action: &str) -> bool {
+        if self.perm_index_count == self.permissions.len() {
+            return self
+                .perm_index
+                .get(agent_id)
+                .is_some_and(|acts| acts.contains(action));
+        }
         for p in &self.permissions {
             if p.agent_id == agent_id && p.action == action {
                 return true;
@@ -147,9 +168,15 @@ fn push_permission(hub: &mut AgentControlHub, agent_id: String, action: String) 
     if agent_id.is_empty() || action.is_empty() {
         return;
     }
-    let row = HubAgentPermission { agent_id, action };
-    if !hub.permissions.iter().any(|p| p == &row) {
-        hub.permissions.push(row);
+    if hub
+        .perm_index
+        .entry(agent_id.clone())
+        .or_default()
+        .insert(action.clone())
+    {
+        hub.perm_index_count = hub.perm_index_count.saturating_add(1);
+        hub.permissions
+            .push(HubAgentPermission { agent_id, action });
     }
 }
 
@@ -372,5 +399,18 @@ mod tests {
         .expect("write");
         let hub = AgentControlHub::load_from_gap(dir.path()).expect("load");
         assert!(hub.agent_may("non-caw-agent", "propose"));
+    }
+
+    #[test]
+    fn aep_perf_001_permission_index_and_mutation_fallback() {
+        let mut hub = AgentControlHub::default();
+        assert!(!hub.agent_may("ag-1", "read"));
+        hub.permissions.push(HubAgentPermission {
+            agent_id: "ag-1".into(),
+            action: "read".into(),
+        });
+        assert!(hub.agent_may("ag-1", "read"));
+        assert!(!hub.agent_may("ag-1", "write"));
+        assert!(!hub.agent_may("ag-2", "read"));
     }
 }

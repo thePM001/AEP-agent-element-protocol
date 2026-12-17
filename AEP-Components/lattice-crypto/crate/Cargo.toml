@@ -23,8 +23,8 @@ hex.workspace = true
 aes-gcm.workspace = true
 rand.workspace = true
 hkdf = "0.12"
-ml-kem.workspace = true
-ml-dsa.workspace = true
+ml-kem = { workspace = true, features = ["zeroize"] }
+ml-dsa = { workspace = true, features = ["zeroize"] }
 base64.workspace = true
 clap = { workspace = true, optional = true }
 zeroize = "1"

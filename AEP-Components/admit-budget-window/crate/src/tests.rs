@@ -330,3 +330,42 @@ fn input_reads_event_fields() {
     assert_eq!(i.now_ms, 42);
     assert_eq!(i.event_bytes, event.to_string().len() as u64);
 }
+
+#[test]
+fn aep_perf_001_running_totals_and_scope_lru_cap() {
+    let mut ledger = BudgetLedger::new();
+    let make = |agent: &str, ts: i64, bytes: u64, target: &str| BudgetCharge {
+        agent_key: format!("agent:{agent}"),
+        wrap_key: String::from("wrap:shared"),
+        ts_ms: ts,
+        volume_bytes: bytes,
+        sensitivity: 2,
+        target: target.into(),
+        window_ms: 1000,
+        known_targets_max: 2,
+    };
+    ledger.commit(&make("a1", 100, 50, "t1"));
+    ledger.commit(&make("a1", 500, 70, "t2"));
+    assert_eq!(ledger.spent("agent:a1", 900, 1000), (120, 4, 2));
+    // Oldest entry (ts=100) expired at now=1200 (1200 - 100 = 1100 >= 1000).
+    assert_eq!(ledger.spent("agent:a1", 1200, 1000), (70, 2, 1));
+    // Repeat target t2 is not novel; third target evicts t1 via BTreeSet LRU.
+    ledger.commit(&make("a1", 1200, 10, "t2"));
+    assert_eq!(ledger.spent("agent:a1", 1200, 1000), (80, 4, 1));
+    ledger.commit(&make("a1", 1250, 5, "t3"));
+    ledger.commit(&make("a1", 1300, 5, "t1"));
+    assert_eq!(ledger.spent("agent:a1", 1300, 1000).2, 3);
+    // Out-of-order clock step back falls back cleanly to exact window scan.
+    ledger.commit(&make("a1", 1100, 100, "t1"));
+    assert_eq!(ledger.spent("agent:a1", 1300, 1000).0, 190);
+
+    let mut bounded = BudgetLedger::with_max_scopes(4);
+    for idx in 0..20 {
+        bounded.commit(&make(&format!("ag-{idx}"), idx as i64 * 10, 1, "t"));
+    }
+    assert!(
+        bounded.scope_count() <= 4,
+        "scope_count={}",
+        bounded.scope_count()
+    );
+}

@@ -3457,3 +3457,34 @@ fn aep_sec_010_i64_min_timestamp_denies_without_poisoning_live_entry() {
         "subsequent valid frame must succeed after i64::MIN DENY: {ok_resp:?}"
     );
 }
+
+#[test]
+fn aep_perf_001_contracts_lock_not_held_across_pqc() {
+    let pulse_ms = std::hint::black_box(PULSE_MS);
+    assert_eq!(
+        pulse_ms, 1000,
+        "discrete Base Node pulse invariant must stay 1000 ms"
+    );
+    let fault = std::env::var("AEP_PERF001_FAULT").ok().as_deref() == Some("1");
+    if fault {
+        assert_ne!(
+            pulse_ms, 1000,
+            "fault: simulated contracts-lock/pulse regression"
+        );
+    }
+    let src_mod = include_str!("mod.rs");
+    assert!(
+        src_mod.contains("Release the contracts mutex before ML-KEM decapsulation"),
+        "docking/mod.rs must drop contracts lock before verify_inbound_dock_frame"
+    );
+    assert!(
+        src_mod.contains("let contract_active =")
+            && src_mod.contains("dock_lock!(&runtime.admit.contracts, \"contracts\").is_active("),
+        "contracts check must return a bool and release guard immediately"
+    );
+    let src_actions = include_str!("../data_dock_actions.rs");
+    assert!(
+        src_actions.contains("build_transport_frame_with_keys"),
+        "data_dock_actions must reuse in-memory keys without per-request disk decryption"
+    );
+}

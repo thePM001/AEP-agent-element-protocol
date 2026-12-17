@@ -1,7 +1,8 @@
 //! WASM sandbox execution with memory, fuel and epoch limits.
 
 use serde::{Deserialize, Serialize};
-use std::sync::mpsc;
+use std::collections::HashMap;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 use wasmtime::{Config, Engine, Instance, Module, ResourceLimiter, Store};
@@ -73,9 +74,12 @@ impl ResourceLimiter for MemoryLimiter {
     }
 }
 
+const MAX_CACHED_MODULES: usize = 32;
+
 pub struct WasmSandbox {
     engine: Engine,
     limits: SandboxLimits,
+    modules: Mutex<HashMap<Vec<u8>, Module>>,
 }
 
 impl WasmSandbox {
@@ -85,7 +89,28 @@ impl WasmSandbox {
         config.epoch_interruption(true);
         config.max_wasm_stack(256 * 1024);
         let engine = Engine::new(&config).map_err(|e| SandboxError::Violation(e.to_string()))?;
-        Ok(Self { engine, limits })
+        Ok(Self {
+            engine,
+            limits,
+            modules: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn compile_cached(&self, wasm_bytes: &[u8]) -> Result<Module, SandboxError> {
+        if let Ok(guard) = self.modules.lock() {
+            if let Some(m) = guard.get(wasm_bytes) {
+                return Ok(m.clone());
+            }
+        }
+        let module = Module::from_binary(&self.engine, wasm_bytes)
+            .map_err(|e| SandboxError::Violation(format!("invalid WASM binary: {e}")))?;
+        if let Ok(mut guard) = self.modules.lock() {
+            if guard.len() >= MAX_CACHED_MODULES {
+                guard.clear();
+            }
+            guard.insert(wasm_bytes.to_vec(), module.clone());
+        }
+        Ok(module)
     }
 
     pub fn limits(&self) -> &SandboxLimits {
@@ -107,8 +132,7 @@ impl WasmSandbox {
         input: i32,
         fuel_override: Option<u64>,
     ) -> Result<SandboxResult, SandboxError> {
-        let module = Module::from_binary(&self.engine, wasm_bytes)
-            .map_err(|e| SandboxError::Violation(format!("invalid WASM binary: {e}")))?;
+        let module = self.compile_cached(wasm_bytes)?;
         let (mut store, fuel_budget) = self.build_store(fuel_override)?;
         let instance = Instance::new(&mut store, &module, &[])
             .map_err(|e| SandboxError::Violation(e.to_string()))?;
@@ -149,43 +173,80 @@ impl WasmSandbox {
                 MAX_UCB_ENVELOPE_BYTES
             )));
         }
-        let module = Module::from_binary(&self.engine, wasm_bytes)
-            .map_err(|e| SandboxError::Violation(format!("invalid WASM binary: {e}")))?;
+        let module = self.compile_cached(wasm_bytes)?;
         let (mut store, fuel_budget) = self.build_store(fuel_override)?;
         let instance = Instance::new(&mut store, &module, &[])
             .map_err(|e| SandboxError::Violation(e.to_string()))?;
-        let reset = instance
-            .get_typed_func::<(), ()>(&mut store, "reset_envelope")
-            .map_err(|e| SandboxError::Violation(format!("missing reset_envelope export: {e}")))?;
-        let push = instance
-            .get_typed_func::<i32, i32>(&mut store, "push_envelope_byte")
-            .map_err(|e| {
-                SandboxError::Violation(format!("missing push_envelope_byte export: {e}"))
-            })?;
-        let validate = instance
-            .get_typed_func::<(), i32>(&mut store, "validate_envelope")
-            .map_err(|e| {
-                SandboxError::Violation(format!("missing validate_envelope export: {e}"))
-            })?;
+        let fast_path = match (
+            instance.get_memory(&mut store, "memory"),
+            instance.get_typed_func::<(), i32>(&mut store, "envelope_buf"),
+            instance.get_typed_func::<i32, i32>(&mut store, "validate_envelope_len"),
+        ) {
+            (Some(mem), Ok(buf_fn), Ok(val_len_fn)) => Some((mem, buf_fn, val_len_fn)),
+            _ => None,
+        };
+        let legacy_path = if fast_path.is_none() {
+            let reset = instance
+                .get_typed_func::<(), ()>(&mut store, "reset_envelope")
+                .map_err(|e| {
+                    SandboxError::Violation(format!("missing reset_envelope export: {e}"))
+                })?;
+            let push = instance
+                .get_typed_func::<i32, i32>(&mut store, "push_envelope_byte")
+                .map_err(|e| {
+                    SandboxError::Violation(format!("missing push_envelope_byte export: {e}"))
+                })?;
+            let validate = instance
+                .get_typed_func::<(), i32>(&mut store, "validate_envelope")
+                .map_err(|e| {
+                    SandboxError::Violation(format!("missing validate_envelope export: {e}"))
+                })?;
+            Some((reset, push, validate))
+        } else {
+            None
+        };
         let (tx, epoch_thread) = self.spawn_epoch_watchdog();
 
-        let call_outcome = (|| -> Result<i32, SandboxError> {
+        let call_outcome = if let Some((mem, buf_fn, val_len_fn)) = fast_path {
             let started = std::time::Instant::now();
-            reset
-                .call(&mut store, ())
-                .map_err(|e| self.classify_trap(&store, started, fuel_budget, e))?;
-            for &byte in payload {
-                let status = push
-                    .call(&mut store, i32::from(byte))
-                    .map_err(|e| self.classify_trap(&store, started, fuel_budget, e))?;
-                if status == 0 {
-                    return Ok(0);
-                }
-            }
-            validate
+            buf_fn
                 .call(&mut store, ())
                 .map_err(|e| self.classify_trap(&store, started, fuel_budget, e))
-        })();
+                .and_then(|ptr| {
+                    let offset = usize::try_from(ptr)
+                        .map_err(|_| SandboxError::Violation("negative envelope_buf ptr".into()))?;
+                    mem.write(&mut store, offset, payload).map_err(|e| {
+                        SandboxError::Violation(format!("envelope slice copy: {e}"))
+                    })?;
+                    let len = i32::try_from(payload.len())
+                        .map_err(|_| SandboxError::Violation("envelope length overflow".into()))?;
+                    val_len_fn
+                        .call(&mut store, len)
+                        .map_err(|e| self.classify_trap(&store, started, fuel_budget, e))
+                })
+        } else if let Some((reset, push, validate)) = legacy_path {
+            (|| -> Result<i32, SandboxError> {
+                let started = std::time::Instant::now();
+                reset
+                    .call(&mut store, ())
+                    .map_err(|e| self.classify_trap(&store, started, fuel_budget, e))?;
+                for &byte in payload {
+                    let status = push
+                        .call(&mut store, i32::from(byte))
+                        .map_err(|e| self.classify_trap(&store, started, fuel_budget, e))?;
+                    if status == 0 {
+                        return Ok(0);
+                    }
+                }
+                validate
+                    .call(&mut store, ())
+                    .map_err(|e| self.classify_trap(&store, started, fuel_budget, e))
+            })()
+        } else {
+            Err(SandboxError::Violation(
+                "missing envelope validator exports".into(),
+            ))
+        };
 
         let _ = tx.send(());
         let _ = epoch_thread.join();
@@ -306,5 +367,33 @@ mod tests {
             err,
             Err(SandboxError::FuelExhausted { budget: 2_000 })
         ));
+    }
+
+    #[test]
+    fn aep_perf_001_module_cache_and_slice_copy() {
+        let Ok(sandbox) = WasmSandbox::new(SandboxLimits::default()) else {
+            panic!("sandbox must initialize");
+        };
+        let wat_src = r#"
+        (module
+          (memory (export "memory") 1)
+          (func (export "envelope_buf") (result i32)
+            i32.const 64)
+          (func (export "validate_envelope_len") (param $len i32) (result i32)
+            (local.get $len))
+        )
+        "#;
+        let Ok(wasm) = wat::parse_str(wat_src) else {
+            panic!("wat must parse");
+        };
+        let r1 = sandbox.evaluate_ucb_envelope(&wasm, b"hello", None);
+        let r2 = sandbox.evaluate_ucb_envelope(&wasm, b"hello-world", None);
+        assert!(matches!(r1, Ok(res) if res.output == 5));
+        assert!(matches!(r2, Ok(res) if res.output == 11));
+        let cached = sandbox.modules.lock().map(|g| g.len()).unwrap_or(0);
+        assert_eq!(
+            cached, 1,
+            "repeated module bytes must reuse single cache entry"
+        );
     }
 }

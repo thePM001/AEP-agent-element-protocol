@@ -216,6 +216,8 @@ export class AEPValidator {
         this.srcDir = srcDir;
         this.writingRules = writingRules ?? loadWritingRuleTable();
         this.ledgerPath = path.join(srcDir, '..', LEDGER_FILE);
+        /** @type {Array<{ line: number, entry: Json }> | null} */
+        this._ledgerCache = null;
 
         /** @type {Set<string>} */
         this.sceneXids = new Set();
@@ -507,9 +509,17 @@ export class AEPValidator {
         }
     }
 
+    /** Cached read of the evidence ledger (loaded once per validator instance). */
+    getLedger() {
+        if (this._ledgerCache === null) {
+            this._ledgerCache = readLedger(this.ledgerPath);
+        }
+        return this._ledgerCache;
+    }
+
     /** Check 9: evidence ledger integrity. */
     checkEvidenceLedger() {
-        for (const { line, entry } of readLedger(this.ledgerPath)) {
+        for (const { line, entry } of this.getLedger()) {
             if (entry.verdict === 'blocked' && entry.action !== 'rollback') {
                 this.addViolation(SEVERITY.CRITICAL, LEDGER_FILE, line, 'GATEWAY_POLICY_FAIL',
                     `AgentGateway blocked action on ${text(entry.target)}: ${text(entry.reason) || 'policy failure'}`);
@@ -523,7 +533,7 @@ export class AEPValidator {
 
     /** Check 10: GAP agent_permission violations. */
     checkTrustViolations() {
-        for (const { line, entry } of readLedger(this.ledgerPath)) {
+        for (const { line, entry } of this.getLedger()) {
             const who = `agent '${text(entry.agent_id) || 'unbound'}' may not '${text(entry.action)}'`;
             if (entry.trust_violation) {
                 this.addViolation(SEVERITY.CRITICAL, LEDGER_FILE, line, 'TRUST_VIOLATION',
@@ -550,7 +560,7 @@ export class AEPValidator {
 
     /** Check 11: recovery and scanner entries. */
     checkRecoveryAndScanners() {
-        for (const { line, entry } of readLedger(this.ledgerPath)) {
+        for (const { line, entry } of this.getLedger()) {
             if (entry.type === 'scanner:finding' && entry.severity === 'hard') {
                 this.addViolation(SEVERITY.CRITICAL, LEDGER_FILE, line, 'SCANNER_HARD_FINDING',
                     `Scanner "${text(entry.scanner) || 'unknown'}" found hard violation: ${text(entry.details) || text(entry.rule) || 'unknown'}`);
@@ -565,7 +575,7 @@ export class AEPValidator {
     /** Check 12: temporal event violations in the evidence ledger (dynAEP-TA). */
     checkTemporalViolations() {
         temporal.resetCausalState();
-        for (const { line, entry } of readLedger(this.ledgerPath)) {
+        for (const { line, entry } of this.getLedger()) {
             if (entry.type === 'temporal_validation' && isObject(entry.data)) {
                 const result = temporal.validateTemporalEvent({
                     bridgeTimeMs: entry.data.bridgeTimeMs,
@@ -589,7 +599,7 @@ export class AEPValidator {
 
     /** Check 13: perception annotation violations in the evidence ledger (dynAEP-TA-P). */
     checkPerceptionViolations() {
-        for (const { line, entry } of readLedger(this.ledgerPath)) {
+        for (const { line, entry } of this.getLedger()) {
             if (entry.type === 'perception_governance' && isObject(entry.data)) {
                 const data = entry.data;
                 /** @type {Record<string, unknown>} */

@@ -66,6 +66,7 @@ pub struct RateLimiter {
     max_per_window: u32,
     window: Duration,
     counts: HashMap<String, (u32, Instant)>,
+    last_prune: Instant,
     /// MEDIUM: hard cap on unique keys to prevent unbounded map growth / memory DoS
     max_keys: usize,
 }
@@ -76,6 +77,7 @@ impl RateLimiter {
             max_per_window,
             window,
             counts: HashMap::new(),
+            last_prune: Instant::now(),
             max_keys: 10_000,
         }
     }
@@ -87,8 +89,11 @@ impl RateLimiter {
 
     pub fn check(&mut self, agent_id: &str) -> Result<(), ChannelError> {
         let now = Instant::now();
-        self.counts
-            .retain(|_, (_, started)| now.duration_since(*started) <= self.window);
+        if now.duration_since(self.last_prune) > self.window || self.counts.len() >= self.max_keys {
+            self.counts
+                .retain(|_, (_, started)| now.duration_since(*started) <= self.window);
+            self.last_prune = now;
+        }
         if !self.counts.contains_key(agent_id) && self.counts.len() >= self.max_keys {
             return Err(ChannelError::RateLimited(format!(
                 "rate-limiter key cap ({}) reached",

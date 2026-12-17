@@ -4,9 +4,12 @@
 //! the blocking pool, and the outbound request of the gateway path runs on a thread of its
 //! own, so one slow frame never holds a worker that other connections need.
 
-use super::pulse::{collect_applied, pulse_next_wake_ms, pulse_periodic_beat, DockingRuntime};
+use super::pulse::{
+    collect_applied, pulse_next_wake_ms_async, pulse_periodic_beat, DockingRuntime,
+};
 use super::{
-    deny_closed, deny_resp, lock_or_deny, process_request_presented, DockFrameResponse, DockVerdict,
+    deny_closed, deny_resp, lock_or_deny, process_parsed_request, record_invalid_json_request,
+    DockFrameResponse, DockVerdict,
 };
 use crate::dock_event;
 use crate::dock_log::DockEvent;
@@ -112,13 +115,6 @@ fn is_collect_pending(resp: &DockFrameResponse) -> bool {
     resp.pending == Some(true) && resp.event_id.is_none()
 }
 
-fn line_is_collect(line: &str) -> bool {
-    matches!(
-        serde_json::from_str::<DockRequest>(line),
-        Ok(DockRequest::Collect { .. })
-    )
-}
-
 async fn write_response_line(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     resp: &DockFrameResponse,
@@ -148,7 +144,7 @@ where
 async fn wait_collect_if_needed(
     runtime: &Arc<DockingRuntime>,
     port: DockingPort,
-    line: String,
+    req: DockRequest,
     collect: bool,
     presented: Option<PresentedCertificate>,
 ) -> DockFrameResponse {
@@ -156,8 +152,7 @@ async fn wait_collect_if_needed(
     let mut stop_rx = runtime.io.stop.subscribe();
     let rt = runtime.clone();
     let first =
-        on_blocking_pool(move || process_request_presented(&rt, &port, &line, presented.as_ref()))
-            .await;
+        on_blocking_pool(move || process_parsed_request(&rt, &port, req, presented.as_ref())).await;
     if !collect {
         return first;
     }
@@ -178,7 +173,8 @@ async fn wait_collect_if_needed(
         }
         // Event-driven wakeup on settlement notification, with a bounded sleep up to
         // the earliest maturing capsule (no 25 ms polling storm).
-        let next_ms = pulse_next_wake_ms(runtime)
+        let next_ms = pulse_next_wake_ms_async(runtime)
+            .await
             .map(|ms| ms.clamp(10, PULSE_MS as u64))
             .unwrap_or(50);
         let wake_at = (now + Duration::from_millis(next_ms)).min(deadline);
@@ -306,8 +302,21 @@ where
                 break;
             }
         };
-        let collect = line_is_collect(&line);
-        let resp = wait_collect_if_needed(&runtime, port, line, collect, presented.clone()).await;
+        let (collect, resp) = match serde_json::from_str::<DockRequest>(&line) {
+            Ok(req) => {
+                let collect = matches!(req, DockRequest::Collect { .. });
+                let resp =
+                    wait_collect_if_needed(&runtime, port, req, collect, presented.clone()).await;
+                (collect, resp)
+            }
+            Err(e) => {
+                let rt = runtime.clone();
+                let msg = e.to_string();
+                let resp =
+                    on_blocking_pool(move || record_invalid_json_request(&rt, &port, &msg)).await;
+                (false, resp)
+            }
+        };
         write_response_line(&mut writer, &resp).await?;
         if !collect && resp.verdict() == DockVerdict::Refused {
             refusals += 1;

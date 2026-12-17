@@ -1,5 +1,6 @@
 // Load AEP-Policy-System GAP files as live Admit walls.
 // Bind GAP walls to LatticeNode.wrap or an action_path prefix. writing and security stay always-on.
+mod gap_cache;
 pub mod scan_rules;
 pub mod ucm_claims;
 
@@ -368,25 +369,23 @@ pub fn load_policy_system_gaps(dir: &Path) -> Result<Vec<LoadedGap>, String> {
     if files.is_empty() {
         return Err(String::from("no GAP files in AEP-Policy-System"));
     }
-    let mut out = Vec::new();
-    for (stem, path) in files {
-        let rel = path
-            .strip_prefix(dir)
-            .map(|p2| p2.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-        match fs::read_to_string(&path) {
-            Ok(raw) => match parse_gap_text(&stem, &rel, &raw) {
-                Ok(g) => out.push(g),
-                Err(e) => out.push(unreadable_gap(stem, rel, e)),
-            },
-            Err(e) => {
-                let mut reason = String::from("read failed: ");
-                reason.push_str(&e.to_string());
-                out.push(unreadable_gap(stem, rel, reason));
+    gap_cache::load_or_parse(dir, files, |items| {
+        let mut out = Vec::with_capacity(items.len());
+        for (stem, path) in items {
+            let rel = path
+                .strip_prefix(dir)
+                .map(|p2| p2.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+            match fs::read_to_string(&path) {
+                Ok(raw) => match parse_gap_text(&stem, &rel, &raw) {
+                    Ok(g) => out.push(g),
+                    Err(e) => out.push(unreadable_gap(stem, rel, e)),
+                },
+                Err(e) => out.push(unreadable_gap(stem, rel, format!("read failed: {e}"))),
             }
         }
-    }
-    Ok(out)
+        Ok(out)
+    })
 }
 
 #[path = "approval.rs"]

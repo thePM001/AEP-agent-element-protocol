@@ -5,7 +5,7 @@ use crate::redact::{redact_match, RedactionPolicy};
 use crate::rules::{
     compiled_table, make_finding, rule_table_loaded, scan_supply_chain_json, Finding, Severity,
 };
-use aho_corasick::AhoCorasickBuilder;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
@@ -121,11 +121,31 @@ impl ScanResult {
 
 pub struct ScannerPipeline {
     policy: ScanPolicy,
+    custom_needles: Vec<String>,
+    custom_ac: Option<AhoCorasick>,
 }
 
 impl ScannerPipeline {
     pub fn new(policy: ScanPolicy) -> Self {
-        Self { policy }
+        let custom_needles: Vec<String> = policy
+            .custom_needles
+            .iter()
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .collect();
+        let custom_ac = if custom_needles.is_empty() {
+            None
+        } else {
+            AhoCorasickBuilder::new()
+                .ascii_case_insensitive(true)
+                .build(&custom_needles)
+                .ok()
+        };
+        Self {
+            policy,
+            custom_needles,
+            custom_ac,
+        }
     }
 
     pub fn default_envelope() -> Self {
@@ -240,35 +260,26 @@ impl ScannerPipeline {
             }
         }
 
-        let active_needles: Vec<String> = self
-            .policy
-            .custom_needles
-            .iter()
-            .filter(|n| !n.is_empty())
-            .cloned()
-            .collect();
-        if !active_needles.is_empty() {
-            if let Ok(ac) = AhoCorasickBuilder::new()
-                .ascii_case_insensitive(true)
-                .build(&active_needles)
-            {
-                for variant in &variants {
-                    for m in ac.find_iter(variant) {
-                        let idx = m.pattern().as_usize();
-                        let needle = active_needles.get(idx).map_or("custom", String::as_str);
-                        push_unique(Finding {
-                            rule_id: format!("custom_needle_{idx}"),
-                            scanner: String::from("custom"),
-                            category: String::from("scanner:custom_needle"),
-                            severity: Severity::Hard,
-                            matched: redact_match(
-                                needle,
-                                RedactionPolicy::None,
-                                "scanner:custom_needle",
-                            ),
-                            position: m.start(),
-                        });
-                    }
+        if let Some(ref ac) = self.custom_ac {
+            for variant in &variants {
+                for m in ac.find_iter(variant) {
+                    let idx = m.pattern().as_usize();
+                    let needle = self
+                        .custom_needles
+                        .get(idx)
+                        .map_or("custom", String::as_str);
+                    push_unique(Finding {
+                        rule_id: format!("custom_needle_{idx}"),
+                        scanner: String::from("custom"),
+                        category: String::from("scanner:custom_needle"),
+                        severity: Severity::Hard,
+                        matched: redact_match(
+                            needle,
+                            RedactionPolicy::None,
+                            "scanner:custom_needle",
+                        ),
+                        position: m.start(),
+                    });
                 }
             }
         }

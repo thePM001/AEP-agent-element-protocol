@@ -155,6 +155,11 @@ impl LatticeHealthTracker {
             recorded_at_ms: now_ms,
             entry_sha256,
         };
+        const MAX_LEDGER_RECORDS: usize = 10_000;
+        if self.ledger_records.len() >= MAX_LEDGER_RECORDS {
+            let drop_n = self.ledger_records.len() + 1 - MAX_LEDGER_RECORDS;
+            self.ledger_records.drain(..drop_n);
+        }
         self.ledger_records.push(rec.clone());
         rec
     }

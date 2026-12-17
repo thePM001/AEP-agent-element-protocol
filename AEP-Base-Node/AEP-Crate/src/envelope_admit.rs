@@ -231,13 +231,15 @@ pub fn admit_sealed_payload_report_in_view(
             Err(DenyReport::from_error_and_closed(&r.error, &closed))
         }
     };
-    let chain = derive_evaluation_chain_from_verdict(&verdict);
-    tracing::debug!(
-        allow = chain.allow,
-        closed_steps = chain.closed.len(),
-        ledger_rows = chain.ledger.len(),
-        "derived 15-row evaluation-chain projection"
-    );
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        let chain = derive_evaluation_chain_from_verdict(&verdict);
+        tracing::debug!(
+            allow = chain.allow,
+            closed_steps = chain.closed.len(),
+            ledger_rows = chain.ledger.len(),
+            "derived 15-row evaluation-chain projection"
+        );
+    }
     (verdict, Some(trace))
 }
 

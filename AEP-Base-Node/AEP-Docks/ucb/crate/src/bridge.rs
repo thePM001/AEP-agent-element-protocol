@@ -91,6 +91,7 @@ impl UcbRuntime {
         let lattice = LatticeRuntime::from_env(&config.data_dir);
         let journal =
             DiffJournal::with_max_bytes(&config.data_dir, config.wire_limits.journal_max_bytes);
+        let _ = journal.verify_chain_cached();
         let replay = ReplayIndex::open(&config.data_dir);
         let manifests = ManifestStore::new(config.manifest_dir.clone())?;
         let signers = load_manifest_signers(&config.data_dir);
@@ -573,15 +574,23 @@ pub async fn ingest_validated_foreign_payload(
         Value::String(event.session_id.clone()),
     );
     rec.insert(String::from("snapshot"), Value::Object(snapshot));
-    let diff = rt
-        .journal
-        .with_lock(|| rt.journal.append(Value::Object(rec)))
-        .await;
+    let diff = {
+        let _guard = rt.journal.lock_guard().await;
+        let j = rt.journal.clone();
+        tokio::task::spawn_blocking(move || j.append(Value::Object(rec)))
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|r| r)
+    };
     let diff = match diff {
         Ok(d) => d,
         Err(e) => return deny_to_value(DenyReport::from_error(&e.to_string())),
     };
-    if let Err(e) = replay_guard.commit() {
+    let commit_res = tokio::task::spawn_blocking(move || replay_guard.commit())
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|r| r);
+    if let Err(e) = commit_res {
         return deny_to_value(DenyReport::from_error(&format!(
             "replay index persist failed: {e}"
         )));

@@ -80,7 +80,9 @@ pub fn record_side_channel_anomaly(
             "{}",
         ],
     )?;
-    Ok(conn.last_insert_rowid())
+    let row_id = conn.last_insert_rowid();
+    crate::lattice_log::maybe_prune_action_lattice_events(conn);
+    Ok(row_id)
 }
 
 #[cfg(test)]
