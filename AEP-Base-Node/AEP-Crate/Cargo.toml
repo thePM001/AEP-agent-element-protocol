@@ -58,6 +58,8 @@ hex.workspace = true
 sha2.workspace = true
 aes-gcm.workspace = true
 rustls.workspace = true
+subtle = "2.6"
+zeroize = "1"
 tokio-rustls.workspace = true
 axum.workspace = true
 hyper = { version = "1", features = ["http1", "server"] }
@@ -69,6 +71,9 @@ aep-ucm-receipt = { path = "../../AEP-Components/ucm/crates/ucm-receipt", option
 wasmparser = { version = "0.254.2", optional = true }
 wasmtime = { version = "48.0.11", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "anyhow"], optional = true }
 wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 aep-kernel-types = { path = "../../AEP-Components/kernel-types/crate" }

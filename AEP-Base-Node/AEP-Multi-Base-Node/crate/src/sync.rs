@@ -16,6 +16,7 @@ pub fn merkle_root_hex(entries: &[String]) -> String {
         .into_iter()
         .map(|entry| {
             let mut hasher = Sha256::new();
+            hasher.update([0x00]);
             hasher.update(entry.as_bytes());
             hasher.finalize().into()
         })
@@ -32,6 +33,7 @@ pub fn merkle_root_hex(entries: &[String]) -> String {
                 left
             };
             let mut hasher = Sha256::new();
+            hasher.update([0x01]);
             hasher.update(left);
             hasher.update(right);
             next.push(hasher.finalize().into());

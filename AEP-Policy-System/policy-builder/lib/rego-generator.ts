@@ -24,6 +24,12 @@ export function payloadRef(field: string): string {
   return `input.payload[${regoString(name)}]`;
 }
 
+/** Rego expression evaluating to true only when `field` is absent or null (preserves false, 0 and ""). */
+function fieldMissingExpr(field: string): string {
+  const key = regoString(String(field));
+  return `object.get(input.payload, ${key}, "__aep_missing__") == "__aep_missing__"`;
+}
+
 /** A Rego scalar literal for a value read from data or from a manifest. */
 export function regoScalar(value: string | number | boolean): string {
   if (typeof value === "number") {
@@ -264,15 +270,15 @@ deny[msg] {
 # with no cross-validation rule. Coupled fields must appear together.
 deny[msg] {
   a := ${refA}
-  not ${refB}
-  a
+  not is_null(a)
+  ${fieldMissingExpr(fieldB)}
   msg := sprintf(${regoString(`Spectral gap: ${fmt(fieldA)} is set (%v) but coupled field ${fmt(fieldB)} is missing`)}, [a])
 }
 
 deny[msg] {
   b := ${refB}
-  not ${refA}
-  b
+  not is_null(b)
+  ${fieldMissingExpr(fieldA)}
   msg := sprintf(${regoString(`Spectral gap: ${fmt(fieldB)} is set (%v) but coupled field ${fmt(fieldA)} is missing`)}, [b])
 }`;
 
@@ -426,7 +432,7 @@ deny[msg] {
       .map((field) =>
         [
           "deny[msg] {",
-          `  not ${payloadRef(field)}`,
+          `  ${fieldMissingExpr(field)}`,
           `  msg := ${regoString(`Invariant ${inv.id}: required field ${field} is missing`)}`,
           "}",
         ].join("\n"),

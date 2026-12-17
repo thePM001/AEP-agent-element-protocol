@@ -142,11 +142,13 @@ pub fn canonical_external_verb(namespace: &str, verb: &str) -> Result<String, Ex
 pub fn build_canonical_transcript(m: &ExtensionManifest) -> Vec<u8> {
     let mut lines: Vec<String> = vec![
         EXTENSION_SIGN_DOMAIN.to_string(),
+        format!("schema_id={}", m.schema_id),
         format!("extension_id={}", m.extension_id),
         format!("version={}", m.version),
         format!("kind={}", m.kind),
         format!("entrypoint={}", m.entrypoint),
         format!("wasm_sha256={}", m.wasm_sha256),
+        format!("signer_id={}", m.signer_id),
         format!("max_memory_pages={}", m.max_memory_pages),
         format!("max_fuel={}", m.max_fuel),
         format!("timeout_ms={}", m.timeout_ms),

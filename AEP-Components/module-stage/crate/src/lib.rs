@@ -16,9 +16,11 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -385,10 +387,8 @@ impl StageStore {
     ) -> Result<ShadowReplayReport, StageError> {
         validate_id(candidate_id)?;
         let path = self.staged_path(candidate_id);
-        if !path.is_file() {
-            return Err(StageError::CandidateNotFound(candidate_id.to_string()));
-        }
-        let raw = fs::read(&path).map_err(|e| StageError::Io(e.to_string()))?;
+        let raw = read_stage_file(&path)?
+            .ok_or_else(|| StageError::CandidateNotFound(candidate_id.to_string()))?;
         let mut entry: StagedEntry =
             serde_json::from_slice(&raw).map_err(|e| StageError::Decode(e.to_string()))?;
         let report = shadow_replay_candidate(&entry.candidate, history)?;
@@ -410,10 +410,8 @@ impl StageStore {
     ) -> Result<CandidateManifest, StageError> {
         validate_id(candidate_id)?;
         let staged_path = self.staged_path(candidate_id);
-        if !staged_path.is_file() {
-            return Err(StageError::CandidateNotFound(candidate_id.to_string()));
-        }
-        let raw = fs::read(&staged_path).map_err(|e| StageError::Io(e.to_string()))?;
+        let raw = read_stage_file(&staged_path)?
+            .ok_or_else(|| StageError::CandidateNotFound(candidate_id.to_string()))?;
         let entry: StagedEntry =
             serde_json::from_slice(&raw).map_err(|e| StageError::Decode(e.to_string()))?;
         let current_digest = entry.candidate.canonical_digest()?;
@@ -483,10 +481,9 @@ impl StageStore {
 
     /// List currently live temporary grants/leases.
     pub fn active_temporary_grants(&self) -> Result<Vec<TemporaryGrant>, StageError> {
-        if !self.grants_path.is_file() {
+        let Some(raw) = read_stage_file(&self.grants_path)? else {
             return Ok(Vec::new());
-        }
-        let raw = fs::read(&self.grants_path).map_err(|e| StageError::Io(e.to_string()))?;
+        };
         serde_json::from_slice(&raw).map_err(|e| StageError::Decode(e.to_string()))
     }
 
@@ -588,28 +585,113 @@ fn compute_snapshot_hmac(
     Ok(out)
 }
 
+static STAGE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+fn stage_euid() -> u32 {
+    #[allow(unsafe_code)]
+    // SAFETY: libc::geteuid returns the process effective UID without side effects.
+    unsafe {
+        libc::geteuid()
+    }
+}
+
+fn read_stage_file(path: &Path) -> Result<Option<Vec<u8>>, StageError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StageError::Io(e.to_string())),
+    };
+    let meta = file.metadata().map_err(|e| StageError::Io(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(StageError::Io(format!(
+            "refusing non-regular stage file {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.permissions().mode() & 0o077) != 0 || meta.uid() != stage_euid() {
+            return Err(StageError::Io(format!(
+                "refusing stage file {} with insecure permissions or owner",
+                path.display()
+            )));
+        }
+    }
+    let mut out = Vec::new();
+    file.read_to_end(&mut out)
+        .map_err(|e| StageError::Io(e.to_string()))?;
+    Ok(Some(out))
+}
+
 fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), StageError> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| StageError::Decode(e.to_string()))?;
     let parent = path
         .parent()
         .ok_or_else(|| StageError::Io("path missing parent".into()))?;
-    let tmp = parent.join(format!(
-        ".{}.tmp",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("stage")
-    ));
-    let mut opts = OpenOptions::new();
-    opts.create(true).truncate(true).write(true);
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(StageError::Io(format!(
+                "refusing to overwrite symlink stage file {}",
+                path.display()
+            )));
+        }
+    }
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("stage");
+    let lock_path = parent.join(format!(".{name}.lock"));
+    let mut lock_opts = OpenOptions::new();
+    lock_opts.read(true).write(true).create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        lock_opts
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
     }
-    let mut file = opts.open(&tmp).map_err(|e| StageError::Io(e.to_string()))?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
+    let lock_fd = lock_opts
+        .open(&lock_path)
         .map_err(|e| StageError::Io(e.to_string()))?;
-    drop(file);
-    fs::rename(&tmp, path).map_err(|e| StageError::Io(e.to_string()))?;
+    lock_fd.lock().map_err(|e| StageError::Io(e.to_string()))?;
+    let seq = STAGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(&bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(StageError::Io(e.to_string()));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(StageError::Io(e.to_string()));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    drop(lock_fd);
     Ok(())
 }
 
@@ -640,7 +722,9 @@ fn read_json_dir<T: for<'de> Deserialize<'de>>(dir: &Path) -> Result<Vec<T>, Sta
         .collect();
     entries.sort();
     for path in entries {
-        let raw = fs::read(&path).map_err(|e| StageError::Io(e.to_string()))?;
+        let Some(raw) = read_stage_file(&path)? else {
+            continue;
+        };
         let parsed: T =
             serde_json::from_slice(&raw).map_err(|e| StageError::Decode(e.to_string()))?;
         out.push(parsed);
@@ -899,5 +983,28 @@ mod tests {
             "recovery must never resurrect archived temporary grants"
         );
         assert_eq!(stage.active_modules().unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_sec_060_stage_refuses_symlink_and_group_readable() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let stage = StageStore::new(dir.path()).unwrap();
+        let victim = dir.path().join("victim.json");
+        fs::write(&victim, b"[]").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let grants_link = dir.path().join("temporary-grants.json");
+        symlink(&victim, &grants_link).unwrap();
+        assert!(stage.active_temporary_grants().is_err());
+
+        fs::remove_file(&grants_link).unwrap();
+        fs::write(&grants_link, b"[]").unwrap();
+        fs::set_permissions(&grants_link, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(stage.active_temporary_grants().is_err());
+
+        fs::set_permissions(&grants_link, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(stage.active_temporary_grants().unwrap().is_empty());
     }
 }

@@ -54,7 +54,7 @@ pub fn provision_caw_kernel_dock_identity(
     let path = manifest_dir.join("caw-kernel-dock.json");
     let text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| crate::BaseNodeError::Io(format!("caw-kernel-dock manifest encode: {e}")))?;
-    std::fs::write(&path, text)
+    crate::dock_keys_store::write_secret_file_atomic(&path, text.as_bytes())
         .map_err(|e| crate::BaseNodeError::Io(format!("caw-kernel-dock manifest write: {e}")))?;
     let mut manifests = runtime
         .admit

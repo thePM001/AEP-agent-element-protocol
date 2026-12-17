@@ -24,7 +24,7 @@ use serde::Deserialize;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
@@ -270,7 +270,11 @@ where
             }
             res = tokio::time::timeout(idle, read_line_limited(&mut reader, MAX_LINE_BYTES)) => {
                 match res {
-                    Ok(r) => Some(r?),
+                    Ok(Ok(line_opt)) => Some(Ok(line_opt)),
+                    Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("exceeds") => {
+                        Some(Err(()))
+                    }
+                    Ok(Err(e)) => return Err(e),
                     Err(_) => {
                         note_connection_closed(port, "idle");
                         break;
@@ -280,24 +284,9 @@ where
         };
         let line = match read_res {
             None => break,
-            Some(Some(l)) => l,
-            Some(None) => {
-                // The line reader reports a clean end of stream and a line past
-                // the cap the same way, so probe the stream. Pending bytes mean
-                // the line crossed the cap. An empty probe means the peer
-                // closed, which is not a side channel anomaly.
-                let pending =
-                    match tokio::time::timeout(Duration::from_millis(250), reader.fill_buf()).await
-                    {
-                        Ok(Ok(buf)) => !buf.is_empty(),
-                        // A read error or a quiet stream after a full cap is not a
-                        // clean close, so the line counts as over the cap.
-                        Ok(Err(_)) => true,
-                        Err(_) => true,
-                    };
-                if !pending {
-                    break;
-                }
+            Some(Ok(Some(l))) => l,
+            Some(Ok(None)) => break,
+            Some(Err(())) => {
                 let rt = runtime.clone();
                 let resp = on_blocking_pool(move || match lock_or_deny(&rt.record.db, "db") {
                     Ok(db) => {

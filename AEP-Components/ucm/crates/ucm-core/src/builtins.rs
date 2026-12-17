@@ -5,7 +5,9 @@
 use crate::budget::Budget;
 use crate::error::{domain_err, type_err, Result, UcmError};
 use crate::library::Library;
-use crate::num::{isqrt, round_rat_to_int, round_to_scale, sqrt_round, Decimal, Rat, RoundMode};
+use crate::num::{
+    isqrt, round_rat_to_int, round_to_scale_budgeted, sqrt_round_budgeted, Decimal, Rat, RoundMode,
+};
 use crate::ops::{compare, exact_of_float, num_join, qty, qty_ty};
 use crate::units::{dim_render, parse_unit, Dim, DIMLESS};
 use crate::value::{check_currency, Ty, Value};
@@ -89,7 +91,7 @@ pub static BUILTINS: &[Builtin] = &[
         doc: "Round to a number of decimal places with an explicit mode: half_even, half_up, half_down, up, down, floor or ceiling.",
         aliases: &["round to decimal places", "rounding", "round half even", "bankers rounding", "round currency"], example: "round(2/3, 4, \"half_even\")", float_only: false,
         ty: |_, a| { arity("round", a, 3)?; want_int("round", &a[1])?; want_mode("round", &a[2])?; match &a[0] { t if t.is_exact_num() => Ok(Ty::Decimal), Ty::Money(c) => Ok(Ty::Money(c.clone())), t => type_err(format!("round needs an exact number or money, got {}", t.name())) } },
-        run: |_, a| round_value(&a[0], scale_arg(&a[1])?, mode_arg(&a[2])?),
+        run: |c, a| round_value(c.budget, &a[0], scale_arg(&a[1])?, mode_arg(&a[2])?),
     },
     Builtin {
         name: "min", category: "number", signature: "min(a, b) or min(vector)", doc: "Smaller of two comparable values. With one vector argument, its smallest item.",
@@ -180,7 +182,7 @@ pub static BUILTINS: &[Builtin] = &[
         doc: "Square root rounded to scale decimal places with an explicit mode. Inside a float block, sqrt(x) is the binary64 root.",
         aliases: &["square root", "root"], example: "sqrt(2, 10, \"half_even\")", float_only: false,
         ty: |c, a| { if a.len() == 1 { if c.float_mode { return float_fn("sqrt", a, 1); } return type_err("sqrt(x) needs a float block, use sqrt(x, scale, mode) for an exact result"); } arity("sqrt", a, 3)?; want_exact("sqrt", &a[0])?; want_int("sqrt", &a[1])?; want_mode("sqrt", &a[2])?; Ok(Ty::Decimal) },
-        run: |_, a| { if a.len() == 1 { return Ok(Value::Float(f(&a[0])?.sqrt())); } Ok(Value::Dec(sqrt_round(&rat(&a[0])?, scale_arg(&a[1])?, mode_arg(&a[2])?)?)) },
+        run: |c, a| { if a.len() == 1 { return Ok(Value::Float(f(&a[0])?.sqrt())); } Ok(Value::Dec(sqrt_round_budgeted(&rat(&a[0])?, scale_arg(&a[1])?, mode_arg(&a[2])?, c.budget)?)) },
     },
     fl1!("exp", f64::exp, "e to the power x, binary64.", &["exponential", "e to the x"]),
     fl1!("ln", f64::ln, "Natural logarithm, binary64.", &["natural log", "log e"]),
@@ -315,7 +317,7 @@ pub static BUILTINS: &[Builtin] = &[
         name: "len", category: "vector", signature: "len(v) -> int", doc: "Number of items.",
         aliases: &["length", "size", "count of items"], example: "len([1, 2, 3])", float_only: false,
         ty: |_, a| { arity("len", a, 1)?; elem("len", &a[0])?; Ok(Ty::Int) },
-        run: |_, a| Ok(Value::Int(BigInt::from(vecv(&a[0])?.len()))),
+        run: |c, a| { let items = vecv(&a[0])?; c.budget.len(items.len() as u64)?; Ok(Value::Int(BigInt::from(items.len()))) },
     },
     Builtin {
         name: "at", category: "vector", signature: "at(v, i) -> item", doc: "Item at zero based index i.",
@@ -443,13 +445,13 @@ pub static BUILTINS: &[Builtin] = &[
         name: "stddev", category: "statistics", signature: "stddev(v, scale, mode) -> decimal", doc: "Population standard deviation of exact numbers, rounded to scale places with an explicit mode.",
         aliases: &["standard deviation", "population standard deviation", "sigma"], example: "stddev([2, 4, 4, 4, 5, 5, 7, 9], 6, \"half_even\")", float_only: false,
         ty: |_, a| { arity("stddev", a, 3)?; let e = elem("stddev", &a[0])?; if !(e.is_exact_num() || e == Ty::Empty) { return type_err("stddev needs exact numbers"); } want_int("stddev", &a[1])?; want_mode("stddev", &a[2])?; Ok(Ty::Decimal) },
-        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, false)?; Ok(Value::Dec(sqrt_round(&r, scale_arg(&a[1])?, mode_arg(&a[2])?)?)) },
+        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, false)?; Ok(Value::Dec(sqrt_round_budgeted(&r, scale_arg(&a[1])?, mode_arg(&a[2])?, c.budget)?)) },
     },
     Builtin {
         name: "stddev_sample", category: "statistics", signature: "stddev_sample(v, scale, mode) -> decimal", doc: "Sample standard deviation of exact numbers, rounded to scale places with an explicit mode.",
         aliases: &["sample standard deviation"], example: "stddev_sample([1, 2, 3, 4], 6, \"half_even\")", float_only: false,
         ty: |_, a| { arity("stddev_sample", a, 3)?; let e = elem("stddev_sample", &a[0])?; if !(e.is_exact_num() || e == Ty::Empty) { return type_err("stddev_sample needs exact numbers"); } want_int("stddev_sample", &a[1])?; want_mode("stddev_sample", &a[2])?; Ok(Ty::Decimal) },
-        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, true)?; Ok(Value::Dec(sqrt_round(&r, scale_arg(&a[1])?, mode_arg(&a[2])?)?)) },
+        run: |c, a| { let items = vecv(&a[0])?; c.budget.charge((items.len() as u64).saturating_mul(4))?; let r = variance(c, items, true)?; Ok(Value::Dec(sqrt_round_budgeted(&r, scale_arg(&a[1])?, mode_arg(&a[2])?, c.budget)?)) },
     },
     Builtin {
         name: "percentile", category: "statistics", signature: "percentile(v, p, \"nearest_rank\" | \"linear\") -> rational",

@@ -287,18 +287,26 @@ fn stage_signed_registry(
 
     // 3. Copy both `kind: "wasm_extension"` manifests into the registry directory alongside a
     //    non-extension registry entry to verify kind filtering.
-    for (src_rel, dst_name) in [
+    for (src_rel, dst_name, digest) in [
         (
             "AEP-Components/wasm-components/example-wall-rust/manifest.json",
             "example-wall-rust.json",
+            &rust_digest,
         ),
         (
             "AEP-Components/wasm-components/example-wall-wat/manifest.json",
             "example-wall-wat.json",
+            &wat_digest,
         ),
     ] {
         let raw = std::fs::read_to_string(root.join(src_rel)).expect("read extension manifest");
-        std::fs::write(registry_dir.join(dst_name), raw).expect("write registry manifest");
+        let mut doc: Value = serde_json::from_str(&raw).expect("parse extension manifest");
+        doc["implementation"]["sha256"] = Value::String(digest.clone());
+        std::fs::write(
+            registry_dir.join(dst_name),
+            serde_json::to_string_pretty(&doc).expect("encode extension manifest"),
+        )
+        .expect("write registry manifest");
     }
     std::fs::write(
         registry_dir.join("ignored-library.json"),
@@ -450,4 +458,49 @@ fn registry_loads_wasm_extension_manifests_and_runs_vectors_in_single_pass() {
             "envelope-v1 {vid}: closed walls drifted from native Admit"
         );
     }
+}
+
+#[test]
+fn aep_sec_060_enabled_kernel_requires_pin_and_trusted_keys() {
+    let wasm_dir = components_dir();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let registry_dir = tmp.path().join("registry");
+    let artifacts_dir = tmp.path().join("artifacts");
+    std::fs::create_dir_all(&registry_dir).expect("mkdir registry");
+    std::fs::create_dir_all(&artifacts_dir).expect("mkdir artifacts");
+
+    let cfg = stage_signed_registry(&registry_dir, &artifacts_dir, &wasm_dir);
+
+    // 1. Empty trusted_signing_keys must be refused by extension loader when wasm_kernel is enabled.
+    let mut no_keys_cfg = cfg.clone();
+    no_keys_cfg.trusted_signing_keys.clear();
+    let mut host_no_keys = BaseNodeWasmKernel::new(no_keys_cfg.limits.clone(), None).expect("host");
+    let err_no_keys = host_no_keys.load_extension_walls_from_registry(
+        &registry_dir,
+        &artifacts_dir,
+        Some(&no_keys_cfg),
+    );
+    assert!(
+        matches!(err_no_keys, Err(WasmKernelError::NoTrustedSigningKeys)),
+        "expected NoTrustedSigningKeys, got {err_no_keys:?}"
+    );
+
+    // 2. Removing implementation.sha256 from an extension manifest must be refused.
+    let manifest_path = registry_dir.join("example-wall-rust.json");
+    let raw = std::fs::read_to_string(&manifest_path).expect("read manifest");
+    let mut doc: Value = serde_json::from_str(&raw).expect("parse manifest");
+    doc["implementation"]
+        .as_object_mut()
+        .expect("implementation object")
+        .remove("sha256");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&doc).expect("encode manifest"),
+    )
+    .expect("write stripped manifest");
+    let err_no_pin = BaseNodeWasmKernel::load_from_config(tmp.path(), &cfg, None);
+    assert!(
+        matches!(err_no_pin, Err(WasmKernelError::MissingDigestPin(_))),
+        "expected MissingDigestPin"
+    );
 }

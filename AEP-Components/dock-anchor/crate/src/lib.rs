@@ -9,12 +9,15 @@
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::Zeroize;
+
+static ANCHOR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -176,14 +179,7 @@ impl AnchorStore {
         scope_id: &str,
     ) -> Result<AnchorRecord, AnchorError> {
         let path = self.anchor_path(scope_kind, scope_id)?;
-        if !path.is_file() {
-            return Err(AnchorError::MissingAnchor(format!(
-                "{}:{scope_id}",
-                scope_kind.as_str()
-            )));
-        }
-        check_private_permissions(&path)?;
-        let raw = fs::read(&path).map_err(|e| AnchorError::Io(e.to_string()))?;
+        let raw = read_private_anchor_bytes(&path, scope_kind, scope_id)?;
         let record: AnchorRecord =
             serde_json::from_slice(&raw).map_err(|e| AnchorError::Decode(e.to_string()))?;
         if record.format != ANCHOR_FORMAT_V1 {
@@ -230,42 +226,46 @@ impl AnchorStore {
     ) -> Result<AnchorRecord, AnchorError> {
         validate_head(incoming)?;
         let path = self.anchor_path(scope_kind, scope_id)?;
-        let next = if path.exists() {
-            let current = self.load(scope_kind, scope_id)?;
-            check_monotonicity(&current, incoming)?;
-            let next_clock = current.clock_floor_unix.max(incoming.observed_at_unix);
-            let changed =
-                incoming.revision > current.revision || next_clock > current.clock_floor_unix;
-            if !changed {
-                return Ok(current);
+        let _guard = lock_anchor_path(&path)?;
+        let next = match self.load(scope_kind, scope_id) {
+            Ok(current) => {
+                check_monotonicity(&current, incoming)?;
+                let next_clock = current.clock_floor_unix.max(incoming.observed_at_unix);
+                let changed =
+                    incoming.revision > current.revision || next_clock > current.clock_floor_unix;
+                if !changed {
+                    return Ok(current);
+                }
+                build_signed_record(
+                    &self.key,
+                    scope_kind,
+                    scope_id,
+                    incoming.revision,
+                    incoming.tree_size,
+                    &incoming.head_digest,
+                    next_clock,
+                    current.sequence.saturating_add(1),
+                )?
             }
-            build_signed_record(
-                &self.key,
-                scope_kind,
-                scope_id,
-                incoming.revision,
-                incoming.tree_size,
-                &incoming.head_digest,
-                next_clock,
-                current.sequence.saturating_add(1),
-            )?
-        } else {
-            if !allow_initial_bootstrap {
-                return Err(AnchorError::MissingAnchor(format!(
-                    "{}:{scope_id}",
-                    scope_kind.as_str()
-                )));
+            Err(AnchorError::MissingAnchor(_)) => {
+                if !allow_initial_bootstrap {
+                    return Err(AnchorError::MissingAnchor(format!(
+                        "{}:{scope_id}",
+                        scope_kind.as_str()
+                    )));
+                }
+                build_signed_record(
+                    &self.key,
+                    scope_kind,
+                    scope_id,
+                    incoming.revision,
+                    incoming.tree_size,
+                    &incoming.head_digest,
+                    incoming.observed_at_unix,
+                    1,
+                )?
             }
-            build_signed_record(
-                &self.key,
-                scope_kind,
-                scope_id,
-                incoming.revision,
-                incoming.tree_size,
-                &incoming.head_digest,
-                incoming.observed_at_unix,
-                1,
-            )?
+            Err(e) => return Err(e),
         };
         write_atomic_0600(&path, &next)?;
         Ok(next)
@@ -392,55 +392,133 @@ fn verify_record_hmac(key: &AnchorKey, record: &AnchorRecord) -> Result<(), Anch
 }
 
 #[cfg(unix)]
-fn check_private_permissions(path: &Path) -> Result<(), AnchorError> {
-    use std::os::unix::fs::PermissionsExt;
-    let meta = fs::metadata(path).map_err(|e| AnchorError::Io(e.to_string()))?;
-    if (meta.permissions().mode() & 0o077) != 0 {
-        return Err(AnchorError::InsecurePermissions(path.display().to_string()));
+fn anchor_euid() -> u32 {
+    #[allow(unsafe_code)]
+    // SAFETY: libc::geteuid is always safe and returns the caller effective UID.
+    unsafe {
+        libc::geteuid()
     }
-    Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_private_permissions(_path: &Path) -> Result<(), AnchorError> {
-    Ok(())
+fn read_private_anchor_bytes(
+    path: &Path,
+    scope_kind: AnchorScopeKind,
+    scope_id: &str,
+) -> Result<Vec<u8>, AnchorError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AnchorError::MissingAnchor(format!(
+                "{}:{scope_id}",
+                scope_kind.as_str()
+            )));
+        }
+        Err(e) => {
+            #[cfg(unix)]
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                return Err(AnchorError::InsecurePermissions(path.display().to_string()));
+            }
+            return Err(AnchorError::Io(e.to_string()));
+        }
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| AnchorError::Io(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(AnchorError::InsecurePermissions(path.display().to_string()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.permissions().mode() & 0o077) != 0 || meta.uid() != anchor_euid() {
+            return Err(AnchorError::InsecurePermissions(path.display().to_string()));
+        }
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)
+        .map_err(|e| AnchorError::Io(e.to_string()))?;
+    Ok(buf)
+}
+
+fn lock_anchor_path(path: &Path) -> Result<File, AnchorError> {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("anchor");
+    let lock_path = path.with_file_name(format!(".{name}.lock"));
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
+    }
+    let file = opts
+        .open(&lock_path)
+        .map_err(|e| AnchorError::Io(e.to_string()))?;
+    file.lock().map_err(|e| AnchorError::Io(e.to_string()))?;
+    Ok(file)
 }
 
 fn write_atomic_0600(path: &Path, record: &AnchorRecord) -> Result<(), AnchorError> {
     let parent = path
         .parent()
         .ok_or_else(|| AnchorError::Io("anchor path missing parent".into()))?;
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(AnchorError::InsecurePermissions(path.display().to_string()));
+        }
+    }
     let bytes =
         serde_json::to_vec_pretty(record).map_err(|e| AnchorError::Decode(e.to_string()))?;
+    let seq = ANCHOR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.tmp.{}",
+        ".{}.tmp.{}.{}.{}",
         path.file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("anchor"),
-        record.sequence
+        record.sequence,
+        std::process::id(),
+        seq
     );
     let tmp_path = parent.join(tmp_name);
-    let mut opts = OpenOptions::new();
-    opts.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(&bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AnchorError::Io(e.to_string()));
     }
-    let mut file = opts
-        .open(&tmp_path)
-        .map_err(|e| AnchorError::Io(e.to_string()))?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| AnchorError::Io(e.to_string()))?;
-    drop(file);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| AnchorError::Io(e.to_string()))?;
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AnchorError::Io(e.to_string()));
     }
-    fs::rename(&tmp_path, path).map_err(|e| AnchorError::Io(e.to_string()))?;
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -669,5 +747,22 @@ mod tests {
                 Err(AnchorError::InsecurePermissions(_))
             ));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_sec_060_symlink_anchor_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let (dir, store) = test_store();
+        let victim = dir.path().join("victim.anchor");
+        fs::write(&victim, b"{}").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).unwrap();
+        let path = store
+            .anchor_path(AnchorScopeKind::StigmergyHead, "stig-link")
+            .unwrap();
+        symlink(&victim, &path).unwrap();
+        assert!(store
+            .load(AnchorScopeKind::StigmergyHead, "stig-link")
+            .is_err());
     }
 }

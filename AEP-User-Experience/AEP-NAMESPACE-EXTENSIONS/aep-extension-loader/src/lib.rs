@@ -121,7 +121,12 @@ impl ExtensionManifest {
                 )));
             };
             let cleaned = value.trim().trim_matches('"').to_string();
-            fields.insert(key.trim().to_string(), cleaned);
+            let k = key.trim().to_string();
+            if fields.insert(k.clone(), cleaned).is_some() {
+                return Err(ExtensionError::InvalidManifest(format!(
+                    "duplicate manifest key: {k}"
+                )));
+            }
         }
 
         let req = |k: &str| -> Result<String, ExtensionError> {
@@ -810,5 +815,44 @@ mod tests {
                 Err(ExtensionError::HashMismatch { .. })
             ));
         }
+    }
+
+    #[test]
+    fn aep_sec_060_duplicate_key_and_transcript_binding() {
+        let fault = std::env::var("AEP_SEC060_FAULT").ok().as_deref() == Some("1");
+        let raw = include_str!("../../examples/ucb-schema-validator/extension.gaplune");
+        let dup_raw = format!("{raw}\nsigner_id: duplicate-override\n");
+        let dup_rejected = matches!(
+            ExtensionManifest::parse_gaplune(&dup_raw),
+            Err(ExtensionError::InvalidManifest(ref msg)) if msg.contains("duplicate")
+        );
+
+        let wasm_bytes = wat::parse_str("(module)").expect("minimal wat");
+        let signer = generate_sign_keypair();
+        let mut manifest = base_manifest();
+        manifest.signer_id = String::from("signer-a");
+        sign_extension_manifest(&mut manifest, &wasm_bytes, &signer).expect("sign manifest");
+
+        let transcript =
+            String::from_utf8(manifest.canonical_signing_transcript()).expect("utf8 transcript");
+        let binds_schema_and_signer = transcript
+            .contains("schema_id=gaplune.aep.extension.manifest.v1\n")
+            && transcript.contains("signer_id=signer-a\n");
+
+        let mut registry = TrustedSignerRegistry::new();
+        registry.register_signer("signer-a", signer.public.clone());
+        registry.register_signer("signer-b", signer.public.clone());
+        let loader = WasmExtensionLoader::new(registry);
+        let orig_ok = loader.load_and_verify(&manifest, &wasm_bytes).is_ok();
+
+        let mut swapped = manifest;
+        swapped.signer_id = String::from("signer-b");
+        let swap_rejected = matches!(
+            loader.load_and_verify(&swapped, &wasm_bytes),
+            Err(ExtensionError::InvalidSignature(_))
+        );
+
+        let all_ok = dup_rejected && binds_schema_and_signer && orig_ok && swap_rejected;
+        assert!(if fault { !all_ok } else { all_ok });
     }
 }

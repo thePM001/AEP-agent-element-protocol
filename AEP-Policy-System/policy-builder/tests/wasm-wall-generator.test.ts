@@ -173,4 +173,50 @@ describe("WasmWallGenerator (Policy System AI custom Admit walls)", () => {
     expect(wall.evaluate(JSON.stringify({ action: { payload: { currency: "EUR" } } })).closed).toBe(false);
     expect(wall.evaluate(JSON.stringify({ action: { payload: { currency: "BTC" } } })).closed).toBe(true);
   });
+
+  it("AEP-SEC-060: denies unicode-escaped forbidden terms, omitted constrained fields and inverted RFC3339 timestamps", async () => {
+    const fault = process.env.AEP_SEC060_FAULT === "1";
+    const proposal = gen.generateFromAiSpec({
+      id: "sec060-unicode",
+      name: "Unicode Forbidden Term",
+      description: "Block DROP TABLE even when JSON unicode-escaped and require bounded fields.",
+      forbiddenTerms: ["DROP TABLE"],
+      numericBounds: [{ field: "rows", min: 1, max: 50 }],
+      allowedValues: { region: ["eu"] },
+    });
+    const wall = await loadGeneratedWall(proposal.jsSource);
+    const escapedEnvelope = '{"action":{"payload":{"rows":5,"region":"eu","sql":"\\u0044ROP TABLE users"}}}';
+    const verdict = wall.evaluate(escapedEnvelope);
+    expect(fault ? !verdict.closed : verdict.closed).toBe(true);
+    expect(wall.evaluate(JSON.stringify({ action: { payload: { region: "eu" } } })).closed).toBe(true);
+    expect(wall.evaluate(JSON.stringify({ action: { payload: { rows: 5 } } })).closed).toBe(true);
+    expect(wall.evaluate(JSON.stringify({ action: { payload: { rows: 5, region: "eu" } } })).closed).toBe(false);
+
+    const temporal = gen.generateFromInvariant(
+      { id: "t_rfc", description: "start <= end", fields: ["start", "end"], invariantType: "temporal" },
+      "sec060_v1"
+    );
+    const tWall = await loadGeneratedWall(temporal.jsSource);
+    expect(
+      tWall.evaluate(JSON.stringify({ action: { payload: { start: "2026-01-01T00:00:00Z", end: "2026-02-01T00:00:00Z" } } })).closed
+    ).toBe(false);
+    expect(
+      tWall.evaluate(JSON.stringify({ action: { payload: { start: "2026-03-01T00:00:00Z", end: "2026-02-01T00:00:00Z" } } })).closed
+    ).toBe(true);
+    expect(tWall.evaluate(JSON.stringify({ action: { payload: { start: "2026-01-01T00:00:00Z" } } })).closed).toBe(true);
+
+    const eq = gen.generateFromInvariant(
+      { id: "eq_req", description: "a == b", fields: ["a", "b"], invariantType: "equality" },
+      "sec060_v1"
+    );
+    const eqWall = await loadGeneratedWall(eq.jsSource);
+    expect(eqWall.evaluate(JSON.stringify({ action: { payload: { a: "x" } } })).closed).toBe(true);
+
+    const mem = gen.generateFromInvariant(
+      { id: "mem_req", description: "env allowed", fields: ["env"], invariantType: "membership", values: ["dev"] },
+      "sec060_v1"
+    );
+    const memWall = await loadGeneratedWall(mem.jsSource);
+    expect(memWall.evaluate(JSON.stringify({ action: { payload: {} } })).closed).toBe(true);
+  });
 });

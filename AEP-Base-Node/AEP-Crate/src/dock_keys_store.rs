@@ -12,8 +12,13 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use zeroize::{Zeroize, Zeroizing};
+
+static SECRET_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::BaseNodeError;
 
@@ -59,17 +64,113 @@ fn dock_seal_key_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DOCK_SEAL_KEY_FILE)
 }
 
-fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("refusing symlink secret directory {}", dir.display()),
+            ));
+        }
+    }
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = fs::metadata(dir)?;
-        let mut perms = meta.permissions();
-        perms.set_mode(0o700);
-        fs::set_permissions(dir, perms)?;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let d = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(dir)?;
+        let mut perms = d.metadata()?.permissions();
+        if (perms.mode() & 0o777) != 0o700 {
+            perms.set_mode(0o700);
+            d.set_permissions(perms)?;
+        }
     }
     Ok(())
+}
+
+/// Acquire an exclusive advisory lock on a sibling `.lock` file without unlinking it.
+pub(crate) fn acquire_key_lock(path: &Path) -> io::Result<File> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "secret path has no parent"))?;
+    ensure_private_dir(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("secret");
+    let lock_path = parent.join(format!(".{name}.lock"));
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
+    }
+    let file = opts.open(&lock_path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("secret lock {} is not a regular file", lock_path.display()),
+        ));
+    }
+    file.lock()?;
+    Ok(file)
+}
+
+/// Open an existing secret file with `O_NOFOLLOW` and verify via `fstat` that it is a regular
+/// file owned by the current effective UID with no group or world permission bits set.
+pub(crate) fn read_private_bytes(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("refusing symlink secret file {}", path.display()),
+            );
+        }
+        e
+    })?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing non-regular secret file {}", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.permissions().mode() & 0o077) != 0 || meta.uid() != current_euid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "secret file {} must be mode 0600 owned by current user",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    let mut buf = Zeroizing::new(Vec::new());
+    file.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+pub(crate) fn read_private_string(path: &Path) -> io::Result<Zeroizing<String>> {
+    let mut raw = read_private_bytes(path)?;
+    let owned = std::mem::take(&mut *raw);
+    String::from_utf8(owned)
+        .map(Zeroizing::new)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Validate an agent identifier before interpolating into a filesystem path.
@@ -93,34 +194,48 @@ pub fn validate_agent_id_path_component(agent_id: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Atomically create a secret file with mode 0600 from birth (no TOCTOU window) and
-/// replace `path` via rename.
-pub fn write_secret_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "secret path has no parent",
-        )
-    })?;
-    ensure_private_dir(parent)?;
+/// Atomically create a secret file with mode 0600 from birth (no TOCTOU window), hold an
+/// exclusive advisory lock and replace `path` via rename without following symlinks.
+pub fn write_secret_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _guard = acquire_key_lock(path)?;
+    write_secret_file_atomic_unlocked(path, bytes)
+}
+
+pub(crate) fn write_secret_file_atomic_unlocked(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "secret path has no parent"))?;
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to overwrite symlink secret file {}",
+                    path.display()
+                ),
+            ));
+        }
+    }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("secret");
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = parent.join(format!(".{name}.tmp.{}.{nonce}", std::process::id()));
-    let mut opts = fs::OpenOptions::new();
+    let mut rnd = [0u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut rnd);
+    let seq = SECRET_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".{name}.tmp.{}.{seq}.{}",
+        std::process::id(),
+        hex::encode(rnd)
+    ));
+    let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
     }
-    let write_res = (|| -> std::io::Result<()> {
+    let write_res = (|| -> io::Result<()> {
         let mut f = opts.open(&tmp)?;
         #[cfg(unix)]
         {
@@ -138,6 +253,10 @@ pub fn write_secret_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
+    }
+    #[cfg(unix)]
+    if let Ok(dir_fd) = File::open(parent) {
+        let _ = dir_fd.sync_all();
     }
     Ok(())
 }
@@ -157,83 +276,64 @@ fn restrict_secret_file_permissions(path: &Path) {
 
 #[cfg(unix)]
 fn current_euid() -> u32 {
-    extern "C" {
-        fn geteuid() -> u32;
-    }
-    // SAFETY: geteuid is always available on Unix and has no failure mode.
-    unsafe { geteuid() }
+    // SAFETY: libc::geteuid is always available on Unix and has no failure mode.
+    unsafe { libc::geteuid() }
 }
 
-#[cfg(unix)]
-fn secret_file_permissions_ok(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path)
-        .map(|meta| {
-            let mode_ok = (meta.permissions().mode() & 0o077) == 0;
-            let owner_ok = meta.uid() == current_euid();
-            mode_ok && owner_ok
-        })
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn secret_file_permissions_ok(_path: &Path) -> bool {
-    true
-}
-
-fn write_secret_json(path: &Path, json: &str) -> std::io::Result<()> {
-    let payload = format!("{json}\n");
+fn write_secret_json(path: &Path, json: &str) -> io::Result<()> {
+    let payload = Zeroizing::new(format!("{json}\n"));
     write_secret_file_atomic(path, payload.as_bytes())
 }
 
 /// Resolve AES-256 seal key: AEP_DOCK_SEAL_KEY (64 hex chars) or local dock-seal.key.
-fn resolve_seal_key(data_dir: &Path) -> Result<[u8; 32], BaseNodeError> {
+fn resolve_seal_key(data_dir: &Path) -> Result<Zeroizing<[u8; 32]>, BaseNodeError> {
     if let Ok(hex_key) = std::env::var("AEP_DOCK_SEAL_KEY") {
+        let hex_key = Zeroizing::new(hex_key);
         let trimmed = hex_key.trim();
         if !trimmed.is_empty() {
-            let bytes =
-                hex::decode(trimmed).map_err(|e| BaseNodeError::SealKeyDecode(e.to_string()))?;
+            let bytes = Zeroizing::new(
+                hex::decode(trimmed).map_err(|e| BaseNodeError::SealKeyDecode(e.to_string()))?,
+            );
             if bytes.len() != 32 {
                 return Err(BaseNodeError::SealKeyLength(bytes.len()));
             }
-            let mut out = [0u8; 32];
+            let mut out = Zeroizing::new([0u8; 32]);
             out.copy_from_slice(&bytes);
             return Ok(out);
         }
     }
     let path = dock_seal_key_path(data_dir);
-    if path.exists() {
-        if !secret_file_permissions_ok(&path) {
+    match read_private_bytes(&path) {
+        Ok(raw) => {
+            if raw.len() != 32 {
+                return Err(BaseNodeError::SealKeyFileLength {
+                    got: raw.len(),
+                    path: path.display().to_string(),
+                });
+            }
+            let mut out = Zeroizing::new([0u8; 32]);
+            out.copy_from_slice(&raw);
+            return Ok(out);
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             return Err(BaseNodeError::SealKeyPermissions {
                 path: path.display().to_string(),
             });
         }
-        let raw = fs::read(&path)?;
-        if raw.len() != 32 {
-            return Err(BaseNodeError::SealKeyFileLength {
-                got: raw.len(),
-                path: path.display().to_string(),
-            });
-        }
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&raw);
-        return Ok(out);
+        Err(e) => return Err(BaseNodeError::from(e)),
     }
-    // Generate local seal key once (0600).
-    let mut key = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut key);
-    if let Some(parent) = path.parent() {
-        ensure_private_dir(parent)?;
-    }
-    write_secret_file_atomic(&path, &key)?;
+    // Generate local seal key once (0600) under exclusive lock.
+    let mut key = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(&mut *key);
+    write_secret_file_atomic(&path, &*key)?;
     Ok(key)
 }
 
 fn seal_plaintext(data_dir: &Path, plaintext: &[u8]) -> Result<String, BaseNodeError> {
     let key = resolve_seal_key(data_dir)?;
     let cipher =
-        Aes256Gcm::new_from_slice(&key).map_err(|e| BaseNodeError::Crypto(e.to_string()))?;
+        Aes256Gcm::new_from_slice(&*key).map_err(|e| BaseNodeError::Crypto(e.to_string()))?;
     let mut nonce_bytes = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
@@ -249,7 +349,10 @@ fn seal_plaintext(data_dir: &Path, plaintext: &[u8]) -> Result<String, BaseNodeE
     Ok(serde_json::to_string_pretty(&env)?)
 }
 
-fn open_sealed_or_plaintext(data_dir: &Path, raw: &str) -> Result<String, BaseNodeError> {
+fn open_sealed_or_plaintext(
+    data_dir: &Path,
+    raw: &str,
+) -> Result<Zeroizing<String>, BaseNodeError> {
     let trimmed = raw.trim();
     // v2 sealed envelope
     if let Ok(env) = serde_json::from_str::<SealedEnvelope>(trimmed) {
@@ -261,20 +364,23 @@ fn open_sealed_or_plaintext(data_dir: &Path, raw: &str) -> Result<String, BaseNo
         }
         let key = resolve_seal_key(data_dir)?;
         let cipher =
-            Aes256Gcm::new_from_slice(&key).map_err(|e| BaseNodeError::Crypto(e.to_string()))?;
+            Aes256Gcm::new_from_slice(&*key).map_err(|e| BaseNodeError::Crypto(e.to_string()))?;
         let nonce_bytes = hex::decode(&env.nonce_hex)?;
         if nonce_bytes.len() != 12 {
             return Err(BaseNodeError::SealedEnvelopeNonce);
         }
         let ct = hex::decode(&env.ciphertext_hex)?;
         let nonce = Nonce::from_slice(&nonce_bytes);
-        let pt = cipher
-            .decrypt(nonce, ct.as_ref())
-            .map_err(|_| BaseNodeError::SealedEnvelopeDecrypt)?;
-        return Ok(String::from_utf8(pt)?);
+        let mut pt = Zeroizing::new(
+            cipher
+                .decrypt(nonce, ct.as_ref())
+                .map_err(|_| BaseNodeError::SealedEnvelopeDecrypt)?,
+        );
+        let owned = std::mem::take(&mut *pt);
+        return Ok(Zeroizing::new(String::from_utf8(owned)?));
     }
     // Legacy v1 plaintext JSON (still accepted; re-sealed on write)
-    Ok(trimmed.to_string())
+    Ok(Zeroizing::new(trimmed.to_string()))
 }
 
 fn write_sealed_secret(
@@ -294,56 +400,59 @@ fn write_sealed_secret(
 /// without detection). Force rotation only with `AEP_DOCK_KEM_FORCE_REGEN=1`.
 pub fn try_load_or_create_dock_kem(data_dir: &Path) -> Result<KemKeypair, BaseNodeError> {
     let path = dock_kem_path(data_dir);
-    if path.exists() {
-        let perms_ok = secret_file_permissions_ok(&path);
-        if !perms_ok {
-            tracing::error!(
-                path = %path.display(),
-                "dock-kem.json world/group-readable; refusing load"
-            );
-        }
-        if let Ok(raw) = fs::read_to_string(&path) {
+    match read_private_string(&path) {
+        Ok(raw) => {
             if let Ok(plain) = open_sealed_or_plaintext(data_dir, &raw) {
-                if let Ok(file) = serde_json::from_str::<KemKeyFile>(&plain) {
-                    if let (Ok(public), Ok(secret)) =
-                        (hex::decode(&file.public_hex), hex::decode(&file.secret_hex))
+                if let Ok(mut file) = serde_json::from_str::<KemKeyFile>(&plain) {
+                    let dec = (hex::decode(&file.public_hex), hex::decode(&file.secret_hex));
+                    let legacy_json = if serde_json::from_str::<SealedEnvelope>(raw.trim()).is_err()
                     {
+                        serde_json::to_string_pretty(&file).ok().map(Zeroizing::new)
+                    } else {
+                        None
+                    };
+                    file.secret_hex.zeroize();
+                    if let (Ok(public), Ok(secret)) = dec {
                         if !public.is_empty() && !secret.is_empty() {
-                            if !perms_ok {
-                                return Err(BaseNodeError::DockKemPermissions {
-                                    path: path.display().to_string(),
-                                });
-                            }
-                            // Migrate legacy plaintext to sealed v2 on load when possible.
-                            if serde_json::from_str::<SealedEnvelope>(raw.trim()).is_err() {
-                                let _ = write_sealed_secret(
-                                    data_dir,
-                                    &path,
-                                    &serde_json::to_string_pretty(&file).unwrap_or_default(),
-                                );
+                            if let Some(j) = legacy_json {
+                                let _ = write_sealed_secret(data_dir, &path, &j);
                             }
                             return Ok(KemKeypair { public, secret });
                         }
                     }
                 }
             }
+            let force = std::env::var("AEP_DOCK_KEM_FORCE_REGEN")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !force {
+                return Err(BaseNodeError::DockKemCorrupt {
+                    path: path.display().to_string(),
+                });
+            }
+            tracing::warn!(path = %path.display(), "AEP_DOCK_KEM_FORCE_REGEN set; rotating dock KEM");
         }
-        let force = std::env::var("AEP_DOCK_KEM_FORCE_REGEN")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        if !force {
-            return Err(BaseNodeError::DockKemCorrupt {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            tracing::error!(
+                path = %path.display(),
+                "dock-kem.json world/group-readable, wrong owner or symlink; refusing load"
+            );
+            return Err(BaseNodeError::DockKemPermissions {
                 path: path.display().to_string(),
             });
         }
-        tracing::warn!(path = %path.display(), "AEP_DOCK_KEM_FORCE_REGEN set; rotating dock KEM");
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(BaseNodeError::from(e));
+        }
     }
     let kem = generate_kem_keypair();
-    let file = KemKeyFile {
+    let mut file = KemKeyFile {
         public_hex: hex::encode(&kem.public),
         secret_hex: hex::encode(&kem.secret),
     };
-    let json = serde_json::to_string_pretty(&file)?;
+    let json = Zeroizing::new(serde_json::to_string_pretty(&file)?);
+    file.secret_hex.zeroize();
     write_sealed_secret(data_dir, &path, &json)?;
     Ok(kem)
 }
@@ -373,92 +482,96 @@ impl AgentSignKeyStore {
         let force = std::env::var("AEP_AGENT_SIGN_KEYS_FORCE_REGEN")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
-        let keys = if path.exists() {
-            if !secret_file_permissions_ok(&path) {
-                tracing::error!(
-                    path = %path.display(),
-                    "agent-sign-keys.json permissions too open; keys discarded and create/flush blocked until operator fixes mode 0600"
-                );
-                permissions_poisoned = true;
-                HashMap::new()
-            } else {
-                match fs::read_to_string(&path) {
-                    Ok(raw) => match open_sealed_or_plaintext(data_dir, &raw) {
-                        Ok(plain) => match serde_json::from_str::<AgentSignKeysFile>(&plain) {
-                            Ok(file) => {
-                                let entry_count = file.keys.len();
-                                let parsed: HashMap<String, SignKeypair> = file
-                                    .keys
-                                    .into_iter()
-                                    .filter_map(|(agent_id, entry)| {
-                                        let public = hex::decode(&entry.public_hex).ok()?;
-                                        let secret = hex::decode(&entry.secret_hex).ok()?;
-                                        Some((agent_id, SignKeypair { public, secret }))
-                                    })
-                                    .collect();
-                                if entry_count > 0 && parsed.is_empty() {
-                                    tracing::error!(
-                                        path = %path.display(),
-                                        entry_count,
-                                        "agent-sign-keys entries failed hex decode; refusing empty recovery"
-                                    );
-                                    if !force {
-                                        permissions_poisoned = true;
-                                    }
-                                    HashMap::new()
-                                } else {
-                                    parsed
-                                }
-                            }
-                            Err(e) => {
-                                tracing::error!(
-                                    path = %path.display(),
-                                    error = %e,
-                                    "agent-sign-keys JSON parse failed; refusing silent empty recovery"
-                                );
-                                if !force {
-                                    permissions_poisoned = true;
-                                } else {
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        "AEP_AGENT_SIGN_KEYS_FORCE_REGEN set; allowing empty store after parse failure"
-                                    );
-                                }
-                                HashMap::new()
-                            }
-                        },
-                        Err(e) => {
+        let keys = match read_private_string(&path) {
+            Ok(raw) => match open_sealed_or_plaintext(data_dir, &raw) {
+                Ok(plain) => match serde_json::from_str::<AgentSignKeysFile>(&plain) {
+                    Ok(mut file) => {
+                        let entry_count = file.keys.len();
+                        let parsed: HashMap<String, SignKeypair> = file
+                            .keys
+                            .iter_mut()
+                            .filter_map(|(agent_id, entry)| {
+                                let public = hex::decode(&entry.public_hex).ok();
+                                let secret = hex::decode(&entry.secret_hex).ok();
+                                entry.secret_hex.zeroize();
+                                Some((
+                                    agent_id.clone(),
+                                    SignKeypair {
+                                        public: public?,
+                                        secret: secret?,
+                                    },
+                                ))
+                            })
+                            .collect();
+                        if entry_count > 0 && parsed.is_empty() {
                             tracing::error!(
                                 path = %path.display(),
-                                error = %e,
-                                "agent-sign-keys decrypt/open failed; refusing silent empty recovery"
+                                entry_count,
+                                "agent-sign-keys entries failed hex decode; refusing empty recovery"
                             );
                             if !force {
                                 permissions_poisoned = true;
-                            } else {
-                                tracing::warn!(
-                                    path = %path.display(),
-                                    "AEP_AGENT_SIGN_KEYS_FORCE_REGEN set; allowing empty store after decrypt failure"
-                                );
                             }
                             HashMap::new()
+                        } else {
+                            parsed
                         }
-                    },
+                    }
                     Err(e) => {
                         tracing::error!(
                             path = %path.display(),
                             error = %e,
-                            "agent-sign-keys unreadable; refusing silent empty recovery"
+                            "agent-sign-keys JSON parse failed; refusing silent empty recovery"
                         );
                         if !force {
                             permissions_poisoned = true;
+                        } else {
+                            tracing::warn!(
+                                path = %path.display(),
+                                "AEP_AGENT_SIGN_KEYS_FORCE_REGEN set; allowing empty store after parse failure"
+                            );
                         }
                         HashMap::new()
                     }
+                },
+                Err(e) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        error = %e,
+                        "agent-sign-keys decrypt/open failed; refusing silent empty recovery"
+                    );
+                    if !force {
+                        permissions_poisoned = true;
+                    } else {
+                        tracing::warn!(
+                            path = %path.display(),
+                            "AEP_AGENT_SIGN_KEYS_FORCE_REGEN set; allowing empty store after decrypt failure"
+                        );
+                    }
+                    HashMap::new()
                 }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                tracing::error!(
+                    path = %path.display(),
+                    error = %e,
+                    "agent-sign-keys.json permissions, owner or symlink refused; create/flush blocked until fixed"
+                );
+                permissions_poisoned = true;
+                HashMap::new()
             }
-        } else {
-            HashMap::new()
+            Err(e) => {
+                tracing::error!(
+                    path = %path.display(),
+                    error = %e,
+                    "agent-sign-keys unreadable; refusing silent empty recovery"
+                );
+                if !force {
+                    permissions_poisoned = true;
+                }
+                HashMap::new()
+            }
         };
         Self {
             data_dir: data_dir.to_path_buf(),
@@ -530,7 +643,7 @@ impl AgentSignKeyStore {
             ));
         }
         // Never overwrite a non-empty on-disk store with an empty in-memory map.
-        if self.keys.is_empty() && self.path.exists() {
+        if self.keys.is_empty() && fs::symlink_metadata(&self.path).is_ok() {
             let force = std::env::var("AEP_AGENT_SIGN_KEYS_FORCE_REGEN")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false);
@@ -556,8 +669,12 @@ impl AgentSignKeyStore {
                 })
                 .collect(),
         };
-        let plain = serde_json::to_string_pretty(&file)?;
-        write_sealed_secret(&self.data_dir, &self.path, &plain).map_err(std::io::Error::other)?;
+        let plain = Zeroizing::new(serde_json::to_string_pretty(&file)?);
+        let mut file = file;
+        for entry in file.keys.values_mut() {
+            entry.secret_hex.zeroize();
+        }
+        write_sealed_secret(&self.data_dir, &self.path, &plain).map_err(io::Error::other)?;
         self.dirty = false;
         Ok(())
     }
@@ -719,5 +836,43 @@ mod tests {
                 || err.to_string().contains("refusing load"),
             "unexpected err: {err}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_sec_060_symlink_secret_file_rejected() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let fault = std::env::var("AEP_SEC060_FAULT").ok().as_deref() == Some("1");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim_dir = tempfile::tempdir().expect("victim");
+        let victim = victim_dir.path().join("victim.key");
+        fs::write(&victim, [9u8; 32]).expect("victim write");
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).expect("chmod");
+
+        let kem_link = dock_kem_path(dir.path());
+        symlink(&victim, &kem_link).expect("symlink kem");
+        let kem_refused = matches!(
+            try_load_or_create_dock_kem(dir.path()),
+            Err(BaseNodeError::DockKemPermissions { .. })
+        );
+        let write_refused = write_secret_file_atomic(&kem_link, b"nope").is_err();
+
+        let seal_dir = tempfile::tempdir().expect("seal");
+        symlink(&victim, dock_seal_key_path(seal_dir.path())).expect("symlink seal");
+        let seal_refused = matches!(
+            resolve_seal_key(seal_dir.path()),
+            Err(BaseNodeError::SealKeyPermissions { .. })
+        );
+
+        let mem_dir = tempfile::tempdir().expect("mem");
+        symlink(
+            &victim,
+            mem_dir.path().join(crate::lattice_memory::KEY_FILE),
+        )
+        .expect("symlink mem");
+        let mem_refused = crate::lattice_memory::MemoryKey::load_or_create(mem_dir.path()).is_err();
+
+        let all_refused = kem_refused && write_refused && seal_refused && mem_refused;
+        assert!(if fault { !all_refused } else { all_refused });
     }
 }

@@ -104,7 +104,7 @@ function recordCcaLatticeStage(socketBase, stage, payload, opts = {}) {
   if ( ! socketBase || ! latticeStrictEnabled(opts.env)) {
     return { recorded: false, skipped: "lattice_not_strict" };
   }
-  const requireRecord = opts.requireDockRecord === true;
+  const requireRecord = opts.requireDockRecord !== false;
   const spec = {
     chat: {
       event_type: "CCA_CHAT_INFERENCE",

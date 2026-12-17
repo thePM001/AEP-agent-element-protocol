@@ -106,7 +106,7 @@ pub fn evaluate(p: &Program, inputs: &J, limits: Limits, lib: &Library) -> Resul
         let raw = given
             .get(n)
             .ok_or_else(|| UcmError::Input(format!("input {n} is missing")))?;
-        let v = value::parse_input(t, raw)?;
+        let v = value::parse_input_budgeted(t, raw, ev.ctx.budget)?;
         ev.bind(n, v);
     }
     let v = ev.run_expr(&p.body)?;

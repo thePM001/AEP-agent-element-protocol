@@ -1,5 +1,9 @@
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static REG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::error::{RegistryError, Result};
 use crate::sync::merkle_root_hex;
@@ -12,7 +16,21 @@ pub fn parse_registry_json(raw: &str) -> Result<NodesRegistryV2> {
 }
 
 pub fn load_registry(path: &Path) -> Result<NodesRegistryV2> {
-    let raw = fs::read_to_string(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(RegistryError::Invalid(String::from(
+            "registry path is not a regular file",
+        )));
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
     parse_registry_json(&raw)
 }
 
@@ -20,9 +38,59 @@ pub fn save_registry(path: &Path, registry: &NodesRegistryV2) -> Result<()> {
     validate_registry(registry)?;
     let pretty = serde_json::to_string_pretty(registry)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
     }
-    fs::write(path, format!("{pretty}\n"))?;
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(RegistryError::Invalid(String::from(
+                "refusing to overwrite symlink registry path",
+            )));
+        }
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("nodes");
+    let lock_path = path.with_file_name(format!(".{name}.lock"));
+    let mut lock_opts = OpenOptions::new();
+    lock_opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_opts
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
+    }
+    let lock_fd: File = lock_opts.open(&lock_path)?;
+    lock_fd.lock()?;
+    let seq = REG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(pretty.as_bytes())?;
+        f.write_all(b"\n")?;
+        f.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    drop(lock_fd);
     Ok(())
 }
 
@@ -169,10 +237,19 @@ pub fn node_record_from_map(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        health_sla_ms: map
-            .get("health_sla_ms")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(5000) as u32,
+        health_sla_ms: match map.get("health_sla_ms") {
+            None => 5000,
+            Some(v) => {
+                let raw = v.as_u64().ok_or_else(|| {
+                    RegistryError::Invalid(String::from(
+                        "health_sla_ms must be an unsigned integer",
+                    ))
+                })?;
+                u32::try_from(raw).map_err(|_| {
+                    RegistryError::Invalid(format!("health_sla_ms out of u32 range: {raw}"))
+                })?
+            }
+        },
     })
 }
 
@@ -270,5 +347,47 @@ mod tests {
             matches!(err, RegistryError::Invalid(ref m) if m.contains("duplicate node_id")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn aep_sec_060_sla_overflow_and_merkle_domain_separation_and_symlink() {
+        let mut map = serde_json::Map::new();
+        map.insert("node_id".into(), serde_json::json!("n1"));
+        map.insert("role".into(), serde_json::json!("secondary"));
+        map.insert(
+            "health_sla_ms".into(),
+            serde_json::json!(u64::from(u32::MAX) + 1),
+        );
+        assert!(node_record_from_map(&map).is_err());
+
+        // Second-preimage domain separation: leaf prefix 0x00 vs internal prefix 0x01.
+        use sha2::{Digest, Sha256};
+        let mut ha = Sha256::new();
+        ha.update([0x00]);
+        ha.update(b"a");
+        let la: [u8; 32] = ha.finalize().into();
+        let mut hb = Sha256::new();
+        hb.update([0x00]);
+        hb.update(b"b");
+        let lb: [u8; 32] = hb.finalize().into();
+        let mut raw_internal = Sha256::new();
+        raw_internal.update(la);
+        raw_internal.update(lb);
+        let unprefixed = hex::encode(raw_internal.finalize());
+        let root_ab = merkle_root_hex(&["a".into(), "b".into()]);
+        assert_ne!(root_ab, unprefixed);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let dir = tempdir().unwrap();
+            let victim = dir.path().join("victim.json");
+            let reg = NodesRegistryV2::empty();
+            save_registry(&victim, &reg).unwrap();
+            let link = dir.path().join("link.json");
+            symlink(&victim, &link).unwrap();
+            assert!(load_registry(&link).is_err());
+            assert!(save_registry(&link, &reg).is_err());
+        }
     }
 }

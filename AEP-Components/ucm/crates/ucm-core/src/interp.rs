@@ -192,7 +192,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             Expr::Lit(Lit::Dec(d)) => Value::Dec(d.clone()),
             Expr::Lit(Lit::Text(s)) => Value::Text(s.clone()),
             Expr::Lit(Lit::Bool(b)) => Value::Bool(*b),
-            Expr::Var(n) => return self.var(n),
+            Expr::Var(n) => self.var(n)?,
             Expr::Op(Op::And, a) => {
                 if !Self::truth(self.run_expr(&a[0])?)? {
                     return Ok(Value::Bool(false));

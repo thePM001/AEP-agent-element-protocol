@@ -140,7 +140,8 @@ pub(crate) fn runtime_in(dir: tempfile::TempDir) -> (tempfile::TempDir, DockingR
     // random key would move the distance between two near shapes from run to run.
     let key_file = dir.path().join(crate::lattice_memory::KEY_FILE);
     if !key_file.exists() {
-        std::fs::write(&key_file, [7u8; 32]).expect("memory key");
+        crate::dock_keys_store::write_secret_file_atomic(&key_file, &[7u8; 32])
+            .expect("memory key");
     }
     let rt = DockingRuntime::with_data_dir(sock_base, conn, &[], dir.path()).expect("runtime");
     rt.admit

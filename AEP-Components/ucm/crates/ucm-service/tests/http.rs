@@ -86,7 +86,16 @@ async fn eval_verify_and_auth() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["trusted"], "true");
 
-    let (s, r) = call(&e, "GET", &format!("/ucm/v1/receipts/{id}"), None, None).await;
+    let (s, _) = call(&e, "GET", &format!("/ucm/v1/receipts/{id}"), None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, r) = call(
+        &e,
+        "GET",
+        &format!("/ucm/v1/receipts/{id}"),
+        Some("test-key"),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let mut forged = r.clone();
     forged["result"]["decimal"] = json!("11.00");
@@ -104,11 +113,53 @@ async fn eval_verify_and_auth() {
         &e,
         "GET",
         "/ucm/v1/receipts/..%2F..%2Fetc%2Fpasswd",
-        None,
+        Some("test-key"),
         None,
     )
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn aep_sec_060_receipt_requires_api_key() {
+    let fault = std::env::var("AEP_SEC060_FAULT").ok().as_deref() == Some("1");
+    let dir =
+        std::env::temp_dir().join(format!("ucm-http-test-sec060-auth-{}", std::process::id()));
+    let e = engine("sec060-auth", Some("sec060-secret"));
+    let body = json!({ "program": "1 + 1", "inputs": {} });
+    let (s, v) = call(
+        &e,
+        "POST",
+        "/ucm/v1/eval",
+        Some("sec060-secret"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["receipt_id"].as_str().expect("receipt_id");
+    let (unauth_status, _) = call(&e, "GET", &format!("/ucm/v1/receipts/{id}"), None, None).await;
+    let (wrong_status, _) = call(
+        &e,
+        "GET",
+        &format!("/ucm/v1/receipts/{id}"),
+        Some("wrong-key"),
+        None,
+    )
+    .await;
+    let (ok_status, _) = call(
+        &e,
+        "GET",
+        &format!("/ucm/v1/receipts/{id}"),
+        Some("sec060-secret"),
+        None,
+    )
+    .await;
+    let rejected = unauth_status == StatusCode::UNAUTHORIZED
+        && wrong_status == StatusCode::UNAUTHORIZED
+        && ok_status == StatusCode::OK;
+    drop(e);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(if fault { !rejected } else { rejected });
 }
 
 #[tokio::test]

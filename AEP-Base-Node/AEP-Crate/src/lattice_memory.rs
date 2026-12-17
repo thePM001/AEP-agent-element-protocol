@@ -115,41 +115,42 @@ impl MemoryKey {
     /// A key that lives as long as this process, for a memory that is not on disk.
     pub fn random() -> Self {
         use rand::RngCore;
-        let mut secret = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut secret);
+        let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+        rand::rngs::OsRng.fill_bytes(&mut *secret);
         MemoryKey::from_secret(&secret)
     }
 
     /// Read the key file of a node, or make it with 32 random bytes when the node has
     /// none. Only the user of the node may read the file. A file of another length is
     /// refused.
+    fn from_key_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<Self> {
+        let secret: [u8; 32] = bytes.try_into().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} does not hold 32 bytes", path.display()),
+            )
+        })?;
+        Ok(MemoryKey::from_secret(&zeroize::Zeroizing::new(secret)))
+    }
+
     pub fn load_or_create(data_dir: &Path) -> std::io::Result<Self> {
+        use rand::RngCore;
         let path = data_dir.join(KEY_FILE);
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let secret: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("{} does not hold 32 bytes", path.display()),
-                    )
-                })?;
-                Ok(MemoryKey::from_secret(&secret))
-            }
+        match crate::dock_keys_store::read_private_bytes(&path) {
+            Ok(bytes) => Self::from_key_bytes(&path, bytes.as_slice()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                use rand::RngCore;
-                use std::io::Write;
-                let mut secret = [0u8; 32];
-                rand::thread_rng().fill_bytes(&mut secret);
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
+                let _guard = crate::dock_keys_store::acquire_key_lock(&path)?;
+                match crate::dock_keys_store::read_private_bytes(&path) {
+                    Ok(bytes) => return Self::from_key_bytes(&path, bytes.as_slice()),
+                    Err(re) if re.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(re) => return Err(re),
                 }
-                let mut file = options.open(&path)?;
-                file.write_all(&secret)?;
-                file.sync_all()?;
+                let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+                rand::rngs::OsRng.fill_bytes(&mut *secret);
+                crate::dock_keys_store::write_secret_file_atomic_unlocked(
+                    &path,
+                    secret.as_slice(),
+                )?;
                 Ok(MemoryKey::from_secret(&secret))
             }
             Err(e) => Err(e),
@@ -282,7 +283,12 @@ fn read_heads(conn: &Connection, key: &MemoryKey) -> Result<Vec<DomainAnchor>, S
             records: u64::try_from(records).map_err(|_| bad())?,
             head_hash,
         };
-        if hex::encode(key.head_mac(&anchor)) != mac {
+        let expected = key.head_mac(&anchor);
+        let provided: [u8; 32] = hex::decode(mac.trim())
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(bad)?;
+        if !bool::from(subtle::ConstantTimeEq::ct_eq(&provided[..], &expected[..])) {
             return Err(bad());
         }
         anchors.push(anchor);

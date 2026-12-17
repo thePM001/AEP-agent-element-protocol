@@ -10,9 +10,58 @@ use crate::mtl::TemporalHistory;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static STORE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn lock_store_file(path: &Path) -> Result<File, String> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("causal");
+    let lock_path = path.with_file_name(format!(".{name}.lock"));
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+    }
+    let file = opts
+        .open(&lock_path)
+        .map_err(|e| format!("open lock {}: {e}", lock_path.display()))?;
+    file.lock()
+        .map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
+    Ok(file)
+}
+
+fn read_store_string_nofollow(path: &Path) -> Result<Option<String>, String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("non-regular file refused: {}", path.display()));
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(Some(raw))
+}
 
 /// Complete persisted runtime checkpoint for crash recovery.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -151,10 +200,16 @@ impl FileCausalStore {
     /// Append one sealed checkpoint JSONL line atomically with `sync_data`.
     pub fn append_checkpoint(&self, cp: &DurableCheckpoint) -> Result<(), String> {
         cp.verify()?;
+        let _guard = lock_store_file(&self.path)?;
         let line = serde_json::to_string(cp).map_err(|e| format!("serialize checkpoint: {e}"))?;
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let mut f = opts
             .open(&self.path)
             .map_err(|e| format!("open {}: {e}", self.path.display()))?;
         f.write_all(line.as_bytes())
@@ -165,11 +220,9 @@ impl FileCausalStore {
 
     /// Strict load of every checkpoint line (`DENY on miss` on any corrupt line or bad digest).
     pub fn load_all_strict(&self) -> Result<Vec<DurableCheckpoint>, String> {
-        if !self.path.exists() {
+        let Some(raw) = read_store_string_nofollow(&self.path)? else {
             return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(&self.path)
-            .map_err(|e| format!("read {}: {e}", self.path.display()))?;
+        };
         let mut out = Vec::new();
         for (idx, line) in raw.lines().enumerate() {
             let trimmed = line.trim();
@@ -198,28 +251,52 @@ impl FileCausalStore {
 
     /// Compact the JSONL file to only the latest verified checkpoint via atomic write + rename.
     pub fn compact(&self) -> Result<Option<DurableCheckpoint>, String> {
+        let _guard = lock_store_file(&self.path)?;
         let Some(latest) = self.load_latest_strict()? else {
             return Ok(None);
         };
+        if let Ok(meta) = fs::symlink_metadata(&self.path) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("symlink refused: {}", self.path.display()));
+            }
+        }
         let line =
             serde_json::to_string(&latest).map_err(|e| format!("serialize checkpoint: {e}"))?;
+        let seq = STORE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("causal");
         let tmp = self
             .path
-            .with_extension(format!("compact.{}.tmp", std::process::id()));
-        {
-            let mut f = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&tmp)
-                .map_err(|e| format!("open compact temp {}: {e}", tmp.display()))?;
-            f.write_all(line.as_bytes())
-                .and_then(|_| f.write_all(b"\n"))
-                .and_then(|_| f.sync_data())
-                .map_err(|e| format!("write compact temp {}: {e}", tmp.display()))?;
+            .with_file_name(format!(".{name}.compact.{}.{seq}.tmp", std::process::id()));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut opts = OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            f.write_all(line.as_bytes())?;
+            f.write_all(b"\n")?;
+            f.sync_data()
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("write compact temp {}: {e}", tmp.display()));
         }
-        fs::rename(&tmp, &self.path)
-            .map_err(|e| format!("rename compact temp {}: {e}", self.path.display()))?;
+        if let Err(e) = fs::rename(&tmp, &self.path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("rename compact temp {}: {e}", self.path.display()));
+        }
         Ok(Some(latest))
     }
 }
@@ -244,6 +321,8 @@ impl SqliteCausalStore {
             }
         }
         let conn = Connection::open(path).map_err(|e| format!("sqlite open: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))
+            .map_err(|e| format!("sqlite busy_timeout: {e}"))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("sqlite WAL: {e}"))?;
         conn.pragma_update(None, "synchronous", "FULL")
@@ -368,5 +447,25 @@ impl SqliteCausalStore {
             )
             .map_err(|e| format!("sqlite compact: {e}"))?;
         Ok(deleted)
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod aep_sec_060_tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_open_sets_busy_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("causal.db");
+        let store = SqliteCausalStore::open(&db).expect("open sqlite store");
+        let timeout_ms: i64 = store
+            .conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .expect("query busy_timeout");
+        assert!(
+            timeout_ms >= 5_000,
+            "expected busy_timeout >= 5000, got {timeout_ms}"
+        );
     }
 }

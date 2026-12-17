@@ -106,6 +106,41 @@ function readField(envelope, field) {
   return undefined;
 }
 
+function hasForbiddenTerm(root, term) {
+  if (typeof term !== "string" || term.length === 0) return false;
+  const stack = [{ value: root, depth: 0 }];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!item || item.depth > 32) continue;
+    const val = item.value;
+    if (typeof val === "string") {
+      if (val.includes(term)) return true;
+    } else if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) {
+        stack.push({ value: val[i], depth: item.depth + 1 });
+      }
+    } else if (val && typeof val === "object") {
+      for (const k of Object.keys(val)) {
+        if (k.includes(term)) return true;
+        stack.push({ value: val[k], depth: item.depth + 1 });
+      }
+    }
+  }
+  return false;
+}
+
+function parseOrderedValue(val, kind) {
+  if (typeof val === "number") return val;
+  if (kind === "temporal" && typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed.length === 0) return Number.NaN;
+    if (/^[+-]?\\d+(\\.\\d+)?$/.test(trimmed)) return Number(trimmed);
+    return Date.parse(trimmed);
+  }
+  if (typeof val === "string" && val.trim().length > 0) return Number(val);
+  return Number.NaN;
+}
+
 export const wall = {
   evaluate(envelopeJson) {
     const id = WALL_ID;
@@ -201,7 +236,10 @@ export class WasmWallGenerator {
           [
             `const a = readField(envelope, CONFIG.first);`,
             `const b = readField(envelope, CONFIG.second);`,
-            `if (a !== undefined && b !== undefined && a !== b) {`,
+            `if (a === undefined || b === undefined) {`,
+            `  return { id, closed: true, reason: "missing required equality invariant field: " + CONFIG.first + " / " + CONFIG.second };`,
+            `}`,
+            `if (a !== b) {`,
             `  return { id, closed: true, reason: "equality invariant violated: " + CONFIG.first + " != " + CONFIG.second };`,
             `}`,
           ]
@@ -245,12 +283,13 @@ export class WasmWallGenerator {
           [
             `const a = readField(envelope, CONFIG.lower);`,
             `const b = readField(envelope, CONFIG.upper);`,
-            `if (a !== undefined && b !== undefined) {`,
-            `  const na = typeof a === "number" ? a : Number(a);`,
-            `  const nb = typeof b === "number" ? b : Number(b);`,
-            `  if (!Number.isFinite(na) || !Number.isFinite(nb) || na > nb) {`,
-            `    return { id, closed: true, reason: CONFIG.kind + " invariant violated: " + CONFIG.lower + " > " + CONFIG.upper };`,
-            `  }`,
+            `if (a === undefined || b === undefined) {`,
+            `  return { id, closed: true, reason: "missing required " + CONFIG.kind + " invariant field: " + CONFIG.lower + " / " + CONFIG.upper };`,
+            `}`,
+            `const na = parseOrderedValue(a, CONFIG.kind);`,
+            `const nb = parseOrderedValue(b, CONFIG.kind);`,
+            `if (!Number.isFinite(na) || !Number.isFinite(nb) || na > nb) {`,
+            `  return { id, closed: true, reason: CONFIG.kind + " invariant violated: " + CONFIG.lower + " > " + CONFIG.upper };`,
             `}`,
           ]
         );
@@ -292,7 +331,10 @@ export class WasmWallGenerator {
           { field, allowed },
           [
             `const val = readField(envelope, CONFIG.field);`,
-            `if (val !== undefined && !CONFIG.allowed.includes(val)) {`,
+            `if (val === undefined) {`,
+            `  return { id, closed: true, reason: "missing required membership field: " + CONFIG.field };`,
+            `}`,
+            `if (!CONFIG.allowed.includes(val)) {`,
             `  return { id, closed: true, reason: "membership invariant violated for field " + CONFIG.field };`,
             `}`,
           ]
@@ -486,7 +528,7 @@ export class WasmWallGenerator {
 
     const checkLines = [
       `for (const term of CONFIG.forbiddenTerms) {`,
-      `  if (envelopeJson.includes(term)) {`,
+      `  if (hasForbiddenTerm(envelope, term)) {`,
       `    return { id, closed: true, reason: "envelope contains forbidden term: " + term };`,
       `  }`,
       `}`,
@@ -502,21 +544,25 @@ export class WasmWallGenerator {
       `}`,
       `for (const bound of CONFIG.numericBounds) {`,
       `  const v = readField(envelope, bound.field);`,
-      `  if (v !== undefined) {`,
-      `    if (typeof v !== "number" || !Number.isFinite(v)) {`,
-      `      return { id, closed: true, reason: "field must be a finite number: " + bound.field };`,
-      `    }`,
-      `    if (bound.min !== undefined && v < bound.min) {`,
-      `      return { id, closed: true, reason: "field below minimum: " + bound.field };`,
-      `    }`,
-      `    if (bound.max !== undefined && v > bound.max) {`,
-      `      return { id, closed: true, reason: "field exceeds maximum: " + bound.field };`,
-      `    }`,
+      `  if (v === undefined) {`,
+      `    return { id, closed: true, reason: "missing required bounded field: " + bound.field };`,
+      `  }`,
+      `  if (typeof v !== "number" || !Number.isFinite(v)) {`,
+      `    return { id, closed: true, reason: "field must be a finite number: " + bound.field };`,
+      `  }`,
+      `  if (bound.min !== undefined && v < bound.min) {`,
+      `    return { id, closed: true, reason: "field below minimum: " + bound.field };`,
+      `  }`,
+      `  if (bound.max !== undefined && v > bound.max) {`,
+      `    return { id, closed: true, reason: "field exceeds maximum: " + bound.field };`,
       `  }`,
       `}`,
       `for (const [field, allowed] of Object.entries(CONFIG.allowedValues)) {`,
       `  const v = readField(envelope, field);`,
-      `  if (v !== undefined && !allowed.includes(v)) {`,
+      `  if (v === undefined) {`,
+      `    return { id, closed: true, reason: "missing required field with allowed values: " + field };`,
+      `  }`,
+      `  if (!allowed.includes(v)) {`,
       `    return { id, closed: true, reason: "disallowed value for field: " + field };`,
       `  }`,
       `}`,

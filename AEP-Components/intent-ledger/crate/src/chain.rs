@@ -624,39 +624,31 @@ impl IntentLedgerStore {
     }
 }
 
+/// Kernel-enforced advisory file lock; closing `_file` on drop releases the OS lock
+/// without ever unlinking the lockfile path while another writer waits on the inode.
 struct LockGuard {
-    path: PathBuf,
+    _file: fs::File,
 }
 
 impl LockGuard {
-    fn acquire(path: &Path) -> Result<Self, IntentLedgerError> {
-        for _ in 0..50 {
-            match OpenOptions::new().write(true).create_new(true).open(path) {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "{}", std::process::id());
-                    return Ok(Self {
-                        path: path.to_path_buf(),
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(e) => return Err(IntentLedgerError::Io(e)),
-            }
+    fn acquire(lock_path: &Path) -> Result<Self, IntentLedgerError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .mode(0o600);
         }
-        // Clear stale lock only if file cannot be acquired after bounded retry.
-        let _ = fs::remove_file(path);
-        let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
-        let _ = writeln!(f, "{}", std::process::id());
-        Ok(Self {
-            path: path.to_path_buf(),
-        })
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let file = opts.open(lock_path)?;
+        if !file.metadata()?.is_file() {
+            return Err(IntentLedgerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "intent ledger lock path is not a regular file",
+            )));
+        }
+        file.lock()?;
+        Ok(Self { _file: file })
     }
 }
 
@@ -709,5 +701,49 @@ mod tests {
         bad_anchors.insert("agent-a".into(), other_pk);
         let denied = store.verify_chain(Some(&bad_anchors), true);
         assert!(matches!(denied, Ok(v) if !v.valid && v.broken_at == Some(0)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_sec_060_lockguard_serializes_without_unlinking() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        use std::time::Duration;
+
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("tempdir");
+        };
+        let lock_path = dir.path().join(".intent-provenance.lock");
+        let Ok(first) = LockGuard::acquire(&lock_path) else {
+            panic!("first lock");
+        };
+        let Ok(ino_before) = fs::symlink_metadata(&lock_path).map(|m| m.ino()) else {
+            panic!("lock stat");
+        };
+        let acquired = Arc::new(AtomicBool::new(false));
+        let acquired_bg = Arc::clone(&acquired);
+        let bg_path = lock_path.clone();
+        let handle = std::thread::spawn(move || {
+            let Ok(_second) = LockGuard::acquire(&bg_path) else {
+                panic!("second lock");
+            };
+            acquired_bg.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!acquired.load(Ordering::SeqCst));
+        let Ok(ino_mid) = fs::symlink_metadata(&lock_path).map(|m| m.ino()) else {
+            panic!("lock stat mid");
+        };
+        assert_eq!(ino_before, ino_mid);
+        drop(first);
+        assert!(handle.join().is_ok());
+        assert!(acquired.load(Ordering::SeqCst));
+        let Ok(ino_after) = fs::symlink_metadata(&lock_path).map(|m| m.ino()) else {
+            panic!("lock stat after");
+        };
+        assert_eq!(ino_before, ino_after);
     }
 }

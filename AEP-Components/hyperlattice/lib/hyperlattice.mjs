@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { loadGraph } from "./graph-store.mjs";
 import yaml from "yaml";
 import { buildPolicyLatticeView } from "./policy-lattice.mjs";
@@ -159,9 +159,28 @@ export function validateHyperlattice(view) {
   }
 
   for (const policy of view  ?.  gap_policy_nodes   ??   []) {
-    const abs = join(view.repo_root   ??   "", policy.path);
-    if (view.repo_root && ! existsSync(abs)) {
-      errors.push(`missing GAP policy node file: ${policy.path}`);
+    if (view.repo_root) {
+      if (typeof policy.path !== "string" || policy.path.length === 0 || isAbsolute(policy.path)) {
+        errors.push(`GAP policy node path escapes repo root: ${String(policy.path)}`);
+        continue;
+      }
+      const rootAbs = resolve(view.repo_root);
+      const abs = resolve(rootAbs, policy.path);
+      const rel = relative(rootAbs, abs);
+      if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+        errors.push(`GAP policy node path escapes repo root: ${policy.path}`);
+        continue;
+      }
+      if (!existsSync(abs)) {
+        errors.push(`missing GAP policy node file: ${policy.path}`);
+        continue;
+      }
+      const rootReal = realpathSync(rootAbs);
+      const absReal = realpathSync(abs);
+      const relReal = relative(rootReal, absReal);
+      if (relReal === "" || relReal.startsWith("..") || isAbsolute(relReal)) {
+        errors.push(`GAP policy node symlink escapes repo root: ${policy.path}`);
+      }
     }
   }
 

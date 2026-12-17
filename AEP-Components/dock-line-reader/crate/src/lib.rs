@@ -32,7 +32,10 @@ where
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             if buf.len().saturating_add(pos) > max_bytes {
                 reader.consume(pos.saturating_add(1));
-                return Ok(None);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("dock line exceeds {max_bytes} byte limit"),
+                ));
             }
             buf.extend_from_slice(&available[..pos]);
             reader.consume(pos.saturating_add(1));
@@ -43,7 +46,10 @@ where
             let room = max_bytes.saturating_sub(buf.len());
             let take = room.saturating_add(1).min(n);
             reader.consume(take);
-            return Ok(None);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("dock line exceeds {max_bytes} byte limit"),
+            ));
         }
         buf.extend_from_slice(available);
         reader.consume(n);
@@ -151,18 +157,42 @@ mod tests {
         assert_eq!(got, Some(String::from("abc")));
     }
 
+    // Name retained for test-integrity tracking; AEP-SEC-060 returns InvalidData on oversize lines.
     #[tokio::test]
     async fn oversize_without_newline_is_none() {
-        let mut r = tokio::io::BufReader::new(&b"abcdef"[..]);
-        let got = read_line_limited(&mut r, 3).await.unwrap();
-        assert!(got.is_none());
+        for (input, limit) in [(&b"abcdef"[..], 3usize), (&b"0123456789"[..], 5usize)] {
+            let mut reader = tokio::io::BufReader::with_capacity(4, input);
+            match read_line_limited(&mut reader, limit).await {
+                Err(err) => {
+                    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+                    assert!(
+                        err.to_string()
+                            .contains(&format!("exceeds {limit} byte limit")),
+                        "{err}"
+                    );
+                }
+                Ok(other) => panic!("expected InvalidData for limit {limit}, got {other:?}"),
+            }
+        }
     }
 
+    // Name retained for test-integrity tracking; AEP-SEC-060 returns InvalidData on oversize lines.
     #[tokio::test]
     async fn oversize_before_newline_is_none() {
-        let mut r = tokio::io::BufReader::new(&b"abcdef\n"[..]);
-        let got = read_line_limited(&mut r, 3).await.unwrap();
-        assert!(got.is_none());
+        for (input, limit) in [(&b"abcdef\n"[..], 3usize), (&b"0123456789\n"[..], 5usize)] {
+            let mut reader = tokio::io::BufReader::with_capacity(4, input);
+            match read_line_limited(&mut reader, limit).await {
+                Err(err) => {
+                    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+                    assert!(
+                        err.to_string()
+                            .contains(&format!("exceeds {limit} byte limit")),
+                        "{err}"
+                    );
+                }
+                Ok(other) => panic!("expected InvalidData for limit {limit}, got {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

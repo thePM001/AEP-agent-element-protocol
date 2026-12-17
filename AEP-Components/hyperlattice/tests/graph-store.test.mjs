@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -202,5 +202,22 @@ describe("mergePalette", () => {
   it("keeps the shipped palette intact when merged with nothing", () => {
     expect(mergePalette(NODE_PALETTE)).toEqual(NODE_PALETTE);
     expect(NODE_PALETTE.some((p) => p.type === "wasm_policy")).toBe(false);
+  });
+
+  it("AEP-SEC-060: refuses symlink targets on loadGraph and saveGraph and writes mode 0600", () => {
+    const outside = mkdtempSync(join(tmpdir(), "aepsec060-out-"));
+    try {
+      const victim = join(outside, "victim.json");
+      writeFileSync(victim, JSON.stringify(starterGraph()), "utf8");
+      const link = graphPath(dir);
+      symlinkSync(victim, link);
+      expect(() => loadGraph(dir)).toThrow(/symlink/i);
+      expect(() => saveGraph(dir, starterGraph())).toThrow(/symlink/i);
+      rmSync(link);
+      saveGraph(dir, starterGraph());
+      expect(statSync(link).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

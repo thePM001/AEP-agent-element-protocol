@@ -8,8 +8,13 @@
 use crate::causal::{canonical_json, sha256_hex};
 use crate::constraints::LatticeConstraint;
 use crate::{detect_cycle, validate_refs, wall, AdmitWall, LatticeNode};
+pub use aep_lattice_crypto::{generate_sign_keypair, SignKeypair};
+use aep_lattice_crypto::{mldsa65_sign_detached, mldsa65_verify_detached};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+
+/// Domain separator for ML-DSA-65 signed lattice change proposals.
+pub const GOVERNANCE_SIGN_DOMAIN: &[u8] = b"aep-dynaep-governance-proposal-v1\n";
 
 /// Compute the strict transitive ancestor closure (lower set minus self) for a node.
 pub fn compute_ancestors(nodes: &HashMap<String, LatticeNode>, action_path: &str) -> Vec<String> {
@@ -82,6 +87,12 @@ pub struct LatticeChangeProposal {
     pub reason: String,
     pub submitted_at_ms: i64,
     pub seal_sha256: String,
+    /// Lowercase hex ML-DSA-65 public key of the authorizing operator.
+    #[serde(default)]
+    pub signer_public_key_hex: String,
+    /// Hex-encoded detached ML-DSA-65 signature over [`Self::signing_transcript`].
+    #[serde(default)]
+    pub signature_hex: String,
 }
 
 impl LatticeChangeProposal {
@@ -100,6 +111,33 @@ impl LatticeChangeProposal {
     pub fn seal(mut self) -> Self {
         self.seal_sha256 = self.compute_seal();
         self
+    }
+
+    /// Canonical domain-separated transcript authenticated by `signature_hex`.
+    pub fn signing_transcript(&self) -> Vec<u8> {
+        let body = serde_json::json!({
+            "proposal_id": self.proposal_id,
+            "proposer": self.proposer,
+            "authority": self.authority,
+            "mutations": self.mutations,
+            "reason": self.reason,
+            "submitted_at_ms": self.submitted_at_ms,
+            "seal_sha256": self.seal_sha256,
+            "signer_public_key_hex": self.signer_public_key_hex.trim().to_ascii_lowercase(),
+        });
+        let mut out = GOVERNANCE_SIGN_DOMAIN.to_vec();
+        out.extend_from_slice(canonical_json(&body).as_bytes());
+        out
+    }
+
+    /// Compute the canonical seal and sign this proposal with an ML-DSA-65 operator key.
+    pub fn sign(mut self, signer: &SignKeypair) -> Result<Self, String> {
+        self.seal_sha256 = self.compute_seal();
+        self.signer_public_key_hex = hex::encode(&signer.public);
+        let transcript = self.signing_transcript();
+        let sig = mldsa65_sign_detached(&transcript, signer).map_err(|e| e.to_string())?;
+        self.signature_hex = hex::encode(sig);
+        Ok(self)
     }
 }
 
@@ -134,6 +172,8 @@ pub struct LatticeChangeDecision {
 #[derive(Debug, Clone)]
 pub struct LatticeChangeGovernor {
     pub authorized_authorities: BTreeSet<String>,
+    /// Pinned lowercase hex ML-DSA-65 operator public keys per authority (`DENY on miss` when empty).
+    pub trusted_authority_keys: BTreeMap<String, BTreeSet<String>>,
     pub staged_restart_nodes: Option<HashMap<String, LatticeNode>>,
     pub audit_log: Vec<LatticeChangeAuditRecord>,
 }
@@ -145,10 +185,20 @@ impl Default for LatticeChangeGovernor {
                 .into_iter()
                 .map(String::from)
                 .collect(),
+            trusted_authority_keys: BTreeMap::new(),
             staged_restart_nodes: None,
             audit_log: Vec::new(),
         }
     }
+}
+
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let mut diff = ab.len() ^ bb.len();
+    for i in 0..ab.len().max(bb.len()) {
+        diff |= (*ab.get(i).unwrap_or(&0) ^ *bb.get(i).unwrap_or(&0)) as usize;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 fn is_destructive(mut_op: &LatticeMutation, current: &HashMap<String, LatticeNode>) -> bool {
@@ -270,7 +320,46 @@ fn apply_mutations(
 }
 
 impl LatticeChangeGovernor {
-    /// Evaluate a sealed proposal via collect-all Admit and apply additive changes live
+    /// Pin a trusted ML-DSA-65 verifying key for `authority`.
+    pub fn register_authority_key(&mut self, authority: impl Into<String>, public_key: &[u8]) {
+        self.trusted_authority_keys
+            .entry(authority.into())
+            .or_default()
+            .insert(hex::encode(public_key));
+    }
+
+    fn verify_proposal_signature(&self, proposal: &LatticeChangeProposal) -> Result<(), String> {
+        let Some(allowed_keys) = self.trusted_authority_keys.get(&proposal.authority) else {
+            return Err(format!(
+                "no trusted operator ML-DSA-65 keys registered for authority '{}' (DENY on miss)",
+                proposal.authority
+            ));
+        };
+        if allowed_keys.is_empty() {
+            return Err(format!(
+                "no trusted operator ML-DSA-65 keys registered for authority '{}' (DENY on miss)",
+                proposal.authority
+            ));
+        }
+        let signer_hex = proposal.signer_public_key_hex.trim().to_ascii_lowercase();
+        if signer_hex.is_empty() || !allowed_keys.iter().any(|k| ct_eq_str(k, &signer_hex)) {
+            return Err(String::from(
+                "proposal signer_public_key_hex is missing or not pinned for authority",
+            ));
+        }
+        let sig_hex = proposal.signature_hex.trim();
+        if sig_hex.is_empty() {
+            return Err(String::from("proposal signature_hex is missing"));
+        }
+        let pk_bytes =
+            hex::decode(&signer_hex).map_err(|_| String::from("invalid signer_public_key_hex"))?;
+        let sig_bytes = hex::decode(sig_hex).map_err(|_| String::from("invalid signature_hex"))?;
+        let transcript = proposal.signing_transcript();
+        mldsa65_verify_detached(&transcript, &sig_bytes, &pk_bytes)
+            .map_err(|_| String::from("ML-DSA-65 proposal signature verification failed"))
+    }
+
+    /// Evaluate a sealed and signed proposal via collect-all Admit and apply additive changes live
     /// or stage destructive changes for restart.
     pub fn propose(
         &mut self,
@@ -279,9 +368,11 @@ impl LatticeChangeGovernor {
         now_ms: i64,
     ) -> LatticeChangeDecision {
         let before_digest = compute_lattice_digest(nodes);
+        let expected_seal = proposal.compute_seal();
         let seal_ok =
-            !proposal.seal_sha256.is_empty() && proposal.seal_sha256 == proposal.compute_seal();
+            !proposal.seal_sha256.is_empty() && ct_eq_str(&proposal.seal_sha256, &expected_seal);
         let auth_ok = self.authorized_authorities.contains(&proposal.authority);
+        let sig_res = self.verify_proposal_signature(proposal);
         let non_empty = !proposal.mutations.is_empty();
 
         let candidate = if non_empty {
@@ -311,6 +402,15 @@ impl LatticeChangeGovernor {
                     "authority not authorized for lattice changes"
                 },
             ),
+            match &sig_res {
+                Ok(()) => wall(
+                    "governance.signature",
+                    "governance",
+                    true,
+                    "ML-DSA-65 operator signature verified",
+                ),
+                Err(reason) => wall("governance.signature", "governance", false, reason),
+            },
             wall(
                 "governance.mutations",
                 "governance",

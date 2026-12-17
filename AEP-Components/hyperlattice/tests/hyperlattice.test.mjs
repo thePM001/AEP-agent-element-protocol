@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -417,5 +417,33 @@ describe("dynaep bridge config", () => {
     expect(
       listDynaepObserverSpecs({ observers: { webhook: { enabled: true, port: 9000 }, sse: { enabled: false } } }),
     ).toEqual([{ id: "webhook", enabled: true, port: 9000 }]);
+  });
+
+  it("AEP-SEC-060: rejects GAP policy node paths escaping repo_root or symlinking outside", () => {
+    const root = mkdtempSync(join(tmpdir(), "aepsec060-hl-root-"));
+    const outside = mkdtempSync(join(tmpdir(), "aepsec060-hl-out-"));
+    try {
+      const secretGap = join(outside, "escape.gap");
+      writeFileSync(secretGap, "id: esc\n", "utf8");
+      const linkGap = join(root, "link.gap");
+      symlinkSync(secretGap, linkGap);
+      const res = validateHyperlattice({
+        repo_root: root,
+        event_nodes: [],
+        gap_policy_nodes: [
+          { path: "../escape.gap" },
+          { path: secretGap },
+          { path: "link.gap" },
+        ],
+        channel_bindings: [],
+        canvas_nodes: [],
+      });
+      expect(res.valid).toBe(false);
+      expect(res.errors.length).toBe(3);
+      expect(res.errors.every((e) => e.includes("escapes repo root"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

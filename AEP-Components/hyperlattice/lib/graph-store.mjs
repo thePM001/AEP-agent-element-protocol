@@ -10,10 +10,18 @@ import {
   readFileSync,
   writeFileSync,
   mkdirSync,
-  chmodSync,
-  existsSync,
+  openSync,
+  closeSync,
+  fstatSync,
+  fchmodSync,
+  fsyncSync,
+  lstatSync,
+  renameSync,
+  unlinkSync,
+  constants as fsConstants,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 import { CANVAS_SKIP_COMPONENT_IDS } from "./component-catalog.mjs";
 
 export const GRAPH_FILE = "composer-lite-graph.json";
@@ -146,15 +154,46 @@ export function sanitizeGraph(graph) {
   return { ...graph, nodes, edges };
 }
 
+function readRegularFileNoFollow(filePath) {
+  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | noFollow);
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`refusing non-regular graph file: ${filePath}`);
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  }
+}
+
 export function loadGraph(dataDir) {
   const path = graphPath(dataDir);
   const legacy = legacyGraphPath(dataDir);
-  const source = existsSync(path) ? path : existsSync(legacy) ? legacy : null;
-  if (!source) {
+  let raw = null;
+  for (const candidate of [path, legacy]) {
+    let st;
+    try {
+      st = lstatSync(candidate);
+    } catch (err) {
+      if (err && err.code === "ENOENT") continue;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`refusing symlink graph file: ${candidate}`);
+    }
+    raw = readRegularFileNoFollow(candidate);
+    break;
+  }
+  if (raw === null) {
     return starterGraph();
   }
   try {
-    const parsed = JSON.parse(readFileSync(source, "utf8"));
+    const parsed = JSON.parse(raw);
     const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
     const rawEdges = Array.isArray(parsed.edges) ? parsed.edges : [];
     const graph = sanitizeGraph({
@@ -178,18 +217,61 @@ export function loadGraph(dataDir) {
 
 export function saveGraph(dataDir, graph) {
   const path = graphPath(dataDir);
-  mkdirSync(dirname(path), { recursive: true });
+  const parent = dirname(path);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  try {
+    const existing = lstatSync(path);
+    if (existing.isSymbolicLink()) {
+      throw new Error(`refusing to overwrite symlink graph file: ${path}`);
+    }
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      throw err;
+    }
+  }
   const record = {
     ...graph,
     version: "2.9.0",
     composer: "composer-lite",
     updated_at: new Date().toISOString(),
   };
-  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  const payload = `${JSON.stringify(record, null, 2)}\n`;
+  const tmp = join(
+    parent,
+    `.${basename(path)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+  );
+  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+  let fd;
   try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* windows */
+    fd = openSync(
+      tmp,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow,
+      0o600,
+    );
+    try {
+      fchmodSync(fd, 0o600);
+    } catch {
+      /* windows */
+    }
+    writeFileSync(fd, payload, "utf8");
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmp, path);
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore close error */
+      }
+    }
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* ignore unlink error */
+    }
+    throw err;
   }
   return record;
 }

@@ -1,9 +1,10 @@
 //! Runtime values, static types and the JSON result form.
 
+use crate::budget::{Budget, Limits};
 use crate::error::{Result, UcmError};
 use crate::num::{
-    parse_decimal, parse_rat, render_rat, terminating_decimal, terminating_decimal_at_scale,
-    Decimal, Rat,
+    parse_bigint_budgeted, parse_decimal_budgeted, parse_rat_budgeted, render_rat,
+    terminating_decimal, terminating_decimal_at_scale, Decimal, Rat,
 };
 use crate::units::{dim_render, parse_unit, Dim, DIMLESS};
 use jiff::civil::Date;
@@ -263,15 +264,22 @@ pub fn render_float(f: f64) -> String {
     }
 }
 
-/// Parse one input value against its declared type. Inputs are JSON strings,
-/// JSON arrays for vectors and JSON booleans or strings for bool.
+/// Parse one input value against its declared type under `Limits::DEFAULT`.
 pub fn parse_input(ty: &Ty, v: &J) -> Result<Value> {
+    let mut budget = Budget::new(Limits::DEFAULT);
+    parse_input_budgeted(ty, v, &mut budget)
+}
+
+/// Parse one input value against its declared type while enforcing `budget` before allocation.
+pub fn parse_input_budgeted(ty: &Ty, v: &J, budget: &mut Budget) -> Result<Value> {
+    budget.step()?;
     let bad = |msg: &str| UcmError::Input(format!("{msg} for type {}", ty.name()));
     if let Ty::Vector(el) = ty {
         let arr = v.as_array().ok_or_else(|| bad("expected an array"))?;
+        budget.len(arr.len() as u64)?;
         return Ok(Value::Vec(
             arr.iter()
-                .map(|x| parse_input(el, x))
+                .map(|x| parse_input_budgeted(el, x, budget))
                 .collect::<Result<Vec<_>>>()?,
         ));
     }
@@ -282,10 +290,14 @@ pub fn parse_input(ty: &Ty, v: &J) -> Result<Value> {
         .as_str()
         .ok_or_else(|| bad("expected a string (numbers are passed as strings)"))?
         .trim();
-    Ok(match ty {
-        Ty::Int => Value::Int(s.parse::<BigInt>().map_err(|_| bad("bad int"))?),
-        Ty::Rational => Value::Rat(parse_rat(s)?),
-        Ty::Decimal => Value::Dec(parse_decimal(s)?),
+    budget.charge((s.len() as u64) / 64 + 1)?;
+    let out = match ty {
+        Ty::Int => Value::Int(parse_bigint_budgeted(s, budget).map_err(|e| match e {
+            UcmError::BudgetExceeded { .. } => e,
+            _ => bad("bad int"),
+        })?),
+        Ty::Rational => Value::Rat(parse_rat_budgeted(s, budget)?),
+        Ty::Decimal => Value::Dec(parse_decimal_budgeted(s, budget)?),
         Ty::Money(cur) => {
             let (amt, c) = s
                 .rsplit_once(' ')
@@ -298,7 +310,7 @@ pub fn parse_input(ty: &Ty, v: &J) -> Result<Value> {
                     )));
                 }
             }
-            Value::Money(parse_rat(amt)?, c, None)
+            Value::Money(parse_rat_budgeted(amt, budget)?, c, None)
         }
         Ty::Quantity(dim) => {
             let (num, unit) = s
@@ -312,7 +324,7 @@ pub fn parse_input(ty: &Ty, v: &J) -> Result<Value> {
                     dim_render(dim)
                 )));
             }
-            crate::ops::qty(parse_rat(num)? * u.factor, *dim)
+            crate::ops::qty(parse_rat_budgeted(num, budget)? * u.factor, *dim)
         }
         Ty::Interval => {
             let inner = s
@@ -322,7 +334,10 @@ pub fn parse_input(ty: &Ty, v: &J) -> Result<Value> {
             let (a, b) = inner
                 .split_once(',')
                 .ok_or_else(|| bad("expected \"[lo, hi]\""))?;
-            let (lo, hi) = (parse_rat(a)?, parse_rat(b)?);
+            let (lo, hi) = (
+                parse_rat_budgeted(a, budget)?,
+                parse_rat_budgeted(b, budget)?,
+            );
             if lo > hi {
                 return Err(bad("lo above hi"));
             }
@@ -336,7 +351,12 @@ pub fn parse_input(ty: &Ty, v: &J) -> Result<Value> {
         },
         Ty::Date => Value::Date(crate::time::parse_date(s)?),
         Ty::Instant => Value::Instant(crate::time::parse_instant_utc(s)?),
-        Ty::Text(_) => Value::Text(s.to_string()),
+        Ty::Text(_) => {
+            budget.len(s.len() as u64)?;
+            Value::Text(s.to_string())
+        }
         Ty::Vector(_) | Ty::Empty | Ty::Lambda => return Err(bad("unsupported input type")),
-    })
+    };
+    budget.bits(out.bits())?;
+    Ok(out)
 }

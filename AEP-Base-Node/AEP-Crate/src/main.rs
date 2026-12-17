@@ -175,9 +175,29 @@ fn resolve_config(cli: &Cli) -> Result<ResolvedConfig, Box<dyn std::error::Error
 /// Exit code for a daemon that could not reach a healthy bind.
 const EXIT_BOOT_ERROR: u8 = 2;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run().await {
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // Apply strict process environment flags strictly before spawning Tokio worker threads.
+    if cli.daemon && !cli.provision_agent_sign_key && !cli.issue_mesh_identity && !cli.verify_memory
+    {
+        std::env::set_var("AEP_LATTICE_STRICT", "1");
+        std::env::set_var("AEP_HUB_STRICT", "1");
+    }
+    #[cfg(test)]
+    if cli.allow_world_writable_lattice_parent {
+        std::env::set_var(aep_base_node::ALLOW_WORLD_WRITABLE_LATTICE_PARENT_ENV, "1");
+    }
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Error: failed to start async runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match rt.block_on(run(cli)) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("Error: {e}");
@@ -286,8 +306,6 @@ async fn run_daemon(
     cfg: &ResolvedConfig,
     lattice_db: &Path,
 ) -> Result<u8, Box<dyn std::error::Error>> {
-    std::env::set_var("AEP_LATTICE_STRICT", "1");
-    std::env::set_var("AEP_HUB_STRICT", "1");
     let mut data_dock_cfg = aep_base_node::data_dock::DataDockConfig::from_env();
     if data_dock_cfg.enabled {
         // On every bind (including loopback) without DATA_DOCK_API_KEY the key
@@ -471,7 +489,7 @@ fn run_self_test(
     Ok(())
 }
 
-async fn run() -> Result<u8, Box<dyn std::error::Error>> {
+async fn run(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
     let log_cfg = LogConfig::from_env();
     let log_file = aep_base_node::dock_log::init(&log_cfg)?;
     dock_event!(
@@ -486,11 +504,6 @@ async fn run() -> Result<u8, Box<dyn std::error::Error>> {
     // rustls 0.23 requires an explicit process-wide provider when both ring/aws-lc are linked.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let cli = Cli::parse();
-    #[cfg(test)]
-    if cli.allow_world_writable_lattice_parent {
-        std::env::set_var(aep_base_node::ALLOW_WORLD_WRITABLE_LATTICE_PARENT_ENV, "1");
-    }
     let cfg = resolve_config(&cli)?;
     let lattice_db = if cli.self_test {
         let tmp =

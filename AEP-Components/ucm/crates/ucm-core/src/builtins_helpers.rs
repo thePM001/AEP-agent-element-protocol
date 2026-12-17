@@ -395,14 +395,19 @@ pub(super) fn miller_rabin(n: &BigInt) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) fn round_value(v: &Value, scale: u32, mode: RoundMode) -> Result<Value> {
+pub(super) fn round_value(
+    budget: &mut Budget,
+    v: &Value,
+    scale: u32,
+    mode: RoundMode,
+) -> Result<Value> {
     Ok(match v {
         Value::Money(r, c, _) => Value::Money(
-            round_to_scale(r, scale, mode)?.to_rat(),
+            round_to_scale_budgeted(r, scale, mode, budget)?.to_rat(),
             c.clone(),
             Some(scale),
         ),
-        other => Value::Dec(round_to_scale(&rat(other)?, scale, mode)?),
+        other => Value::Dec(round_to_scale_budgeted(&rat(other)?, scale, mode, budget)?),
     })
 }
 

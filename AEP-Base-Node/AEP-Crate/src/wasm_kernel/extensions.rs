@@ -277,11 +277,23 @@ impl BaseNodeWasmKernel {
 
         let actual_digest = sha256_hex(&wasm_bytes);
 
-        // Enforce SHA-256 pin when present in manifest or base-node.json config.
+        let require_verified = cfg.is_some_and(|c| c.enabled);
+
+        // Enforce SHA-256 pin (mandatory when cfg.enabled, always verified when supplied).
         let pinned_from_cfg = cfg
             .and_then(|c| c.pinned_digests.get(&manifest.id))
             .map(String::as_str);
-        if let Some(expected_raw) = pinned_from_cfg.or(manifest.implementation.sha256.as_deref()) {
+        let pinned_from_manifest = manifest
+            .implementation
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let expected_opt = pinned_from_cfg.or(pinned_from_manifest);
+        if require_verified && expected_opt.is_none() {
+            return Err(WasmKernelError::MissingDigestPin(manifest.id.clone()));
+        }
+        if let Some(expected_raw) = expected_opt {
             let expected = expected_raw.trim().to_ascii_lowercase();
             if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(WasmKernelError::InvalidDigestPin {
@@ -298,9 +310,13 @@ impl BaseNodeWasmKernel {
             }
         }
 
-        // Enforce detached ML-DSA-65 signature when trusted_signing_keys are configured.
+        // Enforce detached ML-DSA-65 signature (mandatory when cfg.enabled, DENY on miss when keys absent).
         if let Some(c) = cfg {
-            if !c.trusted_signing_keys.is_empty() {
+            if c.trusted_signing_keys.is_empty() {
+                if require_verified {
+                    return Err(WasmKernelError::NoTrustedSigningKeys);
+                }
+            } else {
                 let trusted_keys = parse_trusted_keys(&c.trusted_signing_keys)?;
                 let sig_name = manifest
                     .implementation

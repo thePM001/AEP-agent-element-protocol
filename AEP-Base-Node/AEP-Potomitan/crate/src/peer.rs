@@ -2,9 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
+
+static PEER_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const MESH_PEERS_FILE: &str = "mesh-peers.json";
 
@@ -86,10 +90,37 @@ impl PeerRegistry {
     }
 
     pub fn load(path: &Path) -> Result<Self, PeerError> {
-        if !path.exists() {
-            return Ok(Self::new());
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let raw = fs::read_to_string(path)?;
+        let mut file = match opts.open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
+            Err(e) => return Err(PeerError::Io(e)),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(PeerError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "mesh peers path is not a regular file",
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if (meta.permissions().mode() & 0o002) != 0 {
+                return Err(PeerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "mesh peers file must not be world-writable",
+                )));
+            }
+        }
+        let mut raw = String::new();
+        file.read_to_string(&mut raw)?;
         let file: MeshPeerFile = serde_json::from_str(&raw)?;
         Self::from_peers(file.peers)
     }
@@ -98,13 +129,49 @@ impl PeerRegistry {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(PeerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "refusing to overwrite symlink mesh peers file",
+                )));
+            }
+        }
+        let _guard = lock_peers_file(path)?;
         let file = MeshPeerFile {
             version: "2.9.0".into(),
             peers: self.peers.values().cloned().collect(),
             updated_at: Some(chrono_lite_now()),
         };
-        fs::write(path, format!("{}\n", serde_json::to_string_pretty(&file)?))?;
-        restrict_mesh_peers_permissions(path);
+        let body = format!("{}\n", serde_json::to_string_pretty(&file)?);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("peers");
+        let seq = PEER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{name}.tmp.{}.{seq}", std::process::id()));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            f.write_all(body.as_bytes())?;
+            f.sync_all()
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(PeerError::Io(e));
+        }
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(PeerError::Io(e));
+        }
         Ok(file)
     }
 
@@ -128,18 +195,20 @@ impl PeerRegistry {
     }
 }
 
-fn restrict_mesh_peers_permissions(path: &Path) {
+fn lock_peers_file(path: &Path) -> std::io::Result<File> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("peers");
+    let lock_path = path.with_file_name(format!(".{name}.lock"));
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o600);
-            let _ = fs::set_permissions(path, perms);
-        }
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
     }
-    #[cfg(not(unix))]
-    let _ = path;
+    let f = opts.open(&lock_path)?;
+    f.lock()?;
+    Ok(f)
 }
 
 fn chrono_lite_now() -> String {
@@ -260,5 +329,18 @@ mod tests {
         .expect("write");
         let err = PeerRegistry::load(&path).expect_err("tls peer in file");
         assert!(err.to_string().contains("peer b"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_sec_060_symlink_peer_file_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim-peers.json");
+        fs::write(&victim, r#"{"version":"2.9.0","peers":[]}"#).expect("write");
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let link = dir.path().join(MESH_PEERS_FILE);
+        symlink(&victim, &link).expect("symlink");
+        assert!(PeerRegistry::load(&link).is_err());
     }
 }

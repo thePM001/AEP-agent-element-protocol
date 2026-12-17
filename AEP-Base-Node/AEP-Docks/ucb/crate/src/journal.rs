@@ -8,12 +8,13 @@ use aep_ucb_perimeter_v1::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Mutex, MutexGuard};
+use zeroize::Zeroizing;
 
 const JOURNAL_FILE: &str = "ucb-diff-journal.jsonl";
 const JOURNAL_KEY_FILE: &str = ".ucb-journal.key";
@@ -196,21 +197,22 @@ impl DiffJournal {
             prev_segment_digest: segment_anchor,
         };
         let line = serde_json::to_string(&entry)?;
+        let _flock = lock_journal_path(&self.path)?;
         let mut opts = OpenOptions::new();
         opts.create(true).append(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
         }
         let mut file = opts.open(&self.path)?;
+        enforce_fd_mode_0600(&file);
         writeln!(file, "{line}")?;
         file.sync_all()?;
-        enforce_mode_0600(&self.path);
 
         cache.last_digest = Some(chained.record_digest);
         cache.pending_segment_anchor = None;
-        cache.stamp = read_file_stamp(&self.path);
+        cache.stamp = file_stamp_from_meta(&file.metadata()?);
         Ok(entry)
     }
 
@@ -325,16 +327,16 @@ impl DiffJournal {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
             }
             let mut f = opts
                 .open(&tmp)
                 .map_err(|err| format!("rollback temp open failed: {err}"))?;
+            enforce_fd_mode_0600(&f);
             f.write_all(format!("{text}\n").as_bytes())
                 .and_then(|_| f.sync_all())
                 .map_err(|err| format!("rollback temp write failed: {err}"))?;
             drop(f);
-            enforce_mode_0600(&tmp);
             fs::rename(&tmp, &self.path).map_err(|err| format!("rollback rename failed: {err}"))?;
             sync_parent_dir(&self.path);
         }
@@ -542,15 +544,15 @@ impl ReplayIndex {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
             }
             let mut f = opts.open(&tmp)?;
+            enforce_fd_mode_0600(&f);
             for item in &st.committed {
                 writeln!(f, "{item}")?;
             }
             f.sync_all()?;
             drop(f);
-            enforce_mode_0600(&tmp);
             fs::rename(&tmp, &self.path)?;
             sync_parent_dir(&self.path);
             st.disk_lines = st.committed.len();
@@ -560,12 +562,12 @@ impl ReplayIndex {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
             }
             let mut f = opts.open(&self.path)?;
+            enforce_fd_mode_0600(&f);
             writeln!(f, "{fp}")?;
             f.sync_all()?;
-            enforce_mode_0600(&self.path);
         }
         Ok(())
     }
@@ -629,21 +631,82 @@ fn verify_segment(
     verify_chain_keyed(key, expected_initial_prev, &chained).map_err(|e| e.to_string())
 }
 
-fn load_or_create_journal_key(data_dir: &Path) -> [u8; 32] {
-    let key_path = data_dir.join(JOURNAL_KEY_FILE);
-    if let Ok(raw) = fs::read_to_string(&key_path) {
-        if let Ok(bytes) = hex::decode(raw.trim()) {
-            if bytes.len() == 32 {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&bytes);
-                return key;
-            }
+fn read_journal_key_file(key_path: &Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = opts.open(key_path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "journal key symlink refused",
+            );
+        }
+        e
+    })?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "journal key is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        #[allow(unsafe_code)]
+        // SAFETY: libc::geteuid returns the caller effective UID.
+        let euid = unsafe { libc::geteuid() };
+        if (meta.permissions().mode() & 0o077) != 0 || meta.uid() != euid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "journal key must be mode 0600 owned by current user",
+            ));
         }
     }
+    let mut raw = Zeroizing::new(String::new());
+    file.read_to_string(&mut raw)?;
+    let bytes = Zeroizing::new(
+        hex::decode(raw.trim())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad hex"))?,
+    );
+    let arr: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad length"))?;
+    Ok(Zeroizing::new(arr))
+}
+
+fn load_or_create_journal_key(data_dir: &Path) -> [u8; 32] {
     use rand::RngCore;
-    let mut key = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut key);
+    let key_path = data_dir.join(JOURNAL_KEY_FILE);
+    match read_journal_key_file(&key_path) {
+        Ok(k) => return *k,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            tracing::error!(path = %key_path.display(), error = %e, "refusing symlink or insecure journal key");
+            let mut ephem = Zeroizing::new([0u8; 32]);
+            rand::rngs::OsRng.fill_bytes(&mut *ephem);
+            return *ephem;
+        }
+        Err(_) => {}
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(&mut *key);
     if fs::create_dir_all(data_dir).is_ok() {
+        let _guard = lock_journal_path(&key_path).ok();
+        if let Ok(existing) = read_journal_key_file(&key_path) {
+            return *existing;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&key_path) {
+            if meta.file_type().is_symlink() {
+                return *key;
+            }
+        }
         let tmp = data_dir.join(format!(
             ".{JOURNAL_KEY_FILE}.{}-{}.tmp",
             std::process::id(),
@@ -654,28 +717,23 @@ fn load_or_create_journal_key(data_dir: &Path) -> [u8; 32] {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
         }
         if let Ok(mut f) = opts.open(&tmp) {
-            let encoded = format!("{}\n", hex::encode(key));
+            enforce_fd_mode_0600(&f);
+            let encoded = Zeroizing::new(format!("{}\n", hex::encode(key.as_slice())));
             if f.write_all(encoded.as_bytes())
                 .and_then(|_| f.sync_all())
                 .is_ok()
             {
                 drop(f);
-                enforce_mode_0600(&tmp);
-                // Re-check if another starter raced and won; preserve existing key if present.
-                if !key_path.exists() {
+                if fs::symlink_metadata(&key_path).is_err() {
                     let _ = fs::rename(&tmp, &key_path);
                     sync_parent_dir(&key_path);
                 } else {
                     let _ = fs::remove_file(&tmp);
-                    if let Ok(raw) = fs::read_to_string(&key_path) {
-                        if let Ok(bytes) = hex::decode(raw.trim()) {
-                            if bytes.len() == 32 {
-                                key.copy_from_slice(&bytes);
-                            }
-                        }
+                    if let Ok(existing) = read_journal_key_file(&key_path) {
+                        return *existing;
                     }
                 }
             } else {
@@ -683,11 +741,29 @@ fn load_or_create_journal_key(data_dir: &Path) -> [u8; 32] {
             }
         }
     }
-    key
+    *key
 }
 
-fn read_file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = fs::metadata(path).ok()?;
+fn lock_journal_path(path: &Path) -> std::io::Result<File> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("journal");
+    let lock_path = path.with_file_name(format!(".{name}.lock"));
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
+    }
+    let f = opts.open(&lock_path)?;
+    f.lock()?;
+    Ok(f)
+}
+
+fn file_stamp_from_meta(meta: &fs::Metadata) -> Option<FileStamp> {
     let modified_ns = meta
         .modified()
         .ok()
@@ -708,14 +784,22 @@ fn read_file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-fn enforce_mode_0600(path: &Path) {
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    file_stamp_from_meta(&meta)
+}
+
+fn enforce_fd_mode_0600(file: &File) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = file;
 }
 
 fn sync_parent_dir(path: &Path) {
@@ -780,11 +864,28 @@ fn parse_fingerprint(value: Option<Value>) -> Option<String> {
 }
 
 fn read_entries_checked(path: &Path) -> Result<Vec<DiffRecord>, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(format!("diff journal read failed: {e}")),
     };
+    if !file
+        .metadata()
+        .map_err(|e| format!("diff journal stat failed: {e}"))?
+        .is_file()
+    {
+        return Err(String::from("diff journal path is not a regular file"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| format!("diff journal read failed: {e}"))?;
     let mut out = Vec::new();
     for (idx, raw) in text.lines().enumerate() {
         let line = raw.trim();

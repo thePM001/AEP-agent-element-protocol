@@ -249,21 +249,45 @@ impl System1Evaluator for DeterministicStubEvaluator {
         if let Some(ref err) = self.force_error {
             return Err(err.clone());
         }
-        let lower = req.text.to_lowercase();
+        let mut lower = String::with_capacity(req.text.len());
+        let mut orig_starts: Vec<usize> = Vec::with_capacity(req.text.len());
+        let mut orig_ends: Vec<usize> = Vec::with_capacity(req.text.len());
+        for (orig_byte, ch) in req.text.char_indices() {
+            let next_orig = orig_byte + ch.len_utf8();
+            for lch in ch.to_lowercase() {
+                let before = lower.len();
+                lower.push(lch);
+                for _ in before..lower.len() {
+                    orig_starts.push(orig_byte);
+                    orig_ends.push(next_orig);
+                }
+            }
+        }
         let mut scores = BTreeMap::new();
         let mut entities = Vec::new();
         let mut matched_any = false;
         let mut top_score = 0.0_f64;
 
         for (needle, (label, score)) in &self.keyword_scores {
-            if let Some(pos) = lower.find(needle.as_str()) {
+            let needle_lower = needle.to_lowercase();
+            if needle_lower.is_empty() {
+                continue;
+            }
+            if let Some(pos) = lower.find(needle_lower.as_str()) {
+                let last_lower = pos + needle_lower.len() - 1;
+                let start = orig_starts.get(pos).copied().unwrap_or(0);
+                let end = orig_ends
+                    .get(last_lower)
+                    .copied()
+                    .unwrap_or(start)
+                    .min(req.text.len());
+                let matched = req.text.get(start..end).unwrap_or("").to_string();
                 scores.insert(label.clone(), *score);
                 entities.push(ExtractedEntity {
                     label: label.clone(),
-                    text: req.text[pos..pos.saturating_add(needle.len()).min(req.text.len())]
-                        .to_string(),
-                    start: pos,
-                    end: pos.saturating_add(needle.len()).min(req.text.len()),
+                    text: matched,
+                    start,
+                    end,
                     score: *score,
                 });
                 if *score > top_score {
@@ -319,13 +343,15 @@ impl System1Evaluator for LoopbackSystem1Client {
     fn evaluate(&self, req: &System1Request) -> Result<System1Verdict, String> {
         let timeout = Duration::from_millis(req.max_latency_ms.max(10));
         let start = Instant::now();
+        let deadline = start + timeout;
         let mut stream = TcpStream::connect_timeout(&self.addr, timeout)
             .map_err(|e| format!("system1 bridge connect {}: {e}", self.addr))?;
+        let remaining_write = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| String::from("system1 bridge overall timeout exceeded before write"))?;
         stream
-            .set_read_timeout(Some(timeout))
-            .map_err(|e| format!("set_read_timeout: {e}"))?;
-        stream
-            .set_write_timeout(Some(timeout))
+            .set_write_timeout(Some(remaining_write))
             .map_err(|e| format!("set_write_timeout: {e}"))?;
 
         let body = serde_json::to_vec(req).map_err(|e| format!("encode request: {e}"))?;
@@ -344,6 +370,13 @@ impl System1Evaluator for LoopbackSystem1Client {
         let mut chunk = [0u8; 4096];
         let max_bytes = 2 * 1024 * 1024;
         loop {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| String::from("system1 bridge overall timeout exceeded"))?;
+            stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|e| format!("set_read_timeout: {e}"))?;
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -352,6 +385,7 @@ impl System1Evaluator for LoopbackSystem1Client {
                     }
                     resp.extend_from_slice(&chunk[..n]);
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(format!("system1 bridge read: {e}")),
             }
         }

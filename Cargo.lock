@@ -173,12 +173,14 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
+ "libc",
  "rand 0.8.7",
  "rusqlite",
  "rustls",
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -192,6 +194,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+ "zeroize",
 ]
 
 [[package]]
@@ -349,6 +352,7 @@ version = "2.9.0"
 dependencies = [
  "hex",
  "hmac",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
@@ -404,8 +408,10 @@ name = "aep-dynaep"
 version = "2.9.0"
 dependencies = [
  "aep-kernel-types",
+ "aep-lattice-crypto",
  "aep-lattice-memory-core",
  "hex",
+ "libc",
  "proptest",
  "regex",
  "rusqlite",
@@ -541,6 +547,7 @@ dependencies = [
  "base64",
  "clap",
  "hex",
+ "libc",
  "proptest",
  "ring",
  "rusqlite",
@@ -595,6 +602,7 @@ dependencies = [
  "base64",
  "clap",
  "hex",
+ "libc",
  "proptest",
  "ring",
  "serde",
@@ -732,6 +740,7 @@ dependencies = [
  "aep-lattice-crypto",
  "hex",
  "hmac",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
@@ -784,6 +793,7 @@ dependencies = [
  "aep-lattice-crypto",
  "aes-gcm",
  "hex",
+ "libc",
  "rand 0.8.7",
  "serde",
  "serde_json",
@@ -917,6 +927,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -2931,6 +2942,7 @@ name = "multi-base-node-core"
 version = "2.9.0"
 dependencies = [
  "hex",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

@@ -553,10 +553,7 @@ impl LiveEntry {
                         }
                     }
                 }
-            } else if layer == "registry"
-                && !self.registry.contains(target_id)
-                && !target_id.starts_with("CN-")
-            {
+            } else if layer == "registry" && !self.registry.contains(target_id) {
                 return Err(Rejection {
                     target_id: target_id.to_string(),
                     error: s("Cannot mutate behaviour: ", target_id),
@@ -609,7 +606,7 @@ impl LiveEntry {
         field: Option<&str>,
         value: &Value,
     ) -> Result<(), LiveEntryError> {
-        if !self.live.contains_key(target_id) && !target_id.starts_with("CN-") {
+        if !self.live.contains_key(target_id) {
             return Err(LiveEntryError::UnregisteredElement(target_id.to_string()));
         }
         if field == Some("z") {
@@ -647,7 +644,7 @@ impl LiveEntry {
             .get("target_id")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if !self.live.contains_key(tid) && !tid.starts_with("CN-") {
+        if !self.live.contains_key(tid) {
             return Err(Rejection {
                 target_id: tid.to_string(),
                 error: s("Unknown element: ", tid),
@@ -698,7 +695,7 @@ impl LiveEntry {
             .get("target_id")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if !self.registry.contains(tid) && !tid.starts_with("CN-") {
+        if !self.registry.contains(tid) {
             return Err(Rejection {
                 target_id: tid.into(),
                 error: s("Cannot mutate behaviour: ", tid),
@@ -718,7 +715,7 @@ impl LiveEntry {
             .get("target_id")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if !self.styles.is_empty() && !self.styles.contains(tid) {
+        if !self.styles.contains(tid) {
             return Err(Rejection {
                 target_id: tid.into(),
                 error: s("Cannot mutate skin: ", tid),
@@ -1467,5 +1464,35 @@ mod tests {
         must(id_prefix("TT") == "TT");
         must(id_prefix("T").is_empty());
         must(id_prefix("\u{20ac}\u{20ac}-1") == "\u{20ac}\u{20ac}");
+    }
+
+    #[test]
+    fn aep_sec_060_nonexistent_cn_and_empty_styles_rejected() {
+        let fault = std::env::var("AEP_SEC060_FAULT").ok().as_deref() == Some("1");
+        let mut le = LiveEntry::from_yaml(yaml()).expect("yaml");
+        le.set_clock_ms(1_000_000);
+        let r_reg = le.check_state_delta(&serde_json::json!({
+            "delta": [{"path": "/elements/CN-ghost/prop", "value": 1, "layer": "registry"}]
+        }));
+        let r_struct_d = le.validate_structure_delta("CN-ghost", Some("z"), &serde_json::json!(1));
+        let r_ms = le.apply_dynaep_event(serde_json::json!({
+            "dynaep_type": "AEP_MUTATE_STRUCTURE",
+            "target_id": "CN-ghost",
+            "mutation": {}
+        }));
+        let r_mb = le.apply_dynaep_event(serde_json::json!({
+            "dynaep_type": "AEP_MUTATE_BEHAVIOUR",
+            "target_id": "CN-ghost"
+        }));
+        let r_skin = le.apply_dynaep_event(serde_json::json!({
+            "dynaep_type": "AEP_MUTATE_SKIN",
+            "target_id": "ST-missing"
+        }));
+        let ok = r_reg.is_err()
+            && r_struct_d.is_err()
+            && matches!(r_ms, ProcessOut::Reject(_))
+            && matches!(r_mb, ProcessOut::Reject(_))
+            && matches!(r_skin, ProcessOut::Reject(_));
+        assert!(if fault { !ok } else { ok });
     }
 }

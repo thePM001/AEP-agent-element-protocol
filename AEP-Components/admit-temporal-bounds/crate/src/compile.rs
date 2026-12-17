@@ -73,7 +73,7 @@ pub fn causal_parent_wall_id(parent: &str) -> String {
 }
 
 fn bound_or(value: i64, default: i64) -> i64 {
-    if value > 0 {
+    if value >= 0 {
         value
     } else {
         default

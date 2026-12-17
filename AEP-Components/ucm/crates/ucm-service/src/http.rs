@@ -36,7 +36,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     for i in 0..a.len().max(b.len()) {
         diff |= (*a.get(i).unwrap_or(&0) ^ *b.get(i).unwrap_or(&0)) as usize;
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 fn authorized(st: &AppState, h: &HeaderMap) -> Result<(), ApiError> {
@@ -99,7 +99,10 @@ async fn catalog(State(st): State<AppState>) -> Json<J> {
     Json(st.engine.catalog())
 }
 
-async fn receipt(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+async fn receipt(State(st): State<AppState>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(e) = authorized(&st, &h) {
+        return respond(Err(e));
+    }
     respond(st.engine.receipt(&id))
 }
 

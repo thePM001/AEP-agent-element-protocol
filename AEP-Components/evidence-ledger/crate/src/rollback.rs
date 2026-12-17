@@ -14,10 +14,13 @@ use crate::store::{resolve_contained_path, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
+
+static ROLLBACK_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
 pub enum RollbackError {
@@ -92,11 +95,49 @@ impl DurableRollbackJournal {
         Ok(Self { file_path })
     }
 
-    fn load_state(&self) -> Result<PersistedPlans, RollbackError> {
-        if !self.file_path.exists() {
-            return Ok(PersistedPlans::default());
+    fn lock_journal(&self) -> Result<File, RollbackError> {
+        let name = self
+            .file_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("rollback");
+        let lock_path = self.file_path.with_file_name(format!(".{name}.lock"));
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .mode(0o600);
         }
-        let raw = fs::read_to_string(&self.file_path)?;
+        let file = opts.open(&lock_path)?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn load_state(&self) -> Result<PersistedPlans, RollbackError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = match opts.open(&self.file_path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(PersistedPlans::default());
+            }
+            Err(e) => return Err(RollbackError::Io(e)),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(RollbackError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "rollback journal path is not a regular file",
+            )));
+        }
+        let mut raw = String::new();
+        file.read_to_string(&mut raw)?;
         if raw.trim().is_empty() {
             return Ok(PersistedPlans::default());
         }
@@ -104,17 +145,49 @@ impl DurableRollbackJournal {
     }
 
     fn save_state(&self, state: &PersistedPlans) -> Result<(), RollbackError> {
-        let tmp = self.file_path.with_extension("rollback.json.tmp");
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
+        if let Ok(meta) = fs::symlink_metadata(&self.file_path) {
+            if meta.file_type().is_symlink() {
+                return Err(RollbackError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "refusing to overwrite symlink rollback journal",
+                )));
+            }
+        }
+        let name = self
+            .file_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("rollback");
+        let seq = ROLLBACK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .file_path
+            .with_file_name(format!(".{name}.tmp.{}.{seq}", std::process::id()));
         let body = serde_json::to_string_pretty(state)?;
-        writeln!(f, "{body}")?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, &self.file_path)?;
+        let write_res = (|| -> std::io::Result<()> {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            writeln!(f, "{body}")?;
+            f.sync_all()
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(RollbackError::Io(e));
+        }
+        if let Err(e) = fs::rename(&tmp, &self.file_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(RollbackError::Io(e));
+        }
         Ok(())
     }
 
@@ -144,8 +217,9 @@ impl DurableRollbackJournal {
         })
     }
 
-    /// Persist a compensation plan durably to disk.
+    /// Persist a compensation plan durably to disk under an exclusive advisory lock.
     pub fn record_plan(&self, plan: CompensationPlan) -> Result<(), RollbackError> {
+        let _guard = self.lock_journal()?;
         let mut state = self.load_state()?;
         let id = plan.action_id.clone();
         state.plans.insert(id.clone(), plan);
@@ -177,6 +251,7 @@ impl DurableRollbackJournal {
     where
         F: FnOnce(&Value, &CompensationPlan) -> bool,
     {
+        let _guard = self.lock_journal()?;
         let mut state = self.load_state()?;
         let Some(plan) = state.plans.get(action_id).cloned() else {
             return Err(RollbackError::PlanNotFound(action_id.to_string()));
@@ -321,5 +396,23 @@ mod tests {
             assert_eq!(j.pending_count().ok(), Some(0));
             assert!(l.verify_helix(&HelixVerifyOptions::default()).valid);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_sec_060_symlink_rollback_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let Ok(td) = tempfile::tempdir() else {
+            panic!("tempdir");
+        };
+        let victim = td.path().join("victim.json");
+        assert!(fs::write(&victim, b"{\"plans\":{}}").is_ok());
+        assert!(fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).is_ok());
+        let Ok(journal) = DurableRollbackJournal::open(td.path(), "sess-link") else {
+            panic!("open journal");
+        };
+        let target = td.path().join("sess-link.rollback.json");
+        assert!(symlink(&victim, &target).is_ok());
+        assert!(journal.pending_count().is_err());
     }
 }

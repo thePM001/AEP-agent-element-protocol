@@ -153,6 +153,26 @@ describe("Rego generator against hostile names and values", () => {
     expect(denyCount(p?.ruleSource ?? "")).toBe(2);
     expect(p?.confidence).toBe(0.5);
   });
+
+  it("AEP-SEC-060: spectral gap and generic Rego rules preserve falsy false and zero values", () => {
+    const spectral: SpectralAnalysis = {
+      fiedlerValue: 0,
+      spectralGap: 0,
+      spectralScore: 0,
+      eigenvalues: [],
+      weakestCut: { clusterA: [], clusterB: [], missingCouplings: ["enabled <-> count"] },
+    };
+    const [sp] = gen.generateFromSpectralGap(spectral, "s", "pkg");
+    expect(sp?.ruleSource).toContain('object.get(input.payload, "count", "__aep_missing__") == "__aep_missing__"');
+    expect(sp?.ruleSource).toContain('object.get(input.payload, "enabled", "__aep_missing__") == "__aep_missing__"');
+    expect(sp?.ruleSource).not.toContain("not input.payload.count");
+    expect(sp?.ruleSource).not.toMatch(/^\s+a$/m);
+
+    const inv = { id: "g_falsy", description: "flag required", fields: ["enabled"], invariantType: "other" } as unknown as DomainInvariant;
+    const gp = gen.generateFromInvariant(inv, "s", "pkg");
+    expect(gp.ruleSource).toContain('object.get(input.payload, "enabled", "__aep_missing__") == "__aep_missing__"');
+    expect(gp.ruleSource).not.toContain("not input.payload.enabled");
+  });
 });
 
 describe("invariant detector", () => {

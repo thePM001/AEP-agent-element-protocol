@@ -5,10 +5,12 @@ use aep_ucb_perimeter_v1::{
 };
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone)]
 pub struct AuthMaterial {
@@ -249,6 +251,109 @@ fn load_agent_keys(data_dir: &Path) -> Vec<AgentKey> {
     out
 }
 
+#[cfg(unix)]
+fn auth_euid() -> u32 {
+    #[allow(unsafe_code)]
+    // SAFETY: libc::geteuid returns the process effective UID without side effects.
+    unsafe {
+        libc::geteuid()
+    }
+}
+
+fn read_operator_key_file(path: &Path) -> std::io::Result<String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "operator key file is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.permissions().mode() & 0o077) != 0 || meta.uid() != auth_euid() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "operator key file must be mode 0600 owned by current user",
+            ));
+        }
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn write_operator_key_atomic(path: &Path, body: &str) -> std::io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to overwrite symlink operator key file",
+            ));
+        }
+    }
+    let tmp = path.with_file_name(format!(
+        ".ucb-api-key.{}.{}.tmp",
+        std::process::id(),
+        hex::encode(rand_bytes(8))
+    ));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(body.as_bytes())?;
+        f.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+fn lock_operator_key(data_dir: &Path) -> std::io::Result<File> {
+    let lock_path = data_dir.join(".ucb-api-key.json.lock");
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
+    }
+    let f = opts.open(&lock_path)?;
+    f.lock()?;
+    Ok(f)
+}
+
 fn load_or_create_operator(data_dir: &Path, env_key: Option<&str>) -> (String, AuthMaterial) {
     if let Some(key) = env_key.map(str::trim).filter(|k| !k.is_empty()) {
         let hash = hash_key(key);
@@ -262,26 +367,52 @@ fn load_or_create_operator(data_dir: &Path, env_key: Option<&str>) -> (String, A
         );
     }
     let path = data_dir.join("ucb-api-key.json");
-    if path.is_file() {
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(hash) = parsed.get("key_hash").and_then(|v| v.as_str()) {
-                    return (
-                        String::new(),
-                        AuthMaterial {
-                            key_hash: hash.to_string(),
-                            source: "file",
-                            key_preview: parsed
-                                .get("key_preview")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string),
-                        },
-                    );
-                }
+    let try_parse = |text: &str| -> Option<AuthMaterial> {
+        let parsed = serde_json::from_str::<serde_json::Value>(text).ok()?;
+        let hash = parsed.get("key_hash").and_then(|v| v.as_str())?;
+        Some(AuthMaterial {
+            key_hash: hash.to_string(),
+            source: "file",
+            key_preview: parsed
+                .get("key_preview")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+        })
+    };
+    match read_operator_key_file(&path) {
+        Ok(text) => {
+            if let Some(mat) = try_parse(&text) {
+                return (String::new(), mat);
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::error!(path = %path.display(), error = %e, "refusing insecure or symlink ucb-api-key.json");
+            let unmatchable = hex::encode(rand_bytes(32));
+            return (
+                String::new(),
+                AuthMaterial {
+                    key_hash: unmatchable,
+                    source: "refused",
+                    key_preview: None,
+                },
+            );
+        }
     }
-    let key = format!("ucb_{}", hex::encode(rand_bytes(24)));
+    let _ = fs::create_dir_all(data_dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(data_dir, fs::Permissions::from_mode(0o700));
+    }
+    let _guard = lock_operator_key(data_dir).ok();
+    if let Ok(text) = read_operator_key_file(&path) {
+        if let Some(mat) = try_parse(&text) {
+            return (String::new(), mat);
+        }
+    }
+    let raw_rand = Zeroizing::new(rand_bytes(24));
+    let key = Zeroizing::new(format!("ucb_{}", hex::encode(&*raw_rand)));
     let preview = format!(
         "{}…{}",
         &key[..8.min(key.len())],
@@ -293,30 +424,15 @@ fn load_or_create_operator(data_dir: &Path, env_key: Option<&str>) -> (String, A
         "key_hash": hash_key(&key),
         "key_preview": preview,
     });
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::create_dir_all(data_dir);
-        let _ = fs::set_permissions(data_dir, fs::Permissions::from_mode(0o700));
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = fs::create_dir_all(data_dir);
-    }
-    let _ = fs::write(
-        &path,
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&material).unwrap_or_default()
-        ),
+    let body = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&material).unwrap_or_default()
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    if let Err(e) = write_operator_key_atomic(&path, &body) {
+        tracing::error!(path = %path.display(), error = %e, "failed to persist ucb-api-key.json");
     }
     (
-        key,
+        key.to_string(),
         AuthMaterial {
             key_hash: hash_key_from_preview(&material),
             source: "generated",
@@ -532,5 +648,19 @@ mod tests {
             guard.authorize(secret, Scope::Ingest),
             Err(AuthError::Expired)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aep_sec_060_symlink_operator_key_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim-key.json");
+        std::fs::write(&victim, r#"{"key_hash":"deadbeef"}"#).unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&victim, dir.path().join("ucb-api-key.json")).unwrap();
+        let (_, material) = load_or_create_operator(dir.path(), None);
+        assert_eq!(material.source, "refused");
+        assert_ne!(material.key_hash, "deadbeef");
     }
 }

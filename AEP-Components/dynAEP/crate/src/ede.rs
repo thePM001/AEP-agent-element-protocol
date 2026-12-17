@@ -265,8 +265,11 @@ fn wall_scan_age(req: &EdeRequest) -> AdmitWall {
 }
 
 fn wall_seal_age(req: &EdeRequest) -> AdmitWall {
-    if req.verb != "promote" || req.sealed == 0 {
-        return open("ede.seal_age", "ede", "no CI seal to bound");
+    if req.verb != "promote" {
+        return open("ede.seal_age", "ede", "only promote reads the CI seal");
+    }
+    if req.sealed == 0 {
+        return closed("ede.seal_age", "ede", "promote needs a CI seal");
     }
     if req.now.saturating_sub(req.sealed) > req.seal_max {
         return closed(

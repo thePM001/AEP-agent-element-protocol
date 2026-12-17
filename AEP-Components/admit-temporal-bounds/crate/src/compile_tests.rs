@@ -186,5 +186,45 @@ mod tests {
         let wrong_session = admit_collect_all(&compile_temporal_walls(&t));
         assert!(!wrong_session.allow);
     }
+
+    #[test]
+    fn aep_sec_060_zero_ms_bound_drift_rejected() {
+        let fault = std::env::var("AEP_SEC060_FAULT").ok().as_deref() == Some("1");
+        let mut t = TemporalCompileInput::with_defaults();
+        t.has_agent_time = true;
+        t.bridge_time_ms = 10_000;
+        t.agent_time_ms = 10_001;
+        t.drift_ms = 1;
+        t.max_drift_ms = 0;
+        let drifted = admit_collect_all(&compile_temporal_walls(&t));
+        let drift_closed = drifted.closed.iter().any(|w| w.id == WALL_TEMPORAL_DRIFT);
+
+        t.agent_time_ms = 10_000;
+        t.drift_ms = 0;
+        let exact = admit_collect_all(&compile_temporal_walls(&t));
+
+        let mut tf = TemporalCompileInput::with_defaults();
+        tf.has_agent_time = true;
+        tf.bridge_time_ms = 10_000;
+        tf.agent_time_ms = 10_001;
+        tf.max_future_ms = 0;
+        let future_closed = admit_collect_all(&compile_temporal_walls(&tf))
+            .closed
+            .iter()
+            .any(|w| w.id == WALL_TEMPORAL_FUTURE);
+
+        let mut ts = TemporalCompileInput::with_defaults();
+        ts.has_agent_time = true;
+        ts.bridge_time_ms = 10_001;
+        ts.agent_time_ms = 10_000;
+        ts.max_staleness_ms = 0;
+        let stale_closed = admit_collect_all(&compile_temporal_walls(&ts))
+            .closed
+            .iter()
+            .any(|w| w.id == WALL_TEMPORAL_STALE);
+
+        let ok = drift_closed && exact.allow && future_closed && stale_closed;
+        assert!(if fault { !ok } else { ok });
+    }
 }
 

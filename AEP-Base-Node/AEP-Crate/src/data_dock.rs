@@ -235,22 +235,16 @@ fn refuse_world_writable_parent(data_dir: &Path) -> Result<(), String> {
 }
 
 fn load_http_key(path: &Path) -> Result<String, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)
-            .map_err(|e| format!("Data Dock key file {}: {e}", path.display()))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            return Err(format!(
-                "Data Dock key file {} must be mode 0600",
+    let raw = crate::dock_keys_store::read_private_string(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!(
+                "Data Dock key file {} must be mode 0600 (no symlink/wrong owner): {e}",
                 path.display()
-            ));
+            )
+        } else {
+            format!("Data Dock key file {}: {e}", path.display())
         }
-    }
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| format!("Data Dock key file {}: {e}", path.display()))?;
+    })?;
     let key = raw.trim();
     if key.len() < HTTP_KEY_MIN_HEX || !key.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!(
@@ -263,41 +257,50 @@ fn load_http_key(path: &Path) -> Result<String, String> {
 
 fn mint_http_key(path: &Path) -> Result<String, String> {
     use rand::RngCore;
-    use std::io::Write;
-    let dir = match path.parent() {
-        Some(d) => d,
-        None => return Err(String::from("Data Dock key file has no parent folder")),
-    };
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("Data Dock key folder {}: {e}", dir.display()))?;
-    let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    let key = hex::encode(bytes);
+    use zeroize::Zeroizing;
+    let dir = path
+        .parent()
+        .ok_or_else(|| String::from("Data Dock key file has no parent folder"))?;
+    let _guard = crate::dock_keys_store::acquire_key_lock(path)
+        .map_err(|e| format!("Data Dock key lock {}: {e}", dir.display()))?;
+    if std::fs::symlink_metadata(path).is_ok() {
+        return load_http_key(path);
+    }
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(&mut *bytes);
+    let key = Zeroizing::new(hex::encode(bytes.as_slice()));
+    let mut payload = Zeroizing::new(String::with_capacity(key.len() + 1));
+    payload.push_str(&key);
+    payload.push('\n');
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("Data Dock key folder {}: {e}", dir.display()))?;
-        opts.mode(0o600);
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
     }
     let mut file = opts
         .open(path)
         .map_err(|e| format!("Data Dock key file {}: {e}", path.display()))?;
-    file.write_all(key.as_bytes())
-        .and_then(|_| file.write_all(b"\n"))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Data Dock key file {}: {e}", path.display()))?;
+    }
+    std::io::Write::write_all(&mut file, payload.as_bytes())
         .and_then(|_| file.sync_all())
         .map_err(|e| format!("Data Dock key file {}: {e}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let file_mode = std::fs::metadata(path)
+        let file_mode = file
+            .metadata()
             .map_err(|e| e.to_string())?
             .permissions()
             .mode()
             & 0o777;
-        let dir_mode = std::fs::metadata(dir)
+        let dir_mode = std::fs::symlink_metadata(dir)
             .map_err(|e| e.to_string())?
             .permissions()
             .mode()
@@ -309,7 +312,7 @@ fn mint_http_key(path: &Path) -> Result<String, String> {
             ));
         }
     }
-    Ok(key)
+    Ok(key.to_string())
 }
 
 /// True for 127.0.0.0/8, ::1 and localhost.
@@ -590,7 +593,7 @@ pub fn provision_server_identity(
     let path = manifest_dir.join("data-dock.json");
     let text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| crate::BaseNodeError::Io(format!("data-dock manifest encode: {e}")))?;
-    std::fs::write(&path, text)
+    crate::dock_keys_store::write_secret_file_atomic(&path, text.as_bytes())
         .map_err(|e| crate::BaseNodeError::Io(format!("data-dock manifest write: {e}")))?;
     let _ = crate::task_manifest::ManifestRegistry::touch_reload_stamp(&manifest_dir);
     let mut manifests = runtime
