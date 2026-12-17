@@ -2,6 +2,11 @@
 
 This file is the EXTERNAL changelog. Public product notes for the AEP 2.9 public tree live here. Internal ticket-close records remain on the INTERNAL changelog and do not ride this tree.
 
+## [2.9.0] - 2026-12-17 - Upgrade serde_json to 1.0.157 for RustSec Advisories
+AEP 2.9 pins workspace dependency serde_json to 1.0.157 and refreshes Cargo.lock to resolve RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 without modifying deny.toml or silencing any advisory.
+
+- Cargo.toml and Cargo.lock update serde_json from 1.0.151 to 1.0.157 (matching the existing patched anyhow pin convention) so cargo-deny passes advisories, bans, licenses and sources checks cleanly with zero vulnerability errors.
+
 ## [2.9.0] - 2026-12-16 - Starter Pack WASM ABI Export, Offline Scaffold Wiring, Live TypeScript Dock, Docker Workspace Completeness and CI Release Packaging
 AEP 2.9 exports the scalar WebAssembly evaluate ABI across all six official starter packs with zero unsafe blocks, adds local checkout auto-detection plus explicit repository path wiring to aep-nodelet new for immediate offline builds, verifies live cross-repo signed .nlab execution against NLA Baseplate, adds a live TypeScript StdioLeafKernelDock test, completes missing Cargo workspace member copies in Dockerfile and adds dedicated GitHub Actions CI coverage plus release archive packaging for aep-nodelet and aep-scanners while keeping aep-nodelet-ext.wasm at 193.07 KiB.
 
