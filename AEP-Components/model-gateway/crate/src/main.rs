@@ -2,8 +2,9 @@
 
 use aep_egress_address::EgressPolicy;
 use aep_model_gateway::{
-    build_proxy_router, evaluate_pre_call, load_ucb_inference_config, run_conformance_vectors,
-    GatewayPolicy, LatencyRouter, ModelGatewayEngine, ProviderKind, ProxyState, DEFAULT_PROXY_BIND,
+    build_proxy_router, evaluate_pre_call, load_ucb_inference_config, proxy_key_digest,
+    run_conformance_vectors, GatewayPolicy, LatencyRouter, ModelGatewayEngine, ProviderKind,
+    ProxyState, DEFAULT_PROXY_BIND,
 };
 use clap::{Parser, Subcommand};
 use std::fs;
@@ -34,6 +35,8 @@ enum Command {
         provider: String,
         #[arg(long, default_value = "gpt-4o")]
         model: String,
+        #[arg(long)]
+        api_key: Option<String>,
     },
     /// Run collect-all pre-call policy and input governance checks.
     CheckPolicy {
@@ -99,7 +102,19 @@ async fn run(cli: Cli) -> Result<String, String> {
             policy,
             provider,
             model,
+            api_key,
         } => {
+            let env_key = std::env::var("AEP_MODEL_GATEWAY_API_KEY").ok();
+            let key = api_key
+                .as_deref()
+                .or(env_key.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    String::from(
+                        "aep-model-gateway serve refuses to start without --api-key or AEP_MODEL_GATEWAY_API_KEY (DENY on miss)",
+                    )
+                })?;
             let gw_policy = load_policy(policy.as_ref())?;
             let default_provider = ProviderKind::parse(&provider)
                 .ok_or_else(|| format!("unknown provider: {provider}"))?;
@@ -107,7 +122,9 @@ async fn run(cli: Cli) -> Result<String, String> {
                 engine: Arc::new(Mutex::new(ModelGatewayEngine::new(gw_policy))),
                 default_provider,
                 default_model: model,
+                api_key_digest: Some(proxy_key_digest(key)),
                 backend_reply: None,
+                allow_stub_backend_for_tests: false,
             };
             let app = build_proxy_router(state);
             let listener = tokio::net::TcpListener::bind(&bind)
@@ -163,6 +180,30 @@ async fn run(cli: Cli) -> Result<String, String> {
         Command::Conformance { vectors } => {
             let count = run_conformance_vectors(&vectors)?;
             Ok(format!("conformance ok: {count} vectors passed"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn serve_refuses_without_api_key() {
+        std::env::remove_var("AEP_MODEL_GATEWAY_API_KEY");
+        let res = run(Cli {
+            command: Command::Serve {
+                bind: String::from("127.0.0.1:0"),
+                policy: None,
+                provider: String::from("openai"),
+                model: String::from("gpt-4o"),
+                api_key: None,
+            },
+        })
+        .await;
+        assert!(res.is_err());
+        if let Err(msg) = res {
+            assert!(msg.contains("DENY on miss"), "{msg}");
         }
     }
 }

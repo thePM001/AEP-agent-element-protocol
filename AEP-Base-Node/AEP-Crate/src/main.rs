@@ -290,8 +290,8 @@ async fn run_daemon(
     std::env::set_var("AEP_HUB_STRICT", "1");
     let mut data_dock_cfg = aep_base_node::data_dock::DataDockConfig::from_env();
     if data_dock_cfg.enabled {
-        // Off loopback without DATA_DOCK_API_KEY the key file is loaded or minted
-        // here, before any dock binds.
+        // On every bind (including loopback) without DATA_DOCK_API_KEY the key
+        // file is loaded or minted here, before any dock binds.
         data_dock_cfg = match data_dock_cfg.resolve_key(&data_dir_for(lattice_db)) {
             Ok(c) => c,
             Err(e) => {

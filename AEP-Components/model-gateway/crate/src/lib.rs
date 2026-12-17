@@ -9,9 +9,11 @@
 
 use aep_egress_address::{check_url, EgressPolicy};
 use aep_lattice_gated_fetch::MAX_ROUTE_TIMEOUT;
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use thiserror::Error;
 
 /// Maximum length of a forbidden pattern accepted before DENY on miss triggers.
@@ -326,8 +329,26 @@ pub fn evaluate_pre_call(
         });
     }
 
-    if let Some(allowed) = policy.allowed_models.get(provider.as_str()) {
-        if !allowed.is_empty() && !allowed.iter().any(|m| m == model) {
+    match policy.allowed_models.get(provider.as_str()) {
+        None => {
+            closed.push(ClosedWall {
+                id: String::from("policy:provider_not_allowlisted"),
+                reason: format!(
+                    "provider '{}' has no allowed_models entry (DENY on miss)",
+                    provider.as_str()
+                ),
+            });
+        }
+        Some(allowed) if allowed.is_empty() => {
+            closed.push(ClosedWall {
+                id: String::from("policy:model_not_allowlisted"),
+                reason: format!(
+                    "provider '{}' has an empty allowed_models list (DENY on miss)",
+                    provider.as_str()
+                ),
+            });
+        }
+        Some(allowed) if !allowed.iter().any(|m| m == model) => {
             closed.push(ClosedWall {
                 id: String::from("policy:model_not_allowlisted"),
                 reason: format!(
@@ -336,14 +357,35 @@ pub fn evaluate_pre_call(
                 ),
             });
         }
+        Some(_) => {}
     }
 
-    if let (Some(cap), Some(est)) = (policy.max_cost_usd, estimated_cost_usd) {
-        if est.is_finite() && est > cap {
+    if let Some(cap) = policy.max_cost_usd {
+        if !cap.is_finite() || cap < 0.0 {
             closed.push(ClosedWall {
-                id: String::from("policy:max_cost_usd"),
-                reason: format!("estimated cost {est} USD exceeds cap {cap} USD"),
+                id: String::from("policy:invalid_max_cost_usd"),
+                reason: format!(
+                    "policy max_cost_usd {cap} is not finite and non-negative (DENY on miss)"
+                ),
             });
+        }
+    }
+
+    if let Some(est) = estimated_cost_usd {
+        if !est.is_finite() || est < 0.0 {
+            closed.push(ClosedWall {
+                id: String::from("policy:invalid_estimated_cost_usd"),
+                reason: format!(
+                    "estimated cost {est} is not finite and non-negative (DENY on miss)"
+                ),
+            });
+        } else if let Some(cap) = policy.max_cost_usd {
+            if cap.is_finite() && cap >= 0.0 && est > cap {
+                closed.push(ClosedWall {
+                    id: String::from("policy:max_cost_usd"),
+                    reason: format!("estimated cost {est} USD exceeds cap {cap} USD"),
+                });
+            }
         }
     }
 
@@ -377,25 +419,97 @@ pub struct StreamStepResult {
     pub receipt: Option<StreamAbortReceipt>,
 }
 
-/// Sliding-holdback collect-all stream validator preventing split-chunk secret leaks.
+#[derive(Debug, Clone)]
+struct CompiledForbiddenRule {
+    normalized_pattern: String,
+    label: String,
+    severity: RuleSeverity,
+    oversized: bool,
+}
+
+fn rule_label(rule: &ForbiddenRule) -> String {
+    rule.reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&rule.pattern)
+        .to_string()
+}
+
+fn trim_to_last_chars(buf: &mut String, max_chars: usize) {
+    if max_chars == 0 {
+        buf.clear();
+        return;
+    }
+    let total = buf.chars().count();
+    if total > max_chars {
+        let drop_chars = total - max_chars;
+        if let Some((idx, _)) = buf.char_indices().nth(drop_chars) {
+            buf.drain(..idx);
+        }
+    }
+}
+
+/// Sliding-holdback collect-all stream validator preventing split-chunk secret leaks
+/// using an incremental SHA-256 digest and a bounded normalized overlap window (`O(1)` state).
 #[derive(Debug, Clone)]
 pub struct StreamGuardState {
     holdback_chars: usize,
-    rules: Vec<ForbiddenRule>,
-    accumulated: String,
+    compiled_rules: Vec<CompiledForbiddenRule>,
+    overlap_chars: usize,
+    hasher: Sha256,
+    accumulated_len: usize,
+    normalized_tail: String,
     holdback_buf: String,
     aborted: bool,
 }
 
 impl StreamGuardState {
     pub fn new(holdback_chars: usize, rules: Vec<ForbiddenRule>) -> Self {
+        let mut compiled_rules = Vec::with_capacity(rules.len());
+        let mut max_pat_chars = 0usize;
+        for rule in &rules {
+            if rule.pattern.is_empty() {
+                continue;
+            }
+            if rule.pattern.len() > MAX_FORBIDDEN_PATTERN_LEN {
+                compiled_rules.push(CompiledForbiddenRule {
+                    normalized_pattern: String::new(),
+                    label: rule_label(rule),
+                    severity: rule.severity.clone(),
+                    oversized: true,
+                });
+            } else {
+                let norm = normalize_for_scanning(&rule.pattern);
+                if norm.is_empty() {
+                    continue;
+                }
+                max_pat_chars = max_pat_chars.max(norm.chars().count());
+                compiled_rules.push(CompiledForbiddenRule {
+                    normalized_pattern: norm,
+                    label: rule_label(rule),
+                    severity: rule.severity.clone(),
+                    oversized: false,
+                });
+            }
+        }
         Self {
             holdback_chars,
-            rules,
-            accumulated: String::new(),
+            compiled_rules,
+            overlap_chars: max_pat_chars
+                .saturating_sub(1)
+                .min(MAX_FORBIDDEN_PATTERN_LEN),
+            hasher: Sha256::new(),
+            accumulated_len: 0,
+            normalized_tail: String::new(),
             holdback_buf: String::new(),
             aborted: false,
         }
+    }
+
+    /// Current byte length of the retained normalized cross-chunk scan tail.
+    pub fn scan_window_len(&self) -> usize {
+        self.normalized_tail.len()
     }
 
     pub fn push_chunk(&mut self, chunk: &str, done: bool) -> StreamStepResult {
@@ -406,17 +520,28 @@ impl StreamGuardState {
                 receipt: None,
             };
         }
-        self.accumulated.push_str(chunk);
-        let eval = evaluate_forbidden_rules(&self.accumulated, &self.rules);
-        if !eval.hard.is_empty() {
+        self.hasher.update(chunk.as_bytes());
+        self.accumulated_len = self.accumulated_len.saturating_add(chunk.len());
+
+        let norm_chunk = normalize_for_scanning(chunk);
+        self.normalized_tail.push_str(&norm_chunk);
+        let mut hard = Vec::new();
+        for rule in &self.compiled_rules {
+            let matched = rule.oversized || self.normalized_tail.contains(&rule.normalized_pattern);
+            if matched && rule.severity == RuleSeverity::Hard {
+                hard.push(rule.label.clone());
+            }
+        }
+        if !hard.is_empty() {
             self.aborted = true;
             self.holdback_buf.clear();
+            self.normalized_tail.clear();
+            let digest = hex::encode(self.hasher.clone().finalize());
             let receipt = StreamAbortReceipt {
                 accumulated: String::from("[REDACTED]"),
-                accumulated_length: self.accumulated.len(),
-                accumulated_sha256: sha256_hex(&self.accumulated),
-                violations: eval
-                    .hard
+                accumulated_length: self.accumulated_len,
+                accumulated_sha256: digest,
+                violations: hard
                     .into_iter()
                     .map(|l| format!("policy:forbidden:{l}"))
                     .collect(),
@@ -427,6 +552,7 @@ impl StreamGuardState {
                 receipt: Some(receipt),
             };
         }
+        trim_to_last_chars(&mut self.normalized_tail, self.overlap_chars);
 
         if self.holdback_chars == 0 {
             return StreamStepResult {
@@ -470,170 +596,6 @@ impl StreamGuardState {
             aborted: false,
             receipt: None,
         }
-    }
-}
-
-/// Provider health tracker and lowest-latency healthy route selector.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ProviderStats {
-    pub total_requests: u64,
-    pub error_requests: u64,
-    pub latencies_ms: Vec<u64>,
-    pub healthy: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct LatencyRouter {
-    stats: BTreeMap<ProviderKind, ProviderStats>,
-    error_ratio_threshold: f64,
-    grace_min_requests: u64,
-}
-
-impl Default for LatencyRouter {
-    fn default() -> Self {
-        Self {
-            stats: BTreeMap::new(),
-            error_ratio_threshold: 0.25,
-            grace_min_requests: 2,
-        }
-    }
-}
-
-impl LatencyRouter {
-    pub fn new(error_ratio_threshold: f64, grace_min_requests: u64) -> Self {
-        Self {
-            stats: BTreeMap::new(),
-            error_ratio_threshold,
-            grace_min_requests,
-        }
-    }
-
-    pub fn record_success(&mut self, provider: ProviderKind, latency_ms: u64) {
-        let grace = self.grace_min_requests;
-        let threshold = self.error_ratio_threshold;
-        let entry = self.stats.entry(provider).or_insert(ProviderStats {
-            total_requests: 0,
-            error_requests: 0,
-            latencies_ms: Vec::new(),
-            healthy: true,
-        });
-        entry.total_requests = entry.total_requests.saturating_add(1);
-        entry.latencies_ms.push(latency_ms);
-        if entry.latencies_ms.len() > 100 {
-            entry.latencies_ms.remove(0);
-        }
-        entry.healthy = Self::compute_healthy(grace, threshold, entry);
-    }
-
-    pub fn record_transport_error(&mut self, provider: ProviderKind) {
-        let grace = self.grace_min_requests;
-        let threshold = self.error_ratio_threshold;
-        let entry = self.stats.entry(provider).or_insert(ProviderStats {
-            total_requests: 0,
-            error_requests: 0,
-            latencies_ms: Vec::new(),
-            healthy: true,
-        });
-        entry.total_requests = entry.total_requests.saturating_add(1);
-        entry.error_requests = entry.error_requests.saturating_add(1);
-        entry.healthy = Self::compute_healthy(grace, threshold, entry);
-    }
-
-    fn compute_healthy(
-        grace_min_requests: u64,
-        error_ratio_threshold: f64,
-        entry: &ProviderStats,
-    ) -> bool {
-        if entry.total_requests < grace_min_requests {
-            return true;
-        }
-        let ratio = entry.error_requests as f64 / entry.total_requests as f64;
-        ratio < error_ratio_threshold
-    }
-
-    pub fn is_healthy(&self, provider: ProviderKind) -> bool {
-        self.stats.get(&provider).map(|s| s.healthy).unwrap_or(true)
-    }
-
-    pub fn mean_latency_ms(&self, provider: ProviderKind) -> Option<f64> {
-        let s = self.stats.get(&provider)?;
-        if s.latencies_ms.is_empty() {
-            return None;
-        }
-        let sum: u64 = s.latencies_ms.iter().copied().sum();
-        Some(sum as f64 / s.latencies_ms.len() as f64)
-    }
-
-    /// Selects the lowest-latency healthy provider from candidates.
-    pub fn select_best(&self, candidates: &[ProviderKind]) -> Option<ProviderKind> {
-        let mut healthy: Vec<ProviderKind> = candidates
-            .iter()
-            .copied()
-            .filter(|p| self.is_healthy(*p))
-            .collect();
-        if healthy.is_empty() {
-            return None;
-        }
-        healthy.sort_by(|a, b| {
-            let la = self.mean_latency_ms(*a).unwrap_or(f64::INFINITY);
-            let lb = self.mean_latency_ms(*b).unwrap_or(f64::INFINITY);
-            la.total_cmp(&lb)
-        });
-        healthy.first().copied()
-    }
-}
-
-/// Exact micro-USD spend tracker backed by `aep-economics::MicroUsd`, separating
-/// provider token spend from governed content blocks.
-#[derive(Debug, Clone, Default)]
-pub struct BudgetLedger {
-    hard_cap_micro_usd: Option<aep_economics::MicroUsd>,
-    spent_micro_usd: aep_economics::MicroUsd,
-}
-
-impl BudgetLedger {
-    pub fn with_cap_usd(cap_usd: Option<f64>) -> Self {
-        let hard_cap_micro_usd =
-            cap_usd.and_then(|c| aep_economics::MicroUsd::from_usd_f64(c).ok());
-        Self {
-            hard_cap_micro_usd,
-            spent_micro_usd: aep_economics::MicroUsd::ZERO,
-        }
-    }
-
-    pub fn reserve_micro_usd(&mut self, estimate_micro_usd: u64) -> Result<(), GatewayError> {
-        let est = aep_economics::MicroUsd::new(estimate_micro_usd as u128);
-        if let Some(cap) = self.hard_cap_micro_usd {
-            if self.spent_micro_usd.saturating_add(est) > cap {
-                return Err(GatewayError::BudgetExceeded(format!(
-                    "budget cap {} micro-USD exceeded",
-                    cap.raw()
-                )));
-            }
-        }
-        self.spent_micro_usd = self.spent_micro_usd.saturating_add(est);
-        Ok(())
-    }
-
-    pub fn release_micro_usd(&mut self, estimate_micro_usd: u64) {
-        self.spent_micro_usd = self
-            .spent_micro_usd
-            .saturating_sub(aep_economics::MicroUsd::new(estimate_micro_usd as u128));
-    }
-
-    pub fn settle_actual_micro_usd(&mut self, reserved_micro_usd: u64, actual_micro_usd: u64) {
-        self.spent_micro_usd = self
-            .spent_micro_usd
-            .saturating_sub(aep_economics::MicroUsd::new(reserved_micro_usd as u128))
-            .saturating_add(aep_economics::MicroUsd::new(actual_micro_usd as u128));
-    }
-
-    pub fn spent_micro_usd(&self) -> u64 {
-        u64::try_from(self.spent_micro_usd.raw()).unwrap_or(u64::MAX)
-    }
-
-    pub fn spent_usd(&self) -> f64 {
-        self.spent_micro_usd.to_usd_f64()
     }
 }
 
@@ -737,79 +699,9 @@ fn load_saved_inference_raw(data_dir: &Path) -> Option<SavedInferenceRaw> {
     None
 }
 
-/// Core stateful Rust Model Gateway engine shared by CLI, proxy daemon and end-to-end-run.
-#[derive(Debug, Clone)]
-pub struct ModelGatewayEngine {
-    pub policy: GatewayPolicy,
-    pub router: LatencyRouter,
-    pub budget: BudgetLedger,
-    pub session_active: bool,
-}
-
-impl ModelGatewayEngine {
-    pub fn new(policy: GatewayPolicy) -> Self {
-        let budget = BudgetLedger::with_cap_usd(policy.max_cost_usd);
-        Self {
-            policy,
-            router: LatencyRouter::default(),
-            budget,
-            session_active: true,
-        }
-    }
-
-    pub fn kill_session(&mut self) {
-        self.session_active = false;
-    }
-
-    pub fn evaluate_request(
-        &self,
-        provider: ProviderKind,
-        request: &ModelRequest,
-        default_model: &str,
-        estimated_cost_usd: Option<f64>,
-    ) -> Result<PreCallVerdict, GatewayError> {
-        request.validate()?;
-        let model = request.model.as_deref().unwrap_or(default_model);
-        let text = request.joined_text();
-        Ok(evaluate_pre_call(
-            &self.policy,
-            provider,
-            model,
-            &text,
-            self.session_active,
-            estimated_cost_usd,
-        ))
-    }
-
-    /// Charges actual provider token spend even when output scanning blocks the reply,
-    /// while recording provider transport success so healthy providers are never penalized.
-    pub fn settle_governed_block(
-        &mut self,
-        provider: ProviderKind,
-        model: &str,
-        usage: TokenUsage,
-        latency_ms: u64,
-        reserved_micro_usd: u64,
-    ) -> CostBreakdown {
-        let price = self
-            .policy
-            .pricing
-            .get(&format!("{}/{model}", provider.as_str()))
-            .or_else(|| self.policy.pricing.get(provider.as_str()))
-            .cloned()
-            .unwrap_or_default();
-        let cost = compute_cost_usd(
-            usage,
-            price.prompt_per_million_usd,
-            price.completion_per_million_usd,
-        );
-        let actual_micro = (cost.total_cost_usd * 1_000_000.0).round() as u64;
-        self.budget
-            .settle_actual_micro_usd(reserved_micro_usd, actual_micro);
-        self.router.record_success(provider, latency_ms);
-        cost
-    }
-}
+#[path = "engine.rs"]
+mod engine;
+pub use engine::*;
 
 // Local OpenAI / Anthropic-compatible HTTP proxy daemon ------------------------
 #[path = "proxy.rs"]
@@ -1061,7 +953,9 @@ mod tests {
             engine: Arc::new(Mutex::new(ModelGatewayEngine::new(policy))),
             default_provider: ProviderKind::Openai,
             default_model: String::from("gpt-4o"),
+            api_key_digest: Some(proxy_key_digest("mg-test-key-0123456789")),
             backend_reply: Some(String::from("clean governed answer")),
+            allow_stub_backend_for_tests: true,
         };
         let app = build_proxy_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1073,26 +967,313 @@ mod tests {
         });
 
         // Use raw TCP HTTP requests to avoid proxy/reqwest dependencies in unit tests.
-        let health_resp = send_http(addr, "GET", "/health", "").await?;
+        let health_resp = send_http(addr, "GET", "/health", None, "").await?;
         assert!(health_resp.contains("200 OK"), "health: {health_resp}");
         assert!(health_resp.contains("\"model-gateway\""));
 
         let deny_body =
             r#"{"model":"unapproved-model","messages":[{"role":"user","content":"hi"}]}"#;
-        let deny_resp = send_http(addr, "POST", "/v1/chat/completions", deny_body).await?;
+        // Missing auth -> 401.
+        let unauth_resp = send_http(addr, "POST", "/v1/chat/completions", None, deny_body).await?;
+        assert!(
+            unauth_resp.contains("401 Unauthorized"),
+            "unauth: {unauth_resp}"
+        );
+
+        let key = Some("mg-test-key-0123456789");
+        let deny_resp = send_http(addr, "POST", "/v1/chat/completions", key, deny_body).await?;
         assert!(deny_resp.contains("403 Forbidden"), "deny: {deny_resp}");
         assert!(deny_resp.contains("policy:model_not_allowlisted"));
 
         let allow_body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}"#;
-        let allow_resp = send_http(addr, "POST", "/v1/chat/completions", allow_body).await?;
+        let allow_resp = send_http(addr, "POST", "/v1/chat/completions", key, allow_body).await?;
         assert!(allow_resp.contains("200 OK"), "allow: {allow_resp}");
         assert!(allow_resp.contains("clean governed answer"));
 
         let anth_body =
             r#"{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hello"}]}"#;
-        let anth_resp = send_http(addr, "POST", "/v1/messages", anth_body).await?;
+        let anth_resp = send_http(addr, "POST", "/v1/messages", key, anth_body).await?;
         assert!(anth_resp.contains("200 OK"), "anth: {anth_resp}");
         assert!(anth_resp.contains("clean governed answer"));
+
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aep_sec_030_model_gateway_denies_empty_allowlist_bad_costs_and_unauth_stub(
+    ) -> Result<(), String> {
+        let fault = std::env::var("AEP_SEC030_FAULT").ok().as_deref() == Some("1");
+        let mut empty_policy = GatewayPolicy::default();
+        // Missing provider entry -> DENY.
+        let missing = evaluate_pre_call(
+            &empty_policy,
+            ProviderKind::Openai,
+            "gpt-4o",
+            "hi",
+            true,
+            None,
+        );
+        if fault {
+            assert!(missing.allow);
+        }
+        assert!(!missing.allow);
+
+        // Empty allowed_models list -> DENY.
+        empty_policy
+            .allowed_models
+            .insert(String::from("openai"), Vec::new());
+        let empty = evaluate_pre_call(
+            &empty_policy,
+            ProviderKind::Openai,
+            "gpt-4o",
+            "hi",
+            true,
+            None,
+        );
+        assert!(!empty.allow);
+
+        // NaN / Inf / negative estimated cost and cap_usd -> DENY.
+        empty_policy
+            .allowed_models
+            .insert(String::from("openai"), vec![String::from("gpt-4o")]);
+        empty_policy.max_cost_usd = Some(1.0);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01] {
+            let v = evaluate_pre_call(
+                &empty_policy,
+                ProviderKind::Openai,
+                "gpt-4o",
+                "hi",
+                true,
+                Some(bad),
+            );
+            assert!(!v.allow, "expected DENY for cost {bad}");
+            let mut ledger = BudgetLedger::with_cap_usd(Some(bad));
+            assert!(ledger.has_invalid_cap());
+            assert!(
+                ledger.reserve_micro_usd(0).is_err(),
+                "expected invalid cap DENY for {bad}"
+            );
+        }
+        let mut bad_cap_policy = empty_policy.clone();
+        bad_cap_policy.max_cost_usd = Some(f64::NAN);
+        assert!(
+            !evaluate_pre_call(
+                &bad_cap_policy,
+                ProviderKind::Openai,
+                "gpt-4o",
+                "hi",
+                true,
+                Some(0.0)
+            )
+            .allow
+        );
+
+        // StreamGuardState stays bounded O(overlap) over many chunks and catches split zero-width secrets.
+        let mut guard = StreamGuardState::new(
+            8,
+            vec![ForbiddenRule {
+                pattern: String::from("SECRET_KEY"),
+                reason: Some(String::from("leak")),
+                severity: RuleSeverity::Hard,
+            }],
+        );
+        for _ in 0..2_000 {
+            let step = guard.push_chunk("harmless chunk payload ", false);
+            assert!(!step.aborted);
+            assert!(guard.scan_window_len() <= MAX_FORBIDDEN_PATTERN_LEN);
+        }
+        assert!(!guard.push_chunk("SEC\u{200B}RET", false).aborted);
+        let hit = guard.push_chunk("\u{200C}_KEY!", true);
+        assert!(hit.aborted);
+        let receipt = hit.receipt.ok_or_else(|| String::from("missing receipt"))?;
+        assert_eq!(receipt.accumulated, "[REDACTED]");
+        assert_eq!(receipt.accumulated_sha256.len(), 64);
+
+        // Proxy with stub disabled returns 501 and releases reserved budget; reservation caps spend.
+        let mut priced_policy = empty_policy.clone();
+        priced_policy.max_cost_usd = Some(0.001); // 1000 micro-USD
+        priced_policy.pricing.insert(
+            String::from("openai"),
+            ProviderPrice {
+                prompt_per_million_usd: 1_000_000.0, // $1 / token
+                completion_per_million_usd: 1_000_000.0,
+            },
+        );
+        let state = ProxyState {
+            engine: Arc::new(Mutex::new(ModelGatewayEngine::new(priced_policy))),
+            default_provider: ProviderKind::Openai,
+            default_model: String::from("gpt-4o"),
+            api_key_digest: Some(proxy_key_digest("mg-k")),
+            backend_reply: Some(String::from("should-not-emit")),
+            allow_stub_backend_for_tests: false,
+        };
+        let app = build_proxy_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let over_body = r#"{"model":"gpt-4o","max_tokens":10,"messages":[{"role":"user","content":"hello world"}]}"#;
+        let over_resp = send_http(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            Some("mg-k"),
+            over_body,
+        )
+        .await?;
+        assert!(
+            over_resp.contains("403 Forbidden"),
+            "expected budget deny: {over_resp}"
+        );
+        server.abort();
+
+        let stub_off = ProxyState {
+            engine: Arc::new(Mutex::new(ModelGatewayEngine::new(empty_policy))),
+            default_provider: ProviderKind::Openai,
+            default_model: String::from("gpt-4o"),
+            api_key_digest: Some(proxy_key_digest("mg-k")),
+            backend_reply: Some(String::from("should-not-emit")),
+            allow_stub_backend_for_tests: false,
+        };
+        let app2 = build_proxy_router(stub_off);
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let a2 = l2.local_addr().map_err(|e| e.to_string())?;
+        let s2 = tokio::spawn(async move {
+            let _ = axum::serve(l2, app2).await;
+        });
+        let ok_body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}"#;
+        let resp2 = send_http(a2, "POST", "/v1/chat/completions", Some("mg-k"), ok_body).await?;
+        assert!(
+            resp2.contains("501 Not Implemented"),
+            "expected 501: {resp2}"
+        );
+        assert!(!resp2.contains("should-not-emit"));
+        s2.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aep_sec_030_model_gateway_reservation_and_stream_digest_parity() -> Result<(), String>
+    {
+        let fault = std::env::var("AEP_SEC030_FAULT").ok().as_deref() == Some("1");
+        let mut policy = GatewayPolicy::default();
+        policy
+            .allowed_models
+            .insert(String::from("openai"), vec![String::from("gpt-4o")]);
+        policy.max_cost_usd = Some(0.000_020); // 20 micro-USD
+                                               // 1 USD / 1M tokens = 1 micro-USD per token.
+        policy.pricing.insert(
+            String::from("openai"),
+            ProviderPrice {
+                prompt_per_million_usd: 1.0,
+                completion_per_million_usd: 1.0,
+            },
+        );
+        let engine = Arc::new(Mutex::new(ModelGatewayEngine::new(policy)));
+        let state = ProxyState {
+            engine: engine.clone(),
+            default_provider: ProviderKind::Openai,
+            default_model: String::from("gpt-4o"),
+            api_key_digest: Some(proxy_key_digest("mg-budget-key")),
+            backend_reply: Some(String::from("0123456789012345678901234567890123456789")), // 10 output tokens
+            allow_stub_backend_for_tests: true,
+        };
+        let app = build_proxy_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Request estimates 1 prompt token + 15 max_tokens = 16 micro-USD (<= 20); settles 1 + 10 = 11 micro-USD.
+        let body =
+            r#"{"model":"gpt-4o","max_tokens":15,"messages":[{"role":"user","content":"hi"}]}"#;
+        let r1 = send_http(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            Some("mg-budget-key"),
+            body,
+        )
+        .await?;
+        assert!(r1.contains("200 OK"), "r1: {r1}");
+        let spent_after_1 = engine
+            .lock()
+            .map_err(|_| String::from("lock"))?
+            .budget
+            .spent_micro_usd();
+        assert_eq!(spent_after_1, 11);
+
+        // Second identical request needs 16 micro-USD reservation (11 + 16 = 27 > 20) -> 403!
+        let r2 = send_http(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            Some("mg-budget-key"),
+            body,
+        )
+        .await?;
+        if fault {
+            assert!(r2.contains("200 OK"));
+        }
+        assert!(r2.contains("403 Forbidden"), "r2: {r2}");
+        assert!(r2.contains("budget cap"));
+
+        // StreamGuardState exact SHA-256 matches sha256_hex over raw chunks with zero-width chars,
+        // and oversized forbidden rule (> 512 bytes) triggers DENY on miss immediately.
+        let chunks = ["alpha ", "TO\u{200B}", "\u{200C}KEN", " beta"];
+        let mut guard = StreamGuardState::new(
+            6,
+            vec![ForbiddenRule {
+                pattern: String::from("TOKEN"),
+                reason: Some(String::from("tok")),
+                severity: RuleSeverity::Hard,
+            }],
+        );
+        let mut raw_seen = String::new();
+        let mut receipt_opt = None;
+        for (i, ch) in chunks.iter().enumerate() {
+            raw_seen.push_str(ch);
+            let step = guard.push_chunk(ch, i == chunks.len() - 1);
+            if step.aborted {
+                receipt_opt = step.receipt;
+                break;
+            }
+        }
+        let receipt = receipt_opt.ok_or_else(|| String::from("expected abort"))?;
+        assert_eq!(receipt.accumulated_sha256, sha256_hex(&raw_seen));
+        assert_eq!(receipt.accumulated_length, raw_seen.len());
+
+        let mut clean_guard = StreamGuardState::new(
+            4,
+            vec![ForbiddenRule {
+                pattern: String::from("NEVER"),
+                reason: None,
+                severity: RuleSeverity::Hard,
+            }],
+        );
+        let mut out = String::new();
+        out.push_str(&clean_guard.push_chunk("hello ", false).emitted);
+        out.push_str(&clean_guard.push_chunk("world", true).emitted);
+        assert_eq!(out, "hello world");
+
+        let mut big_rule_guard = StreamGuardState::new(
+            0,
+            vec![ForbiddenRule {
+                pattern: "x".repeat(MAX_FORBIDDEN_PATTERN_LEN + 1),
+                reason: Some(String::from("too_long")),
+                severity: RuleSeverity::Hard,
+            }],
+        );
+        assert!(big_rule_guard.push_chunk("benign", true).aborted);
 
         server.abort();
         Ok(())
@@ -1102,14 +1283,19 @@ mod tests {
         addr: std::net::SocketAddr,
         method: &str,
         path: &str,
+        api_key: Option<&str>,
         body: &str,
     ) -> Result<String, String> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr)
             .await
             .map_err(|e| e.to_string())?;
+        let auth_hdr = match api_key {
+            Some(k) => format!("{PROXY_KEY_HEADER}: {k}\r\n"),
+            None => String::new(),
+        };
         let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream

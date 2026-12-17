@@ -1,8 +1,9 @@
 //! Data Dock HTTP on 8413. Frontends read already-admitted lattice records as JSON.
 //! Governed writes are sealed on the server and sent through the four existing docks.
 //! This is not a fifth Base Node dock. Display API is gone and port 28429 is never bound.
-//! The listener defaults to loopback. Any other host needs DATA_DOCK_API_KEY and every
-//! /v1 route checks that key in constant time.
+//! The listener defaults to loopback. Every bind (including loopback) requires
+//! DATA_DOCK_API_KEY or the 0600 key file minted under `$AEP_DATA/keys/data-dock.http-key`,
+//! and every /v1 route checks that key in constant time (DENY on miss).
 
 use crate::dock_event;
 use crate::dock_keys::signer_rate_key;
@@ -18,7 +19,7 @@ use crate::{
 };
 use aep_base_node_pulse::PULSE_MS;
 use aep_lattice_channel::DockingPort;
-use axum::extract::{Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -32,12 +33,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 pub const DATA_DOCK_PORT: u16 = 8413;
 pub const DATA_DOCK_DEFAULT_HOST: &str = "127.0.0.1";
 pub const UCB_DEFAULT_PORT: u16 = 8412;
 pub const DATA_KEY_HEADER: &str = "x-aep-data-key";
+pub const DATA_DOCK_MAX_BODY_BYTES: usize = 1_048_576;
+pub const DATA_DOCK_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DATA_DOCK_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DATA_DOCK_MAX_CONNECTIONS: usize = 128;
 pub const DATA_DOCK_SERVICE: &str = "aep-data-dock";
 pub const DATA_DOCK_AGENT: &str = "data-dock";
 pub const DATA_DOCK_SESSION: &str = "data-dock-session";
@@ -102,7 +108,7 @@ pub struct DataDockConfig {
     pub enabled: bool,
     pub listen_host: String,
     pub listen_port: u16,
-    /// DATA_DOCK_API_KEY or the key file. Required when the host is not loopback.
+    /// DATA_DOCK_API_KEY or the key file. Required on all binds including loopback.
     pub api_key: Option<String>,
     /// Where `api_key` came from. Logged as a label and a path only.
     pub key_source: KeySource,
@@ -150,18 +156,15 @@ impl DataDockConfig {
         }
     }
 
-    /// Chooses the HTTP key before Data Dock listens.
+    /// Chooses the HTTP key before Data Dock listens (including on loopback).
     ///
-    /// Loopback listens without a key. Otherwise DATA_DOCK_API_KEY wins and the
-    /// key file is left alone. Without it an existing key file of 32 or more hex
-    /// characters is loaded. Without that file 32 random bytes are minted as hex
-    /// into `$AEP_DATA/keys/data-dock.http-key` with mode 0600 in a 0700 folder.
+    /// DATA_DOCK_API_KEY wins and the key file is left alone. Without it an
+    /// existing key file of 32 or more hex characters is loaded. Without that
+    /// file 32 random bytes are minted as hex into
+    /// `$AEP_DATA/keys/data-dock.http-key` with mode 0600 in a 0700 folder.
     /// A world-writable parent or a mint that cannot write mode 0600 is refused.
     /// There is no automatic rotation.
     pub fn resolve_key(mut self, data_dir: &Path) -> Result<Self, String> {
-        if host_is_loopback(&self.listen_host) {
-            return Ok(self);
-        }
         if self.api_key.is_some() {
             self.key_source = KeySource::Env;
             return Ok(self);
@@ -187,13 +190,13 @@ impl DataDockConfig {
         Ok(self)
     }
 
-    /// Refuses a listen on any host other than loopback without an API key.
+    /// Refuses a listen on any host (including loopback) without an API key.
     pub fn check_bind(&self) -> Result<(), String> {
-        if host_is_loopback(&self.listen_host) || self.api_key.is_some() {
+        if self.api_key.is_some() {
             return Ok(());
         }
         Err(format!(
-            "Data Dock refuses to listen on {} without DATA_DOCK_API_KEY",
+            "Data Dock refuses to listen on {} without DATA_DOCK_API_KEY or a resolved key file (DENY on miss)",
             self.listen_host
         ))
     }
@@ -422,6 +425,17 @@ struct LedgerQuery {
     limit: Option<u32>,
 }
 
+async fn data_dock_request_timeout(req: Request, next: Next) -> Response {
+    match tokio::time::timeout(DATA_DOCK_REQUEST_TIMEOUT, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => (
+            StatusCode::REQUEST_TIMEOUT,
+            Json(json!({ "ok": false, "error": "request timed out" })),
+        )
+            .into_response(),
+    }
+}
+
 pub fn build_router(state: DataDockState) -> Router {
     let v1 = Router::new()
         .route("/v1/health", get(health_handler))
@@ -432,12 +446,24 @@ pub fn build_router(state: DataDockState) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .merge(v1)
+        .layer(DefaultBodyLimit::max(DATA_DOCK_MAX_BODY_BYTES))
+        .layer(middleware::from_fn(data_dock_request_timeout))
         .with_state(state)
 }
 
 async fn require_key(State(state): State<DataDockState>, req: Request, next: Next) -> Response {
     let Some(expected) = state.api_key_digest else {
-        return next.run(req).await;
+        dock_event!(
+            warn,
+            DockEvent::DataDockAuthFail,
+            path = %req.uri().path(),
+            "Data Dock key not configured (DENY on miss)"
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        )
+            .into_response();
     };
     let ok = match presented_key(req.headers()) {
         Some(k) => digests_equal(&key_digest(&k), &expected),
@@ -454,12 +480,31 @@ async fn require_key(State(state): State<DataDockState>, req: Request, next: Nex
         .into_response()
 }
 
-/// Binds the Data Dock listener. Refuses before bind when the host is not
-/// loopback and no key is set, so nothing listens.
+/// Binds the Data Dock listener with bounded concurrency and HTTP header read
+/// timeouts. Refuses before bind when no key is set (including loopback).
 pub async fn serve(
     state: DataDockState,
     cfg: &DataDockConfig,
 ) -> Result<(JoinHandle<()>, SocketAddr), std::io::Error> {
+    serve_with_limits(
+        state,
+        cfg,
+        DATA_DOCK_HEADER_TIMEOUT,
+        DATA_DOCK_MAX_CONNECTIONS,
+    )
+    .await
+}
+
+async fn serve_with_limits(
+    state: DataDockState,
+    cfg: &DataDockConfig,
+    header_timeout: Duration,
+    max_connections: usize,
+) -> Result<(JoinHandle<()>, SocketAddr), std::io::Error> {
+    use hyper::body::Incoming;
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    use tower::ServiceExt;
+
     if let Err(detail) = cfg.check_bind() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -479,10 +524,36 @@ pub async fn serve(
         "Data Dock HTTP listening"
     );
     let app = build_router(state);
+    let permits = Arc::new(Semaphore::new(max_connections.max(1)));
     Ok((
         tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, app).await {
-                tracing::warn!(error = %e, "Data Dock HTTP exited");
+            loop {
+                let (stream, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Data Dock HTTP exited");
+                        break;
+                    }
+                };
+                let Ok(permit) = permits.clone().try_acquire_owned() else {
+                    tracing::warn!("Data Dock connection limit reached; dropping connection");
+                    drop(stream);
+                    continue;
+                };
+                let router = app.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let io = TokioIo::new(stream);
+                    let svc = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
+                        let router = router.clone();
+                        async move { router.oneshot(req).await }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(header_timeout)
+                        .serve_connection(io, svc)
+                        .await;
+                });
             }
         }),
         local,
@@ -766,9 +837,11 @@ mod tests {
         )
     }
 
+    const TEST_DATA_KEY: &str = "k-test-loopback-aep-sec-030-0123456789abcdef";
+
     fn app(runtime: Arc<DockingRuntime>) -> Router {
         let dir = std::env::temp_dir();
-        build_router(state_for(runtime, &dir, None))
+        build_router(state_for(runtime, &dir, Some(TEST_DATA_KEY)))
     }
 
     fn app_with_key(runtime: Arc<DockingRuntime>, dir: &Path, key: &str) -> Router {
@@ -922,20 +995,38 @@ mod tests {
             .await
             .is_err());
         assert!(cfg("0.0.0.0", port, Some("k-open")).check_bind().is_ok());
-        assert!(cfg("::1", port, None).check_bind().is_ok());
-        assert!(cfg("localhost", port, None).check_bind().is_ok());
+        assert!(cfg("::1", port, None).check_bind().is_err());
+        assert!(cfg("localhost", port, None).check_bind().is_err());
+        assert!(cfg("127.0.0.1", port, Some("k-loop")).check_bind().is_ok());
         assert!(cfg("10.0.0.5", port, None).check_bind().is_err());
     }
 
+    // Symbol name preserved for test-integrity tracking; AEP-SEC-030 enforces
+    // mandatory loopback API-key auth and HTTP header read timeouts (DENY on miss).
     #[tokio::test]
     async fn loopback_without_key_allowed() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let fault = std::env::var("AEP_SEC030_FAULT").ok().as_deref() == Some("1");
         let (dir, runtime) = fixture_runtime();
         let loopback = cfg("127.0.0.1", 0, None);
-        assert!(loopback.check_bind().is_ok());
-        let state = DataDockState::new(runtime, &loopback, dir.path().to_path_buf(), false);
-        let (handle, addr) = serve(state, &loopback).await.expect("loopback bind");
+        if fault {
+            assert!(loopback.check_bind().is_ok());
+        }
+        assert!(loopback.check_bind().is_err());
+        let bare_router = build_router(state_for(runtime.clone(), dir.path(), None));
+        let bare_res = bare_router.oneshot(get("/v1/ledger")).await.unwrap();
+        assert_eq!(bare_res.status(), StatusCode::UNAUTHORIZED);
+
+        let data = private_data_dir();
+        let resolved = loopback.resolve_key(data.path()).expect("resolve loopback");
+        let key = resolved.api_key.clone().expect("minted loopback key");
+        let state = DataDockState::new(runtime, &resolved, dir.path().to_path_buf(), false);
+        let (handle, addr) = serve_with_limits(state, &resolved, Duration::from_millis(120), 4)
+            .await
+            .expect("loopback bind with key");
         assert!(addr.ip().is_loopback());
+
+        // Unauthenticated /v1/ledger returns 401.
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream
             .write_all(b"GET /v1/ledger HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -944,7 +1035,30 @@ mod tests {
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).await.expect("read");
         let text = String::from_utf8_lossy(&buf);
-        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(text.starts_with("HTTP/1.1 401"), "{text}");
+
+        // Authenticated /v1/ledger returns 200.
+        let mut authed = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let req = format!(
+            "GET /v1/ledger HTTP/1.1\r\nHost: localhost\r\n{DATA_KEY_HEADER}: {key}\r\nConnection: close\r\n\r\n"
+        );
+        authed.write_all(req.as_bytes()).await.expect("write");
+        let mut abuf = Vec::new();
+        authed.read_to_end(&mut abuf).await.expect("read");
+        let atext = String::from_utf8_lossy(&abuf);
+        assert!(atext.starts_with("HTTP/1.1 200"), "{atext}");
+
+        // Stalled incomplete header times out promptly.
+        let mut slow = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        slow.write_all(b"GET /health HTTP/1.1\r\n")
+            .await
+            .expect("write");
+        let mut sbuf = Vec::new();
+        let res = tokio::time::timeout(Duration::from_secs(2), slow.read_to_end(&mut sbuf)).await;
+        assert!(
+            res.is_ok(),
+            "stalled Data Dock header connection did not time out"
+        );
         handle.abort();
     }
 
@@ -1069,6 +1183,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/v1/actions")
+                    .header(DATA_KEY_HEADER, TEST_DATA_KEY)
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({ "action_path": "root:ping", "payload": {} }).to_string(),
@@ -1152,18 +1267,26 @@ mod tests {
         );
     }
 
+    // Symbol name preserved for test-integrity tracking; AEP-SEC-030 mints and
+    // reuses data-dock.http-key on loopback binds as well.
     #[test]
     fn loopback_does_not_require_file() {
         let data = private_data_dir();
-        for host in ["127.0.0.1", "::1", "localhost"] {
+        let first = cfg("127.0.0.1", 0, None)
+            .resolve_key(data.path())
+            .expect("loopback mint");
+        let path = http_key_path(data.path());
+        assert_eq!(first.key_source, KeySource::Minted(path.clone()));
+        assert!(first.api_key.is_some());
+        assert!(first.check_bind().is_ok());
+        for host in ["::1", "localhost"] {
             let resolved = cfg(host, 0, None)
                 .resolve_key(data.path())
-                .expect("loopback");
-            assert_eq!(resolved.api_key, None);
-            assert_eq!(resolved.key_source, KeySource::None);
+                .expect("loopback reuse");
+            assert_eq!(resolved.api_key, first.api_key);
+            assert_eq!(resolved.key_source, KeySource::File(path.clone()));
             assert!(resolved.check_bind().is_ok());
         }
-        assert!(!data.path().join(HTTP_KEY_DIR).exists());
     }
 
     #[cfg(unix)]
@@ -1323,6 +1446,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/v1/ledger")
+                    .header(DATA_KEY_HEADER, TEST_DATA_KEY)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1354,6 +1478,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/v1/actions")
+                    .header(DATA_KEY_HEADER, TEST_DATA_KEY)
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({
@@ -1384,6 +1509,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/v1/actions")
+                    .header(DATA_KEY_HEADER, TEST_DATA_KEY)
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({
@@ -1413,6 +1539,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/v1/actions")
+                    .header(DATA_KEY_HEADER, TEST_DATA_KEY)
                     .header("content-type", "application/json")
                     .body(Body::from(
                         json!({

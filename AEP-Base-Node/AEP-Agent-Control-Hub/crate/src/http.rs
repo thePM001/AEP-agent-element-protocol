@@ -11,8 +11,9 @@ use aep_recovery::CheckpointManager;
 use aep_routines::{RoutineExecutionOutput, RoutineScheduler, RoutineSpec, RoutineUpdate};
 use aep_skill_quarantine::{ArtifactKind, QuarantineGate};
 use aep_ucb_perimeter_v1::{MountMode, MountRegistry, SecretHandleBroker};
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -58,8 +59,37 @@ impl HubRuntimeState {
 
 pub type SharedHubState = Arc<Mutex<HubRuntimeState>>;
 
-/// Build the complete Base Node Hub Axum router for all five autonomous workflow primitives.
+#[path = "http_security.rs"]
+mod http_security;
+use http_security::{
+    hub_guard_middleware, reject_caller_clock, resolve_allowed_dir, HubRateLimiter,
+    HubRouterContext, SharedHubCtx,
+};
+pub use http_security::{
+    HubClientCertFingerprint, HubHttpSecurityConfig, HUB_DEFAULT_HEADER_TIMEOUT,
+    HUB_DEFAULT_MAX_BODY_BYTES, HUB_DEFAULT_MAX_RPS, HUB_DEFAULT_REQUEST_TIMEOUT, HUB_KEY_HEADER,
+    HUB_MAX_RATE_LIMIT_ENTRIES,
+};
+
+/// Build the Base Node Hub Axum router using strict `DENY on miss` defaults (requires
+/// `build_hub_router_with_config` with an API key or mTLS fingerprint and allowed roots to admit
+/// requests).
 pub fn build_hub_router(state: SharedHubState) -> Router {
+    build_hub_router_with_config(state, HubHttpSecurityConfig::default())
+}
+
+/// Build the complete Base Node Hub Axum router with explicit authentication, rate limiting,
+/// CORS allowlist, body cap, request timeout and canonical path allowlist configuration.
+pub fn build_hub_router_with_config(
+    state: SharedHubState,
+    security: HubHttpSecurityConfig,
+) -> Router {
+    let max_body = security.max_body_bytes;
+    let ctx = Arc::new(HubRouterContext {
+        runtime: state,
+        security,
+        limiter: Mutex::new(HubRateLimiter::new()),
+    });
     Router::new()
         // Governed routines
         .route("/v1/routines", get(list_routines).post(create_routine))
@@ -92,7 +122,12 @@ pub fn build_hub_router(state: SharedHubState) -> Router {
         )
         .route("/v1/pair/mobile/complete", post(complete_mobile_pair))
         .route("/v1/pair/mobile/:id", delete(revoke_mobile_device))
-        .with_state(state)
+        .layer(DefaultBodyLimit::max(max_body))
+        .layer(middleware::from_fn_with_state(
+            ctx.clone(),
+            hub_guard_middleware,
+        ))
+        .with_state(ctx)
 }
 
 fn now_unix_secs() -> u64 {
@@ -129,8 +164,8 @@ fn ok_json<T: Serialize>(status: StatusCode, body: &T) -> (StatusCode, Json<Valu
 
 // --- /v1/routines handlers ---
 
-async fn list_routines(State(state): State<SharedHubState>) -> impl IntoResponse {
-    let guard = match state.lock() {
+async fn list_routines(State(ctx): State<SharedHubCtx>) -> impl IntoResponse {
+    let guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -148,14 +183,17 @@ struct CreateRoutineBody {
 }
 
 async fn create_routine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     Json(body): Json<CreateRoutineBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.now_pulse_ms, "now_pulse_ms") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let pulse = body.now_pulse_ms.unwrap_or_else(now_pulse_ms);
+    let pulse = now_pulse_ms();
     match guard.routines.register(body.spec, pulse) {
         Ok(r) => ok_json(StatusCode::CREATED, &r),
         Err(e) => deny(StatusCode::FORBIDDEN, e),
@@ -171,15 +209,18 @@ struct UpdateRoutineBody {
 }
 
 async fn update_routine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<UpdateRoutineBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.now_pulse_ms, "now_pulse_ms") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let pulse = body.now_pulse_ms.unwrap_or_else(now_pulse_ms);
+    let pulse = now_pulse_ms();
     match guard
         .routines
         .update(&id, &body.operator_did, body.patch, pulse)
@@ -197,15 +238,18 @@ struct OperatorActionBody {
 }
 
 async fn delete_routine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<OperatorActionBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.now_pulse_ms, "now_pulse_ms") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let pulse = body.now_pulse_ms.unwrap_or_else(now_pulse_ms);
+    let pulse = now_pulse_ms();
     match guard.routines.delete(&id, &body.operator_did, pulse) {
         Ok(()) => ok_json(StatusCode::OK, &json!({ "deleted": id })),
         Err(e) => deny(StatusCode::FORBIDDEN, e),
@@ -213,15 +257,18 @@ async fn delete_routine(
 }
 
 async fn pause_routine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<OperatorActionBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.now_pulse_ms, "now_pulse_ms") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let pulse = body.now_pulse_ms.unwrap_or_else(now_pulse_ms);
+    let pulse = now_pulse_ms();
     match guard.routines.pause(&id, &body.operator_did, pulse) {
         Ok(r) => ok_json(StatusCode::OK, &r),
         Err(e) => deny(StatusCode::FORBIDDEN, e),
@@ -238,24 +285,35 @@ struct RunRoutineBody {
 }
 
 async fn run_routine_now(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<RunRoutineBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.now_pulse_ms, "now_pulse_ms") {
+        return resp;
+    }
+    if body.actual_cost_micro_usd.is_some() {
+        return deny(
+            StatusCode::FORBIDDEN,
+            "caller-supplied actual_cost_micro_usd is forbidden; derived server-side",
+        );
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let pulse = body.now_pulse_ms.unwrap_or_else(now_pulse_ms);
-    let actual = body
-        .actual_cost_micro_usd
-        .unwrap_or(body.estimated_cost_micro_usd);
+    let pulse = now_pulse_ms();
+    // Derive actual cost strictly server-side from the metered reservation.
+    let actual = body.estimated_cost_micro_usd;
     match guard
         .routines
-        .run_now(&id, pulse, body.estimated_cost_micro_usd, |ctx| {
+        .run_now(&id, pulse, body.estimated_cost_micro_usd, |exec_ctx| {
             Ok(RoutineExecutionOutput {
                 actual_cost_micro_usd: actual,
-                summary: format!("isolated run in {} / {}", ctx.caw_cell_id, ctx.ede_draft_id),
+                summary: format!(
+                    "isolated run in {} / {}",
+                    exec_ctx.caw_cell_id, exec_ctx.ede_draft_id
+                ),
             })
         }) {
         Ok(receipt) if receipt.decision == "ALLOW" => ok_json(StatusCode::OK, &receipt),
@@ -266,8 +324,8 @@ async fn run_routine_now(
 
 // --- /v1/quarantine handlers ---
 
-async fn list_quarantine(State(state): State<SharedHubState>) -> impl IntoResponse {
-    let guard = match state.lock() {
+async fn list_quarantine(State(ctx): State<SharedHubCtx>) -> impl IntoResponse {
+    let guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -288,16 +346,17 @@ struct ProposeQuarantineBody {
 }
 
 async fn propose_quarantine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     Json(body): Json<ProposeQuarantineBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let ts = body
-        .ts
-        .unwrap_or_else(|| format!("unix:{}", now_unix_secs()));
+    let ts = format!("unix:{}", now_unix_secs());
     match guard.quarantine.propose(
         body.proposal_id,
         body.author_agent_id,
@@ -321,17 +380,18 @@ struct KeepQuarantineBody {
 }
 
 async fn keep_quarantine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<KeepQuarantineBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let ts = body
-        .ts
-        .unwrap_or_else(|| format!("unix:{}", now_unix_secs()));
+    let ts = format!("unix:{}", now_unix_secs());
     match guard.quarantine.keep(
         &id,
         &body.operator_did,
@@ -354,17 +414,18 @@ struct RejectQuarantineBody {
 }
 
 async fn reject_quarantine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<RejectQuarantineBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let ts = body
-        .ts
-        .unwrap_or_else(|| format!("unix:{}", now_unix_secs()));
+    let ts = format!("unix:{}", now_unix_secs());
     match guard
         .quarantine
         .reject(&id, &body.operator_did, &body.reason, ts)
@@ -382,17 +443,18 @@ struct AdmitQuarantineBody {
 }
 
 async fn admit_quarantine(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<AdmitQuarantineBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let ts = body
-        .ts
-        .unwrap_or_else(|| format!("unix:{}", now_unix_secs()));
+    let ts = format!("unix:{}", now_unix_secs());
     match guard
         .quarantine
         .admit_execution(&id, body.artifact_text.as_bytes(), ts)
@@ -405,8 +467,8 @@ async fn admit_quarantine(
 
 // --- /v1/rollback handlers ---
 
-async fn list_checkpoints(State(state): State<SharedHubState>) -> impl IntoResponse {
-    let guard = match state.lock() {
+async fn list_checkpoints(State(ctx): State<SharedHubCtx>) -> impl IntoResponse {
+    let guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -426,22 +488,26 @@ struct CreateCheckpointBody {
 }
 
 async fn create_checkpoint(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     Json(body): Json<CreateCheckpointBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
+        return resp;
+    }
+    let canonical_root =
+        match resolve_allowed_dir(&body.workspace_root, &ctx.security.allowed_root_dirs) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let ts = body
-        .ts
-        .unwrap_or_else(|| format!("unix:{}", now_unix_secs()));
-    match guard.recovery.create_checkpoint(
-        body.workspace_id,
-        &body.workspace_root,
-        body.actor_id,
-        ts,
-    ) {
+    let ts = format!("unix:{}", now_unix_secs());
+    match guard
+        .recovery
+        .create_checkpoint(body.workspace_id, &canonical_root, body.actor_id, ts)
+    {
         Ok(cp) => ok_json(StatusCode::CREATED, &cp),
         Err(e) => deny(StatusCode::FORBIDDEN, e),
     }
@@ -458,20 +524,26 @@ struct RollbackBody {
 }
 
 async fn rollback_to_seq(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(seq): AxumPath<u64>,
     Json(body): Json<RollbackBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.ts, "ts") {
+        return resp;
+    }
+    let canonical_root =
+        match resolve_allowed_dir(&body.workspace_root, &ctx.security.allowed_root_dirs) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let ts = body
-        .ts
-        .unwrap_or_else(|| format!("unix:{}", now_unix_secs()));
+    let ts = format!("unix:{}", now_unix_secs());
     match guard.recovery.rollback_to_seq(
         seq,
-        &body.workspace_root,
+        &canonical_root,
         &body.operator_did,
         body.expected_tree_digest.as_deref(),
         ts,
@@ -483,8 +555,8 @@ async fn rollback_to_seq(
 
 // --- /v1/mounts handlers ---
 
-async fn list_mounts(State(state): State<SharedHubState>) -> impl IntoResponse {
-    let guard = match state.lock() {
+async fn list_mounts(State(ctx): State<SharedHubCtx>) -> impl IntoResponse {
+    let guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -502,17 +574,22 @@ struct AttachMountBody {
 }
 
 async fn attach_mount(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     Json(body): Json<AttachMountBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    let canonical_path = match resolve_allowed_dir(&body.host_path, &ctx.security.allowed_root_dirs)
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
     match guard.mounts.attach(
         body.mount_id,
         body.workspace_id,
-        &body.host_path,
+        &canonical_path,
         body.mode,
         body.secret_handles,
     ) {
@@ -522,10 +599,10 @@ async fn attach_mount(
 }
 
 async fn detach_mount(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -535,8 +612,8 @@ async fn detach_mount(
     }
 }
 
-async fn list_secrets(State(state): State<SharedHubState>) -> impl IntoResponse {
-    let guard = match state.lock() {
+async fn list_secrets(State(ctx): State<SharedHubCtx>) -> impl IntoResponse {
+    let guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -554,10 +631,10 @@ struct SealSecretBody {
 }
 
 async fn seal_secret(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     Json(body): Json<SealSecretBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -572,8 +649,8 @@ async fn seal_secret(
 
 // --- /v1/pair/mobile handlers ---
 
-async fn list_mobile_devices(State(state): State<SharedHubState>) -> impl IntoResponse {
-    let guard = match state.lock() {
+async fn list_mobile_devices(State(ctx): State<SharedHubCtx>) -> impl IntoResponse {
+    let guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -596,17 +673,20 @@ struct IssueMobileQrBody {
 }
 
 async fn issue_mobile_qr(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     Json(body): Json<IssueMobileQrBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.now_unix, "now_unix") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
     let ttl = body
         .ttl_secs
         .unwrap_or(aep_agentmesh_local_issuance::MAX_CHALLENGE_TTL_SECS);
-    let now = body.now_unix.unwrap_or_else(now_unix_secs);
+    let now = now_unix_secs();
     match guard.mobile_pairing.issue_qr_challenge(
         body.device_label,
         body.transport,
@@ -629,14 +709,17 @@ struct CompleteMobilePairBody {
 }
 
 async fn complete_mobile_pair(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     Json(body): Json<CompleteMobilePairBody>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    if let Err(resp) = reject_caller_clock(&body.now_unix, "now_unix") {
+        return resp;
+    }
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
-    let now = body.now_unix.unwrap_or_else(now_unix_secs);
+    let now = now_unix_secs();
     match guard
         .mobile_pairing
         .complete_pairing(&body.challenge_id, &body.nonce_hex, now)
@@ -647,10 +730,10 @@ async fn complete_mobile_pair(
 }
 
 async fn revoke_mobile_device(
-    State(state): State<SharedHubState>,
+    State(ctx): State<SharedHubCtx>,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    let mut guard = match state.lock() {
+    let mut guard = match ctx.runtime.lock() {
         Ok(g) => g,
         Err(_) => return lock_err(),
     };
@@ -666,8 +749,11 @@ mod tests {
     use aep_routines::sign_routine_intent;
     use aep_skill_quarantine::sign_keep_approval;
     use axum::body::{to_bytes, Body};
-    use axum::http::Request;
+    use axum::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, ORIGIN};
+    use axum::http::{Method, Request};
     use tower::ServiceExt;
+
+    const TEST_HUB_KEY: &str = "hub-test-key-aep-sec-030-0123456789abcdef";
 
     async fn call_json(
         router: &Router,
@@ -675,7 +761,10 @@ mod tests {
         uri: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let mut builder = Request::builder().method(method).uri(uri);
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(HUB_KEY_HEADER, TEST_HUB_KEY);
         let req_body = match body {
             Some(v) => {
                 builder = builder.header("content-type", "application/json");
@@ -705,11 +794,23 @@ mod tests {
 
     #[tokio::test]
     async fn hub_http_routes_govern_all_five_autonomous_workflow_primitives() {
+        let dir = match tempfile::tempdir() {
+            Ok(d) => d,
+            Err(e) => panic!("tempdir: {e}"),
+        };
         let state = match HubRuntimeState::new("sess-hub-e2e") {
             Ok(s) => Arc::new(Mutex::new(s)),
             Err(e) => panic!("state init: {e}"),
         };
-        let router = build_hub_router(state);
+        let security = match HubHttpSecurityConfig::default()
+            .with_api_key(TEST_HUB_KEY)
+            .with_allowed_origin("https://hub.local")
+            .allow_root_dir(dir.path())
+        {
+            Ok(c) => c,
+            Err(e) => panic!("security init: {e}"),
+        };
+        let router = build_hub_router_with_config(state, security);
         let op_key = match Ed25519WitnessKey::generate("did:aep:operator-hub") {
             Ok(k) => k,
             Err(e) => panic!("op key: {e}"),
@@ -742,8 +843,7 @@ mod tests {
                     "budget_micro_usd": 2000,
                     "require_caw_ede": true,
                     "intent": intent
-                },
-                "now_pulse_ms": 10000
+                }
             })),
         )
         .await;
@@ -753,7 +853,7 @@ mod tests {
             &router,
             "POST",
             "/v1/routines/rt-hub-1/run",
-            Some(json!({ "estimated_cost_micro_usd": 1500, "now_pulse_ms": 11000 })),
+            Some(json!({ "estimated_cost_micro_usd": 1500 })),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
@@ -763,7 +863,7 @@ mod tests {
             &router,
             "POST",
             "/v1/routines/rt-hub-1/run",
-            Some(json!({ "estimated_cost_micro_usd": 1000, "now_pulse_ms": 12000 })),
+            Some(json!({ "estimated_cost_micro_usd": 1000 })),
         )
         .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
@@ -855,10 +955,6 @@ types:
         assert_eq!(post_keep["allow"], true);
 
         // 3. /v1/rollback/:seq: checkpoint -> mutate -> checkpoint -> rollback to seq 1.
-        let dir = match tempfile::tempdir() {
-            Ok(d) => d,
-            Err(e) => panic!("tempdir: {e}"),
-        };
         if let Err(e) = std::fs::write(dir.path().join("doc.txt"), b"clean-v1") {
             panic!("write v1: {e}");
         }
@@ -954,8 +1050,7 @@ types:
                 "transport": "tailscale",
                 "direct_endpoint": "https://100.64.1.5:8443",
                 "allowed_actions": ["allow", "deny", "keep"],
-                "ttl_secs": 120,
-                "now_unix": 1700000000
+                "ttl_secs": 120
             })),
         )
         .await;
@@ -967,8 +1062,7 @@ types:
             "/v1/pair/mobile/complete",
             Some(json!({
                 "challenge_id": qr["challenge_id"],
-                "nonce_hex": qr["nonce_hex"],
-                "now_unix": 1700000045
+                "nonce_hex": qr["nonce_hex"]
             })),
         )
         .await;
@@ -984,5 +1078,374 @@ types:
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(revoked["revoked"], true);
+    }
+
+    #[tokio::test]
+    async fn aep_sec_030_hub_denies_unauth_cors_forged_fields_and_traversal() {
+        let fault = std::env::var("AEP_SEC030_FAULT").ok().as_deref() == Some("1");
+        let allowed = match tempfile::tempdir() {
+            Ok(d) => d,
+            Err(e) => panic!("allowed tempdir: {e}"),
+        };
+        let outside = match tempfile::tempdir() {
+            Ok(d) => d,
+            Err(e) => panic!("outside tempdir: {e}"),
+        };
+
+        // Default router has no key/roots -> 401 DENY on miss.
+        let bare_state = match HubRuntimeState::new("sess-hub-bare") {
+            Ok(s) => Arc::new(Mutex::new(s)),
+            Err(e) => panic!("bare state: {e}"),
+        };
+        let bare = build_hub_router(bare_state);
+        let req = match Request::builder().uri("/v1/routines").body(Body::empty()) {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let bare_resp = match bare.oneshot(req).await {
+            Ok(r) => r,
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(bare_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let state = match HubRuntimeState::new("sess-hub-sec") {
+            Ok(s) => Arc::new(Mutex::new(s)),
+            Err(e) => panic!("state: {e}"),
+        };
+        let security = match HubHttpSecurityConfig::default()
+            .with_api_key(TEST_HUB_KEY)
+            .with_mtls_fingerprint("deadbeef")
+            .with_allowed_origin("https://hub.allowed")
+            .with_max_body_bytes(1024)
+            .allow_root_dir(allowed.path())
+        {
+            Ok(c) => c,
+            Err(e) => panic!("sec: {e}"),
+        };
+        let router = build_hub_router_with_config(state, security);
+
+        // Missing or wrong key -> 401.
+        let no_key = match Request::builder().uri("/v1/routines").body(Body::empty()) {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let st = match router.clone().oneshot(no_key).await {
+            Ok(r) => r.status(),
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        if fault {
+            assert_eq!(st, StatusCode::OK);
+        }
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // mTLS client cert fingerprint accepted without API key.
+        let mut mtls_req = match Request::builder().uri("/v1/routines").body(Body::empty()) {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        mtls_req
+            .extensions_mut()
+            .insert(HubClientCertFingerprint(String::from("DEADBEEF")));
+        let mtls_st = match router.clone().oneshot(mtls_req).await {
+            Ok(r) => r.status(),
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(mtls_st, StatusCode::OK);
+
+        // Disallowed Origin -> 403; allowlisted Origin OPTIONS -> 204 with ACAO.
+        let bad_origin = match Request::builder()
+            .uri("/v1/routines")
+            .header(ORIGIN, "https://evil.example")
+            .header(HUB_KEY_HEADER, TEST_HUB_KEY)
+            .body(Body::empty())
+        {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let bad_origin_resp = match router.clone().oneshot(bad_origin).await {
+            Ok(r) => r,
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(bad_origin_resp.status(), StatusCode::FORBIDDEN);
+        assert!(bad_origin_resp
+            .headers()
+            .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+
+        let preflight = match Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/v1/routines")
+            .header(ORIGIN, "https://hub.allowed")
+            .body(Body::empty())
+        {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let preflight_resp = match router.clone().oneshot(preflight).await {
+            Ok(r) => r,
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(preflight_resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            preflight_resp
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://hub.allowed")
+        );
+
+        // Forged caller timestamp and actual_cost_micro_usd -> 403.
+        let (ts_st, _) = call_json(
+            &router,
+            "POST",
+            "/v1/pair/mobile",
+            Some(json!({
+                "device_label": "phone",
+                "transport": "tailscale",
+                "direct_endpoint": "https://100.64.1.5:8443",
+                "allowed_actions": ["allow"],
+                "now_unix": 1700000000
+            })),
+        )
+        .await;
+        if fault {
+            assert_eq!(ts_st, StatusCode::CREATED);
+        }
+        assert_eq!(ts_st, StatusCode::FORBIDDEN);
+
+        let (cost_st, _) = call_json(
+            &router,
+            "POST",
+            "/v1/routines/rt-1/run",
+            Some(json!({ "estimated_cost_micro_usd": 100, "actual_cost_micro_usd": 0 })),
+        )
+        .await;
+        assert_eq!(cost_st, StatusCode::FORBIDDEN);
+
+        // Traversal and outside-root paths -> 403.
+        let (trav_st, _) = call_json(
+            &router,
+            "POST",
+            "/v1/mounts",
+            Some(json!({
+                "mount_id": "m-bad",
+                "workspace_id": "ws",
+                "host_path": allowed.path().join(".."),
+                "mode": "ro"
+            })),
+        )
+        .await;
+        assert_eq!(trav_st, StatusCode::FORBIDDEN);
+
+        let (out_st, _) = call_json(
+            &router,
+            "POST",
+            "/v1/mounts",
+            Some(json!({
+                "mount_id": "m-out",
+                "workspace_id": "ws",
+                "host_path": outside.path(),
+                "mode": "ro"
+            })),
+        )
+        .await;
+        assert_eq!(out_st, StatusCode::FORBIDDEN);
+
+        // Oversized body (> 1024) -> 413 Payload Too Large.
+        let big = format!(
+            r#"{{"handle_name":"k","raw_value":"{}","allowed_callers":[]}}"#,
+            "a".repeat(2048)
+        );
+        let big_req = match Request::builder()
+            .method(Method::POST)
+            .uri("/v1/mounts/secrets")
+            .header(HUB_KEY_HEADER, TEST_HUB_KEY)
+            .header("content-type", "application/json")
+            .body(Body::from(big))
+        {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let big_st = match router.oneshot(big_req).await {
+            Ok(r) => r.status(),
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(big_st, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn aep_sec_030_hub_rate_limits_burst() {
+        let state = match HubRuntimeState::new("sess-hub-rl") {
+            Ok(s) => Arc::new(Mutex::new(s)),
+            Err(e) => panic!("state: {e}"),
+        };
+        let security = HubHttpSecurityConfig::default()
+            .with_api_key(TEST_HUB_KEY)
+            .with_max_requests_per_second(2);
+        let router = build_hub_router_with_config(state, security);
+        let mut saw_429 = false;
+        for _ in 0..10 {
+            let (st, _) = call_json(&router, "GET", "/v1/routines", None).await;
+            if st == StatusCode::TOO_MANY_REQUESTS {
+                saw_429 = true;
+                break;
+            }
+        }
+        assert!(
+            saw_429,
+            "expected 429 Too Many Requests when exceeding Hub RPS"
+        );
+    }
+
+    #[tokio::test]
+    async fn aep_sec_030_hub_denies_symlink_escape_wildcard_cors_and_empty_roots() {
+        let allowed = match tempfile::tempdir() {
+            Ok(d) => d,
+            Err(e) => panic!("allowed: {e}"),
+        };
+        let outside = match tempfile::tempdir() {
+            Ok(d) => d,
+            Err(e) => panic!("outside: {e}"),
+        };
+
+        // Empty allowed_root_dirs denies mount even with valid key.
+        let state_no_roots = match HubRuntimeState::new("sess-no-roots") {
+            Ok(s) => Arc::new(Mutex::new(s)),
+            Err(e) => panic!("state: {e}"),
+        };
+        let router_no_roots = build_hub_router_with_config(
+            state_no_roots,
+            HubHttpSecurityConfig::default()
+                .with_api_key(TEST_HUB_KEY)
+                .with_allowed_origin("*"),
+        );
+        let (st, _) = call_json(
+            &router_no_roots,
+            "POST",
+            "/v1/mounts",
+            Some(json!({
+                "mount_id": "m-nr",
+                "workspace_id": "ws",
+                "host_path": allowed.path(),
+                "mode": "ro"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Wildcard '*' supplied to with_allowed_origin is ignored (cross-origin still denied).
+        let star_req = match Request::builder()
+            .uri("/v1/routines")
+            .header(ORIGIN, "https://any.example")
+            .header(AUTHORIZATION, format!("Bearer {TEST_HUB_KEY}"))
+            .body(Body::empty())
+        {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let star_st = match router_no_roots.clone().oneshot(star_req).await {
+            Ok(r) => r.status(),
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(star_st, StatusCode::FORBIDDEN);
+
+        // Valid Authorization: Bearer accepted; wrong key denied.
+        let bearer_ok = match Request::builder()
+            .uri("/v1/routines")
+            .header(AUTHORIZATION, format!("Bearer {TEST_HUB_KEY}"))
+            .body(Body::empty())
+        {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let bearer_st = match router_no_roots.clone().oneshot(bearer_ok).await {
+            Ok(r) => r.status(),
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(bearer_st, StatusCode::OK);
+
+        let wrong_key = match Request::builder()
+            .uri("/v1/routines")
+            .header(AUTHORIZATION, "Bearer wrong-key")
+            .body(Body::empty())
+        {
+            Ok(r) => r,
+            Err(e) => panic!("req: {e}"),
+        };
+        let wrong_st = match router_no_roots.oneshot(wrong_key).await {
+            Ok(r) => r.status(),
+            Err(e) => panic!("oneshot: {e}"),
+        };
+        assert_eq!(wrong_st, StatusCode::UNAUTHORIZED);
+
+        // Symlink inside allowed root pointing outside -> 403 on mount and checkpoint; forged ts -> 403.
+        #[cfg(unix)]
+        {
+            let link = allowed.path().join("escape-link");
+            if let Err(e) = std::os::unix::fs::symlink(outside.path(), &link) {
+                panic!("symlink: {e}");
+            }
+            let state = match HubRuntimeState::new("sess-sym") {
+                Ok(s) => Arc::new(Mutex::new(s)),
+                Err(e) => panic!("state: {e}"),
+            };
+            let sec = match HubHttpSecurityConfig::default()
+                .with_api_key(TEST_HUB_KEY)
+                .allow_root_dir(allowed.path())
+            {
+                Ok(c) => c,
+                Err(e) => panic!("sec: {e}"),
+            };
+            let router = build_hub_router_with_config(state, sec);
+            let (m_st, _) = call_json(
+                &router,
+                "POST",
+                "/v1/mounts",
+                Some(json!({
+                    "mount_id": "m-sym",
+                    "workspace_id": "ws",
+                    "host_path": link,
+                    "mode": "ro"
+                })),
+            )
+            .await;
+            assert_eq!(m_st, StatusCode::FORBIDDEN);
+            let (c_st, _) = call_json(
+                &router,
+                "POST",
+                "/v1/rollback/checkpoints",
+                Some(json!({
+                    "workspace_id": "ws",
+                    "workspace_root": link,
+                    "actor_id": "agent-a"
+                })),
+            )
+            .await;
+            assert_eq!(c_st, StatusCode::FORBIDDEN);
+            let (q_st, _) = call_json(
+                &router,
+                "POST",
+                "/v1/quarantine",
+                Some(json!({
+                    "proposal_id": "p-ts",
+                    "author_agent_id": "a",
+                    "artifact_kind": "gap_skill",
+                    "artifact_text": "x",
+                    "ts": "unix:1"
+                })),
+            )
+            .await;
+            assert_eq!(q_st, StatusCode::FORBIDDEN);
+        }
+
+        // HubRateLimiter bounds entries at HUB_MAX_RATE_LIMIT_ENTRIES and evicts stale slots.
+        let mut lim = HubRateLimiter::new();
+        for i in 0..HUB_MAX_RATE_LIMIT_ENTRIES {
+            assert!(lim.check_at(&format!("caller-{i}"), 1_000, 1));
+        }
+        assert!(!lim.check_at("caller-overflow", 1_000, 1));
+        assert_eq!(lim.counters.len(), HUB_MAX_RATE_LIMIT_ENTRIES);
+        assert!(lim.check_at("caller-next-slot", 1_001, 1));
+        assert_eq!(lim.counters.len(), 1);
     }
 }

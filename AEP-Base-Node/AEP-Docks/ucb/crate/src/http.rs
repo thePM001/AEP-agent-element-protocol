@@ -27,16 +27,31 @@ use aep_ucb_perimeter_v1::{
 use aep_wall_set_backpressure::{
     ClosedWall, DenyReport, CLASS_CAPABILITY, CLASS_SECURITY, CLASS_STRUCTURAL,
 };
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::IntoResponse;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use std::time::Duration;
 use tower_http::trace::TraceLayer;
+
+const UCB_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn ucb_request_timeout(req: Request, next: Next) -> Response {
+    match tokio::time::timeout(UCB_REQUEST_TIMEOUT, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => (
+            StatusCode::REQUEST_TIMEOUT,
+            Json(serde_json::json!({ "ok": false, "error": "request timed out" })),
+        )
+            .into_response(),
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -58,7 +73,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ucb/v1/compile-manifest", post(compile_handler))
         .route("/ucb/v1/mcp", post(mcp_handler))
         .with_state(state.clone())
-        .layer(DefaultBodyLimit::max(hard));
+        .layer(DefaultBodyLimit::max(hard))
+        .layer(middleware::from_fn(ucb_request_timeout));
     if state.base_path.is_empty() {
         api.layer(TraceLayer::new_for_http())
     } else {
