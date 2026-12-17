@@ -90,8 +90,10 @@ pub use host::{
 };
 pub use json::{parse_strict_json, JsonError, JsonValue, MAX_JSON_BYTES, MAX_JSON_DEPTH};
 pub use ledger::{
-    assemble_and_verify_receipt, compute_chain_hash_hex, rfc6962_leaf_hash_hex,
-    rfc6962_node_hash_hex, EvidenceLedger, LedgerReceipt, ProofStep, GENESIS_CHAIN_HASH,
+    assemble_and_verify_receipt, compute_chain_hash_hex, compute_checkpoint_hash_hex,
+    rfc6962_leaf_hash_hex, rfc6962_node_hash_hex, verify_checkpoint, verify_checkpoint_chain,
+    EpochCheckpoint, EvidenceLedger, LedgerReceipt, ProofStep, DEFAULT_MAX_CHECKPOINTS,
+    DEFAULT_MAX_WINDOW_LEAVES, GENESIS_CHAIN_HASH, MAX_FRONTIER_PEAKS,
 };
 pub use namespace::{
     format_external_verb, is_reserved_prefix, parse_external_verb, validate_syntax,
