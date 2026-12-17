@@ -5,10 +5,15 @@
 //! `invoke_verb`, `verify_receipt` and `teardown` behind one `RunspaceTransport`
 //! interface with zero proprietary Runspace runtime code.
 
+pub mod lease;
 pub mod merkle;
 pub mod transports;
 pub mod types;
 
+pub use lease::{
+    canonical_lease_bytes, compute_lease_seal_sha256, sign_lease_ed25519, validate_session_id,
+    verify_lease_signature, LEASE_CANONICAL_DOMAIN,
+};
 pub use merkle::{
     canonical_leaf_bytes, compute_idempotency_key, compute_merkle_root, verify_receipt_bundle,
 };
@@ -52,6 +57,7 @@ impl<T: RunspaceTransport> RunspaceClient<T> {
         req: &OpenRunspaceRequest,
     ) -> Result<OpenRunspaceResponse, RunspaceSdkError> {
         req.validate()?;
+        validate_session_id(&req.session_id)?;
         self.transport.open_runspace(req)
     }
 
@@ -109,20 +115,17 @@ impl<T: RunspaceTransport> RunspaceClient<T> {
     }
 }
 
-fn validate_session_id(session_id: &str) -> Result<(), RunspaceSdkError> {
-    if session_id.trim().is_empty() {
-        return Err(RunspaceSdkError::InvalidRequest(
-            "session_id must not be empty".into(),
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transports::{AxHttpTransport, InMemoryAxServer, SimulatedDockedCartridge};
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::json;
+    use std::sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    };
 
     #[derive(Debug, PartialEq, Eq)]
     struct WorkflowSnapshot {
@@ -234,8 +237,15 @@ mod tests {
         })
     }
 
-    fn valid_lease(now: i64) -> DockedLeaseInfo {
-        DockedLeaseInfo {
+    fn make_issuer() -> (Vec<u8>, String) {
+        let rng = SystemRandom::new();
+        let doc = Ed25519KeyPair::generate_pkcs8(&rng).expect("pkcs8");
+        let kp = Ed25519KeyPair::from_pkcs8(doc.as_ref()).expect("kp");
+        (doc.as_ref().to_vec(), hex::encode(kp.public_key().as_ref()))
+    }
+
+    fn valid_lease(now: i64, pkcs8: &[u8]) -> DockedLeaseInfo {
+        let mut lease = DockedLeaseInfo {
             sku_id: RUNSPACES_CARTRIDGE_SKU.into(),
             licence_id: "lic-parity-01".into(),
             node_did: "did:aep:node-parity-1".into(),
@@ -244,9 +254,12 @@ mod tests {
             not_before_unix: now - 60,
             not_after_unix: now + 30 * 24 * 60 * 60,
             revoked: false,
-            biscuit_seal_sha256: "a".repeat(64),
+            biscuit_seal_sha256: String::new(),
+            biscuit_signature_hex: String::new(),
             forensic_table_bytes: REQUIRED_FORENSIC_TABLE_BYTES,
-        }
+        };
+        sign_lease_ed25519(&mut lease, pkcs8).expect("sign lease");
+        lease
     }
 
     #[test]
@@ -271,8 +284,14 @@ mod tests {
             panic!("AX Streamable-HTTP MCP workflow must succeed");
         };
 
-        let mut dock_transport = CartridgeDockTransport::new("did:aep:node-parity-1", now);
-        dock_transport.mount(valid_lease(now), Box::new(SimulatedDockedCartridge::new()));
+        let (pkcs8, pub_hex) = make_issuer();
+        let mut dock_transport = CartridgeDockTransport::new("did:aep:node-parity-1")
+            .with_clock(move || now)
+            .with_trusted_issuer(pub_hex);
+        dock_transport.mount(
+            valid_lease(now, &pkcs8),
+            Box::new(SimulatedDockedCartridge::new()),
+        );
         let mut dock_client = RunspaceClient::new(dock_transport);
         let Ok(dock_snap) = run_product_workflow(&mut dock_client) else {
             panic!("Entitled Cartridge Dock workflow must succeed");
@@ -298,9 +317,13 @@ mod tests {
             tenant_cap_usd_cents: None,
         };
 
+        let (pkcs8, pub_hex) = make_issuer();
         // 1. Unlicensed AEP 2.9 dock
-        let mut unlicensed =
-            RunspaceClient::new(CartridgeDockTransport::new("did:aep:node-1", now));
+        let mut unlicensed = RunspaceClient::new(
+            CartridgeDockTransport::new("did:aep:node-1")
+                .with_clock(move || now)
+                .with_trusted_issuer(pub_hex.clone()),
+        );
         let err = unlicensed.open_runspace(&open_req);
         assert!(matches!(
             err,
@@ -308,10 +331,16 @@ mod tests {
                 if code == ENTITLEMENT_REQUIRED_CODE
         ));
 
-        // 2. Expired lease (day 31)
-        let mut expired_transport =
-            CartridgeDockTransport::new("did:aep:node-parity-1", now + 31 * 24 * 60 * 60);
-        expired_transport.mount(valid_lease(now), Box::new(SimulatedDockedCartridge::new()));
+        // 2. Expired lease (day 31) via live advancing clock
+        let clock = Arc::new(AtomicI64::new(now + 31 * 24 * 60 * 60));
+        let clock_ref = Arc::clone(&clock);
+        let mut expired_transport = CartridgeDockTransport::new("did:aep:node-parity-1")
+            .with_clock(move || clock_ref.load(Ordering::SeqCst))
+            .with_trusted_issuer(pub_hex.clone());
+        expired_transport.mount(
+            valid_lease(now, &pkcs8),
+            Box::new(SimulatedDockedCartridge::new()),
+        );
         let mut expired = RunspaceClient::new(expired_transport);
         let err_exp = expired.open_runspace(&open_req);
         assert!(matches!(
@@ -321,9 +350,11 @@ mod tests {
         ));
 
         // 3. Revoked lease
-        let mut revoked_lease = valid_lease(now);
+        let mut revoked_lease = valid_lease(now, &pkcs8);
         revoked_lease.revoked = true;
-        let mut revoked_transport = CartridgeDockTransport::new("did:aep:node-parity-1", now);
+        let mut revoked_transport = CartridgeDockTransport::new("did:aep:node-parity-1")
+            .with_clock(move || now)
+            .with_trusted_issuer(pub_hex);
         revoked_transport.mount(revoked_lease, Box::new(SimulatedDockedCartridge::new()));
         let mut revoked = RunspaceClient::new(revoked_transport);
         let err_rev = revoked.open_runspace(&open_req);
@@ -368,5 +399,62 @@ mod tests {
             ax_rest.verify_receipt(&tampered),
             Err(RunspaceSdkError::ReceiptVerificationFailed(_))
         ));
+    }
+
+    #[test]
+    fn aep_sec_040_rejects_traversal_session_id_and_advancing_clock_expiry() {
+        let fault = std::env::var("AEP_SEC040_FAULT").as_deref() == Ok("1");
+        let now = 1_796_500_000i64;
+        let (pkcs8, pub_hex) = make_issuer();
+        let clock = Arc::new(AtomicI64::new(now));
+        let clock_ref = Arc::clone(&clock);
+        let mut dock = CartridgeDockTransport::new("did:aep:node-parity-1")
+            .with_clock(move || clock_ref.load(Ordering::SeqCst))
+            .with_trusted_issuer(pub_hex);
+        dock.mount(
+            valid_lease(now, &pkcs8),
+            Box::new(SimulatedDockedCartridge::new()),
+        );
+        let mut client = RunspaceClient::new(dock);
+        let bad_req = OpenRunspaceRequest {
+            session_id: "../other".into(),
+            actor_id: "agent-1".into(),
+            initial_state: "ready".into(),
+            manifest_gaplune: "edition: aep29".into(),
+            allowed_verbs_override: None,
+            tenant_cap_usd_cents: None,
+        };
+        let bad_allowed = client.open_runspace(&bad_req).is_ok();
+        assert_eq!(bad_allowed, fault, "traversal session_id must be denied");
+        let mut ok_req = bad_req;
+        ok_req.session_id = "sess-live-clock".into();
+        assert!(client.open_runspace(&ok_req).is_ok());
+        // Advance clock past lease expiry on the live transport.
+        clock.store(now + 31 * 24 * 60 * 60, Ordering::SeqCst);
+        assert!(matches!(
+            client.project_capabilities("sess-live-clock"),
+            Err(RunspaceSdkError::EntitlementRequired { .. })
+        ));
+    }
+
+    #[test]
+    fn cross_language_canonical_lease_sha256_vector_matches() {
+        let lease = DockedLeaseInfo {
+            sku_id: RUNSPACES_CARTRIDGE_SKU.into(),
+            licence_id: "lic-vec-01".into(),
+            node_did: "did:aep:node-vec-1".into(),
+            seat_slot: 1,
+            max_active_nodes: 4,
+            not_before_unix: 1_796_500_000,
+            not_after_unix: 1_799_092_000,
+            revoked: false,
+            biscuit_seal_sha256: String::new(),
+            biscuit_signature_hex: String::new(),
+            forensic_table_bytes: REQUIRED_FORENSIC_TABLE_BYTES,
+        };
+        assert_eq!(
+            compute_lease_seal_sha256(&lease),
+            "b3bf38fc533202a0014b9f520bf5a33ad6b76fff968ec796c52f667ba6a4ef51"
+        );
     }
 }

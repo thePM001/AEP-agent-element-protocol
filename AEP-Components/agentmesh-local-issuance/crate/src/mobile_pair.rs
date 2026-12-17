@@ -11,13 +11,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use thiserror::Error;
+use url::{Host, Url};
 
 /// Backing GAP v1.3 instruction address for zero-relay mobile companion pairing.
 pub const MOBILE_PAIR_POLICY_ADDRESS: &str = "dev.aep.ux/mobile-companion-pair.v1";
 /// Maximum QR pairing challenge lifetime in seconds (120 s).
 pub const MAX_CHALLENGE_TTL_SECS: u64 = 120;
+/// Maximum tracked QR pairing challenges retained in memory.
+pub const MAX_ACTIVE_CHALLENGES: usize = 1024;
 /// Default issued mobile mTLS credential lifetime in seconds (24 hours).
 pub const DEFAULT_MOBILE_CERT_TTL_SECS: u64 = 86_400;
+
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum MobilePairError {
@@ -123,24 +138,50 @@ pub fn validate_direct_mesh_endpoint(
     if trimmed.is_empty() {
         return Err(MobilePairError::EmptyField("direct_endpoint"));
     }
-    let lowered = trimmed.to_ascii_lowercase();
-    if lowered.contains("relay.")
-        || lowered.contains("cloud.")
-        || lowered.contains("ngrok")
-        || lowered.contains("cloudflare")
+    if trimmed
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || b == b'\\' || b == b'&' || b == b'?' || b == b'#')
     {
         return Err(MobilePairError::CloudRelayRefused(trimmed.to_string()));
     }
-    let host_port = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("mtls://"))
-        .or_else(|| trimmed.strip_prefix("potomitan://"))
-        .unwrap_or(trimmed);
-    let host = extract_host(host_port);
+    let parsed =
+        Url::parse(trimmed).map_err(|_| MobilePairError::CloudRelayRefused(trimmed.to_string()))?;
+    if !matches!(parsed.scheme(), "https" | "mtls" | "potomitan") {
+        return Err(MobilePairError::CloudRelayRefused(trimmed.to_string()));
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(MobilePairError::CloudRelayRefused(trimmed.to_string()));
+    }
+    let host_owned = match parsed.host() {
+        Some(Host::Domain(d)) => d.to_ascii_lowercase(),
+        Some(Host::Ipv4(v4)) => v4.to_string(),
+        Some(Host::Ipv6(v6)) => v6.to_string(),
+        None => return Err(MobilePairError::CloudRelayRefused(trimmed.to_string())),
+    };
+    let host = host_owned.as_str();
+    if host.contains("relay.")
+        || host.contains("cloud.")
+        || host.contains("ngrok")
+        || host.contains("cloudflare")
+    {
+        return Err(MobilePairError::CloudRelayRefused(trimmed.to_string()));
+    }
     match transport {
         MobileTransport::Tailscale => {
-            if host.ends_with(".ts.net") {
-                return Ok(());
+            if let Some(prefix) = host.strip_suffix(".ts.net") {
+                if !prefix.is_empty()
+                    && !prefix.starts_with('.')
+                    && !prefix.ends_with('.')
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+                {
+                    return Ok(());
+                }
             }
             if let Ok(IpAddr::V4(v4)) = host.parse::<IpAddr>() {
                 let octets = v4.octets();
@@ -160,8 +201,19 @@ pub fn validate_direct_mesh_endpoint(
             Err(MobilePairError::CloudRelayRefused(trimmed.to_string()))
         }
         MobileTransport::Potomitan => {
-            if host.ends_with(".potomitan.local") || host == "localhost" {
+            if host == "localhost" {
                 return Ok(());
+            }
+            if let Some(prefix) = host.strip_suffix(".potomitan.local") {
+                if !prefix.is_empty()
+                    && !prefix.starts_with('.')
+                    && !prefix.ends_with('.')
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+                {
+                    return Ok(());
+                }
             }
             if let Ok(ip) = host.parse::<IpAddr>() {
                 match ip {
@@ -183,14 +235,6 @@ pub fn validate_direct_mesh_endpoint(
             Err(MobilePairError::CloudRelayRefused(trimmed.to_string()))
         }
     }
-}
-
-fn extract_host(host_port: &str) -> &str {
-    let authority = host_port.split('/').next().unwrap_or(host_port);
-    if let Some(rest) = authority.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or(rest);
-    }
-    authority.split(':').next().unwrap_or(authority)
 }
 
 /// Manager issuing 120 s single-use QR pairing challenges, minting scoped local
@@ -241,6 +285,28 @@ impl MobilePairingManager {
             return Err(MobilePairError::EmptyActions);
         }
         validate_direct_mesh_endpoint(transport, &direct_endpoint)?;
+
+        self.challenges
+            .retain(|_, ch| ch.expires_at_unix >= now_unix);
+        while self.challenges.len() >= MAX_ACTIVE_CHALLENGES {
+            let victim = self
+                .challenges
+                .iter()
+                .filter(|(_, ch)| ch.consumed)
+                .min_by_key(|(_, ch)| ch.expires_at_unix)
+                .or_else(|| {
+                    self.challenges
+                        .iter()
+                        .min_by_key(|(_, ch)| ch.expires_at_unix)
+                })
+                .map(|(k, _)| k.clone());
+            match victim {
+                Some(k) => {
+                    self.challenges.remove(&k);
+                }
+                None => break,
+            }
+        }
 
         let mut deduped = allowed_actions;
         deduped.sort();
@@ -301,7 +367,7 @@ impl MobilePairingManager {
                 expires_at_unix: challenge.expires_at_unix,
             });
         }
-        if challenge.nonce_hex != nonce_hex {
+        if !ct_eq_str(&challenge.nonce_hex, nonce_hex) {
             return Err(MobilePairError::InvalidNonce);
         }
 
@@ -360,7 +426,7 @@ impl MobilePairingManager {
         if device.revoked {
             return Err(MobilePairError::DeviceRevoked(device_id.to_string()));
         }
-        if device.cert_fingerprint != presented_cert_fingerprint {
+        if !ct_eq_str(&device.cert_fingerprint, presented_cert_fingerprint) {
             return Err(MobilePairError::CertificateMismatch(device_id.to_string()));
         }
         if now_unix > device.not_after_unix {
@@ -504,5 +570,58 @@ mod tests {
             ),
             Err(MobilePairError::DeviceRevoked(_))
         ));
+    }
+
+    #[test]
+    fn aep_sec_040_mobile_pair_rejects_smuggled_urls_and_bounds_challenges() {
+        let fault = std::env::var("AEP_SEC040_FAULT").as_deref() == Ok("1");
+        let mut mgr = MobilePairingManager::new();
+        let now = 1_700_002_000;
+        let smuggled_denied = mgr
+            .issue_qr_challenge(
+                "Phone",
+                MobileTransport::Tailscale,
+                "https://evil.com?.ts.net",
+                vec![MobileAction::Keep],
+                60,
+                now,
+            )
+            .is_err();
+        assert_eq!(smuggled_denied, !fault);
+
+        for bad in [
+            "https://evil.com#.ts.net",
+            "https://node.ts.net@evil.com:443",
+            "https://evil.com\\.ts.net",
+            "https://node.ts.net:443&exp=9999999999",
+            "https://.ts.net",
+            "https://.potomitan.local",
+            "http://100.64.0.10:8443",
+            "100.64.0.10:8443",
+        ] {
+            assert!(
+                validate_direct_mesh_endpoint(MobileTransport::Tailscale, bad).is_err(),
+                "expected deny for {bad}"
+            );
+        }
+        assert!(validate_direct_mesh_endpoint(
+            MobileTransport::Tailscale,
+            "https://node-1.tailnet.ts.net:8443"
+        )
+        .is_ok());
+
+        for _ in 0..(MAX_ACTIVE_CHALLENGES + 32) {
+            assert!(mgr
+                .issue_qr_challenge(
+                    "Phone",
+                    MobileTransport::Tailscale,
+                    "https://100.64.0.10:8443",
+                    vec![MobileAction::Keep],
+                    120,
+                    now,
+                )
+                .is_ok());
+        }
+        assert_eq!(mgr.challenges.len(), MAX_ACTIVE_CHALLENGES);
     }
 }

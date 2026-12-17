@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect } from "vitest";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { PolicyEvaluator, labPolicyEvaluatorEnabled } from "../lib/policy/evaluator.js";
+import { PolicyEvaluator, agentActionCanonical, labPolicyEvaluatorEnabled } from "../lib/policy/evaluator.js";
 import { validatePolicy } from "../lib/policy/loader.js";
 import type { AgentAction, Policy } from "../lib/policy/types.js";
 import { Session } from "../../session/lib/session.js";
@@ -372,30 +372,65 @@ describe("PolicyEvaluator covenant and intent drift", () => {
 describe("PolicyEvaluator identity", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pem = publicKey.export({ type: "spki", format: "pem" }).toString();
-  const signed = (tool: string, input: Record<string, unknown>, agentId: string): AgentAction => {
-    const payload = Buffer.from(JSON.stringify({ tool, input, agentId }));
-    return act(tool, input, { agentId, publicKey: pem, signature: sign(null, payload, privateKey).toString("base64") });
+  const signed = (
+    tool: string,
+    input: Record<string, unknown>,
+    agentId: string,
+    sessionId: string,
+    nonce: string,
+    timestamp: Date = new Date(),
+  ): AgentAction => {
+    const base: AgentAction = { tool, input, timestamp, agentId, sessionId, nonce, publicKey: pem };
+    const payload = agentActionCanonical(base, sessionId);
+    return { ...base, signature: sign(null, payload, privateKey).toString("base64") };
   };
 
   it("allows a correctly signed action and denies tampered or unsigned ones", () => {
-    const p = policy({ identity: { require_agent_identity: true } });
-    expect(decide(p, signed("file:read", { path: "a" }, "agent-1"))).toBe("allow");
+    const empty = policy({ identity: { require_agent_identity: true } });
+    const sEmpty = active(empty);
+    const vEmpty = new PolicyEvaluator(empty).evaluate(signed("file:read", { path: "a" }, "agent-1", sEmpty.id, "n0"), sEmpty);
+    expect(vEmpty.decision).toBe("deny");
+    expect(vEmpty.reasons[0]).toMatch(/trusted_public_keys must not be empty/);
 
-    const tampered = signed("file:read", { path: "a" }, "agent-1");
+    const p = policy({ identity: { require_agent_identity: true, trusted_public_keys: [pem.trim()] } });
+    const sOk = active(p);
+    expect(decide(p, signed("file:read", { path: "a" }, "agent-1", sOk.id, "n1"), sOk)).toBe("allow");
+
+    const sTamper = active(p);
+    const tampered = signed("file:read", { path: "a" }, "agent-1", sTamper.id, "n2");
     tampered.input = { path: "b" };
-    const v = new PolicyEvaluator(p).evaluate(tampered, active(p));
+    const v = new PolicyEvaluator(p).evaluate(tampered, sTamper);
     expect(v.reasons[0]).toBe("Agent identity signature verification failed.");
 
     const unsigned = new PolicyEvaluator(p).evaluate(act("file:read"), active(p));
-    expect(unsigned.reasons[0]).toMatch(/publicKey and signature must be present/);
+    expect(unsigned.reasons[0]).toMatch(/publicKey, signature and nonce must be present/);
   });
 
   it("denies keys outside the trusted list", () => {
     const p = policy({ identity: { require_agent_identity: true, trusted_public_keys: ["other-key"] } });
-    const v = new PolicyEvaluator(p).evaluate(signed("x", {}, "a"), active(p));
+    const s1 = active(p);
+    const v = new PolicyEvaluator(p).evaluate(signed("x", {}, "a", s1.id, "n1"), s1);
     expect(v.reasons[0]).toBe("Agent publicKey is not in policy.identity.trusted_public_keys.");
     const trusted = policy({ identity: { require_agent_identity: true, trusted_public_keys: [pem.trim()] } });
-    expect(decide(trusted, signed("x", {}, "a"))).toBe("allow");
+    const s2 = active(trusted);
+    expect(decide(trusted, signed("x", {}, "a", s2.id, "n2"), s2)).toBe("allow");
+  });
+
+  it("AEP-SEC-040 denies replayed, expired and cross-session signed actions", () => {
+    const fault = process.env["AEP_SEC040_FAULT"] === "1";
+    const p = policy({
+      identity: { require_agent_identity: true, trusted_public_keys: [pem], max_signature_age_ms: 60_000 },
+    });
+    const ev = new PolicyEvaluator(p);
+    const s1 = active(p);
+    const s2 = active(p);
+    const a1 = signed("x", { b: 2, a: 1 }, "agent-1", s1.id, "replay-1");
+    expect(ev.evaluate(a1, s1).decision).toBe("allow");
+    const replayDecision = ev.evaluate(a1, s1).decision === "allow";
+    expect(replayDecision).toBe(fault);
+    expect(ev.evaluate(signed("x", {}, "agent-1", s1.id, "cross-1"), s2).decision).toBe("deny");
+    const staleTs = new Date(Date.now() - 120_000);
+    expect(ev.evaluate(signed("x", {}, "agent-1", s1.id, "stale-1", staleTs), s1).decision).toBe("deny");
   });
 });
 

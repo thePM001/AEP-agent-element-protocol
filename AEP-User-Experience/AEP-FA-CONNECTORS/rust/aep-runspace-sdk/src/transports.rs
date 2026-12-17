@@ -2,6 +2,10 @@
 //! 1. `AxHttpTransport` for native AEP 3.0 AX Hangar REST/HTTP and Streamable-HTTP MCP (`/mcp`).
 //! 2. `CartridgeDockTransport` for paid docked AEP 2.9 `.aep-cart` v2 cartridges.
 
+use crate::lease::{
+    parse_loopback_base_url, validate_http_request_line, validate_session_id,
+    verify_lease_signature,
+};
 use crate::merkle::{canonical_leaf_bytes, compute_merkle_root, hash_leaf};
 use crate::types::{
     DockedLeaseInfo, DryRunPreview, DryRunResponse, InvokeVerbRequest, InvokeVerbResponse,
@@ -16,6 +20,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Default connect, read and write timeout for [`LoopbackHttpRoundTripper`].
+pub const DEFAULT_HTTP_TIMEOUT_MS: u64 = 10_000;
+/// Default maximum HTTP response body size read by [`LoopbackHttpRoundTripper`] (4 MiB).
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Unified backend transport trait powering `RunspaceClient`.
 pub trait RunspaceTransport {
@@ -77,45 +87,81 @@ pub trait HttpRoundTripper {
     fn send(&self, base_url: &str, req: HttpRequest) -> Result<HttpResponse, RunspaceSdkError>;
 }
 
-/// Real loopback HTTP/1.1 round-tripper over `std::net::TcpStream` with zero extra dependencies.
-#[derive(Debug, Default, Clone)]
-pub struct LoopbackHttpRoundTripper;
+/// Real loopback HTTP/1.1 round-tripper over `std::net::TcpStream` with bounded I/O.
+#[derive(Debug, Clone)]
+pub struct LoopbackHttpRoundTripper {
+    timeout: Duration,
+    max_response_bytes: usize,
+}
+
+impl Default for LoopbackHttpRoundTripper {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS),
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+        }
+    }
+}
+
+impl LoopbackHttpRoundTripper {
+    pub fn new(timeout: Duration, max_response_bytes: usize) -> Self {
+        Self {
+            timeout,
+            max_response_bytes,
+        }
+    }
+}
 
 impl HttpRoundTripper for LoopbackHttpRoundTripper {
     fn send(&self, base_url: &str, req: HttpRequest) -> Result<HttpResponse, RunspaceSdkError> {
-        let host_port = base_url
-            .strip_prefix("http://")
-            .ok_or_else(|| {
-                RunspaceSdkError::InvalidRequest("base_url must begin with http://".into())
-            })?
-            .trim_end_matches('/');
-        let mut stream =
-            TcpStream::connect(host_port).map_err(|e| RunspaceSdkError::TransportError {
+        let (addr, host_header) = parse_loopback_base_url(base_url)?;
+        validate_http_request_line(&req.method, &req.path)?;
+        let map_io = |e: std::io::Error| RunspaceSdkError::TransportError {
+            status: 0,
+            detail: e.to_string(),
+        };
+        let mut stream = TcpStream::connect_timeout(&addr, self.timeout).map_err(|e| {
+            RunspaceSdkError::TransportError {
                 status: 0,
-                detail: format!("connect {host_port}: {e}"),
-            })?;
+                detail: format!("connect {addr}: {e}"),
+            }
+        })?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .map_err(map_io)?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .map_err(map_io)?;
         let payload = req
             .body
             .map(|v| serde_json::to_string(&v).unwrap_or_default())
             .unwrap_or_default();
         let raw_req = format!(
-            "{} {} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            "{} {} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
             req.method,
             req.path,
             payload.len()
         );
+        stream.write_all(raw_req.as_bytes()).map_err(map_io)?;
+        let mut raw_bytes = Vec::new();
+        let cap = self.max_response_bytes.saturating_add(1) as u64;
         stream
-            .write_all(raw_req.as_bytes())
-            .map_err(|e| RunspaceSdkError::TransportError {
+            .take(cap)
+            .read_to_end(&mut raw_bytes)
+            .map_err(map_io)?;
+        if raw_bytes.len() > self.max_response_bytes {
+            return Err(RunspaceSdkError::TransportError {
                 status: 0,
-                detail: e.to_string(),
-            })?;
-        let mut raw_resp = String::new();
-        stream
-            .read_to_string(&mut raw_resp)
-            .map_err(|e| RunspaceSdkError::TransportError {
+                detail: format!(
+                    "HTTP response exceeded {} byte limit",
+                    self.max_response_bytes
+                ),
+            });
+        }
+        let raw_resp =
+            String::from_utf8(raw_bytes).map_err(|_| RunspaceSdkError::TransportError {
                 status: 0,
-                detail: e.to_string(),
+                detail: "HTTP response is not valid UTF-8".into(),
             })?;
         let Some((head, body_str)) = raw_resp.split_once("\r\n\r\n") else {
             return Err(RunspaceSdkError::TransportError {
@@ -212,6 +258,7 @@ impl<R: HttpRoundTripper> RunspaceTransport for AxHttpTransport<R> {
         &mut self,
         req: &OpenRunspaceRequest,
     ) -> Result<OpenRunspaceResponse, RunspaceSdkError> {
+        validate_session_id(&req.session_id)?;
         let body = serde_json::to_value(req)
             .map_err(|e| RunspaceSdkError::InvalidRequest(e.to_string()))?;
         let val = match self.mode {
@@ -228,6 +275,7 @@ impl<R: HttpRoundTripper> RunspaceTransport for AxHttpTransport<R> {
         &self,
         session_id: &str,
     ) -> Result<ProjectCapabilitiesResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         let val = match self.mode {
             AxTransportMode::RestHttp => {
                 self.dispatch("GET", &format!("/v1/runspaces/{session_id}/project"), None)?
@@ -247,6 +295,7 @@ impl<R: HttpRoundTripper> RunspaceTransport for AxHttpTransport<R> {
         session_id: &str,
         req: &InvokeVerbRequest,
     ) -> Result<DryRunResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         let mut dry = req.clone();
         dry.dry_run_only = true;
         let body = serde_json::to_value(&dry)
@@ -273,6 +322,7 @@ impl<R: HttpRoundTripper> RunspaceTransport for AxHttpTransport<R> {
         session_id: &str,
         req: &ProposeBatchRequest,
     ) -> Result<ProposeBatchResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         let mut results = Vec::with_capacity(req.steps.len());
         let mut last_root = String::new();
         for step in &req.steps {
@@ -292,6 +342,7 @@ impl<R: HttpRoundTripper> RunspaceTransport for AxHttpTransport<R> {
         session_id: &str,
         req: &InvokeVerbRequest,
     ) -> Result<InvokeVerbResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         let body = serde_json::to_value(req)
             .map_err(|e| RunspaceSdkError::InvalidRequest(e.to_string()))?;
         let val = match self.mode {
@@ -312,6 +363,7 @@ impl<R: HttpRoundTripper> RunspaceTransport for AxHttpTransport<R> {
     }
 
     fn teardown(&mut self, session_id: &str) -> Result<TeardownResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         let val = match self.mode {
             AxTransportMode::RestHttp => self.dispatch(
                 "POST",
@@ -356,22 +408,49 @@ pub trait DockedCartridgeHandler {
     fn teardown(&mut self, session_id: &str) -> Result<TeardownResponse, RunspaceSdkError>;
 }
 
+fn system_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
 /// Paid docked AEP 2.9 Cartridge Dock transport enforcing strict DENY on miss.
 pub struct CartridgeDockTransport {
     local_node_did: String,
-    now_unix: i64,
+    clock: Box<dyn Fn() -> i64 + Send + Sync>,
+    trusted_issuer_public_keys_hex: Vec<String>,
     lease: Option<DockedLeaseInfo>,
     handler: Option<Box<dyn DockedCartridgeHandler>>,
 }
 
 impl CartridgeDockTransport {
-    pub fn new(local_node_did: impl Into<String>, now_unix: i64) -> Self {
+    pub fn new(local_node_did: impl Into<String>) -> Self {
         Self {
             local_node_did: local_node_did.into(),
-            now_unix,
+            clock: Box::new(system_unix_secs),
+            trusted_issuer_public_keys_hex: Vec::new(),
             lease: None,
             handler: None,
         }
+    }
+
+    pub fn with_clock<F>(mut self, clock: F) -> Self
+    where
+        F: Fn() -> i64 + Send + Sync + 'static,
+    {
+        self.clock = Box::new(clock);
+        self
+    }
+
+    pub fn with_trusted_issuer(mut self, public_key_hex: impl Into<String>) -> Self {
+        self.add_trusted_issuer(public_key_hex);
+        self
+    }
+
+    pub fn add_trusted_issuer(&mut self, public_key_hex: impl Into<String>) {
+        self.trusted_issuer_public_keys_hex
+            .push(public_key_hex.into());
     }
 
     pub fn mount(&mut self, lease: DockedLeaseInfo, handler: Box<dyn DockedCartridgeHandler>) {
@@ -406,16 +485,13 @@ impl CartridgeDockTransport {
                 "seat slot exceeds licensed active node cap",
             ));
         }
-        if self.now_unix < lease.not_before_unix || self.now_unix > lease.not_after_unix {
+        let now_unix = (self.clock)();
+        if now_unix < lease.not_before_unix || now_unix > lease.not_after_unix {
             return Err(RunspaceSdkError::entitlement_required(
                 "mounted 30-day offline Biscuit lease is expired or not yet active",
             ));
         }
-        if lease.biscuit_seal_sha256.len() != 64 {
-            return Err(RunspaceSdkError::entitlement_required(
-                "invalid Biscuit seal digest",
-            ));
-        }
+        verify_lease_signature(lease, &self.trusted_issuer_public_keys_hex)?;
         if lease.forensic_table_bytes != REQUIRED_FORENSIC_TABLE_BYTES {
             return Err(RunspaceSdkError::entitlement_required(
                 "missing 4 KiB forensic attribution table",
@@ -435,6 +511,7 @@ impl RunspaceTransport for CartridgeDockTransport {
         &mut self,
         req: &OpenRunspaceRequest,
     ) -> Result<OpenRunspaceResponse, RunspaceSdkError> {
+        validate_session_id(&req.session_id)?;
         self.verify_entitlement()?;
         let Some(handler) = self.handler.as_mut() else {
             return Err(RunspaceSdkError::entitlement_required("missing handler"));
@@ -446,6 +523,7 @@ impl RunspaceTransport for CartridgeDockTransport {
         &self,
         session_id: &str,
     ) -> Result<ProjectCapabilitiesResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         self.verify_entitlement()?;
         let Some(handler) = self.handler.as_ref() else {
             return Err(RunspaceSdkError::entitlement_required("missing handler"));
@@ -458,6 +536,7 @@ impl RunspaceTransport for CartridgeDockTransport {
         session_id: &str,
         req: &InvokeVerbRequest,
     ) -> Result<DryRunResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         self.verify_entitlement()?;
         let Some(handler) = self.handler.as_ref() else {
             return Err(RunspaceSdkError::entitlement_required("missing handler"));
@@ -470,6 +549,7 @@ impl RunspaceTransport for CartridgeDockTransport {
         session_id: &str,
         req: &ProposeBatchRequest,
     ) -> Result<ProposeBatchResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         self.verify_entitlement()?;
         let mut results = Vec::with_capacity(req.steps.len());
         let mut last_root = String::new();
@@ -490,6 +570,7 @@ impl RunspaceTransport for CartridgeDockTransport {
         session_id: &str,
         req: &InvokeVerbRequest,
     ) -> Result<InvokeVerbResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         self.verify_entitlement()?;
         let Some(handler) = self.handler.as_mut() else {
             return Err(RunspaceSdkError::entitlement_required("missing handler"));
@@ -498,6 +579,7 @@ impl RunspaceTransport for CartridgeDockTransport {
     }
 
     fn teardown(&mut self, session_id: &str) -> Result<TeardownResponse, RunspaceSdkError> {
+        validate_session_id(session_id)?;
         self.verify_entitlement()?;
         let Some(handler) = self.handler.as_mut() else {
             return Err(RunspaceSdkError::entitlement_required("missing handler"));

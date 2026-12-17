@@ -1,4 +1,9 @@
-export { PolicyEvaluator, labPolicyEvaluatorEnabled, type EvaluatorOptions } from "./evaluator.js";
+export {
+  PolicyEvaluator,
+  agentActionCanonical,
+  labPolicyEvaluatorEnabled,
+  type EvaluatorOptions,
+} from "./evaluator.js";
 export {
   evaluateGapDslBool,
   gapInstructionToPolicy,

@@ -8,7 +8,7 @@
 //! into an acyclic coupled partial order indexed by a 5-axis finite product-poset lattice.
 
 use crate::canonical::{canonical_json_string, sha256_prefixed};
-use crate::crypto::{verify_witness_signature, WitnessSignature};
+use crate::crypto::{verify_witness_signature, verify_witness_signature_pinned, WitnessSignature};
 use crate::merkle::{compute_root, generate_consistency_proof, verify_consistency_proof};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -725,6 +725,9 @@ impl HelicalLedger {
         let mut has_base_node_anchor = false;
         let mut has_tsa_witness = false;
 
+        if opts.require_signatures && opts.trusted_witness_keys.is_empty() {
+            errors.push("require_signatures set with empty trusted_witness_keys".into());
+        }
         for v in &self.verifications {
             if v.entry_frontier.is_empty() {
                 errors.push(format!(
@@ -807,24 +810,20 @@ impl HelicalLedger {
 
             let mut rung_sig_ok = true;
             for sig in &v.signatures {
-                if !opts.trusted_witness_keys.is_empty() {
+                let sig_ok = if opts.require_signatures || !opts.trusted_witness_keys.is_empty() {
                     match opts.trusted_witness_keys.get(&sig.witness_id) {
-                        Some(pinned_hex)
-                            if pinned_hex.eq_ignore_ascii_case(&sig.public_key_hex) => {}
-                        _ => {
-                            rung_sig_ok = false;
-                            errors.push(format!(
-                                "verif rung {} untrusted witness key for {}",
-                                v.rung_seq, sig.witness_id
-                            ));
-                            continue;
+                        Some(pinned) => {
+                            verify_witness_signature_pinned(v.verif_id.as_bytes(), sig, pinned)
                         }
+                        None => false,
                     }
-                }
-                if !verify_witness_signature(v.verif_id.as_bytes(), sig) {
+                } else {
+                    verify_witness_signature(v.verif_id.as_bytes(), sig)
+                };
+                if !sig_ok {
                     rung_sig_ok = false;
                     errors.push(format!(
-                        "verif rung {} invalid {} signature by {}",
+                        "verif rung {} invalid or untrusted {} signature by {}",
                         v.rung_seq, sig.algorithm, sig.witness_id
                     ));
                 } else {
@@ -1094,16 +1093,27 @@ mod tests {
             })
             .ok();
         assert!(rung2.is_some());
+        let mut anchors = BTreeMap::new();
+        anchors.insert("witness-pq".into(), pq_key.public_hex.clone());
         if let (Some(ref r2), Some(ref ek)) = (rung2, ed_key) {
+            anchors.insert("witness-ed".into(), ek.public_hex.clone());
             if let Ok(sig) = ek.sign(r2.verif_id.as_bytes()) {
                 let _ = l.attach_signature(&r2.verif_id, sig);
             }
         }
 
-        let report = l.verify_helix(&HelixVerifyOptions {
+        let unanchored = l.verify_helix(&HelixVerifyOptions {
             max_unverified_pitch: Some(4),
             min_quorum: 3,
             trusted_witness_keys: BTreeMap::new(),
+            require_signatures: true,
+        });
+        assert!(!unanchored.valid, "empty trust anchors must deny");
+
+        let report = l.verify_helix(&HelixVerifyOptions {
+            max_unverified_pitch: Some(4),
+            min_quorum: 3,
+            trusted_witness_keys: anchors,
             require_signatures: true,
         });
         assert!(report.valid, "errors: {:?}", report.errors);

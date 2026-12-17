@@ -20,6 +20,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+fn ct_eq_hex(a_hex: &str, b_hex: &str) -> bool {
+    let (Some(a), Some(b)) = (decode_hex(a_hex.trim()), decode_hex(b_hex.trim())) else {
+        return false;
+    };
+    if a.is_empty() || a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
 /// 5-axis product-poset coordinates on the Coupled Double-Helix Dual-DAG.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelixCoords {
@@ -227,14 +241,13 @@ impl MemoryHelixLedger {
                 let Some(trusted_pub_hex) = trusted_witness_keys.get(&sig.witness_id) else {
                     continue;
                 };
-                if trusted_pub_hex != &sig.public_key_hex {
+                if !ct_eq_hex(trusted_pub_hex, &sig.public_key_hex) {
                     errors.push(format!("witness key mismatch for {}", sig.witness_id));
                     continue;
                 }
-                let (Some(pub_bytes), Some(sig_bytes)) = (
-                    decode_hex(&sig.public_key_hex),
-                    decode_hex(&sig.signature_hex),
-                ) else {
+                let (Some(pub_bytes), Some(sig_bytes)) =
+                    (decode_hex(trusted_pub_hex), decode_hex(&sig.signature_hex))
+                else {
                     errors.push(format!("malformed hex signature on {}", sig.witness_id));
                     continue;
                 };
@@ -495,12 +508,69 @@ pub fn anchor_store_to_helix(
     Ok(receipts)
 }
 
-/// Verify a [`MemoryHelixReceipt`] against its [`MemoryHelixLedger`], enforcing RFC 6962
-/// positional Merkle inclusion, Kahn union-graph acyclicity and dual ML-DSA-65 quorum (`DENY on miss`).
+/// Verify a [`MemoryHelixReceipt`] against its [`MemoryHelixLedger`] and caller-pinned
+/// `trusted_witness_keys`, enforcing RFC 6962 positional Merkle inclusion, rung root binding,
+/// Kahn union-graph acyclicity and dual ML-DSA-65 quorum (`DENY on miss`).
 pub fn verify_memory_helix_receipt(
     receipt: &MemoryHelixReceipt,
     ledger: &MemoryHelixLedger,
+    trusted_witness_keys: &BTreeMap<String, String>,
 ) -> Result<HelixVerifyReport, MemoryError> {
+    if trusted_witness_keys.len() < 2 {
+        return Err(MemoryError::Corrupt(String::from(
+            "receipt verification requires at least 2 trusted witness keys",
+        )));
+    }
+    if receipt.primary_witness_id.trim().is_empty()
+        || receipt.secondary_witness_id.trim().is_empty()
+        || receipt.primary_witness_id == receipt.secondary_witness_id
+    {
+        return Err(MemoryError::Corrupt(String::from(
+            "receipt must name two distinct non-empty witness IDs",
+        )));
+    }
+    let Some(pinned_primary) = trusted_witness_keys.get(&receipt.primary_witness_id) else {
+        return Err(MemoryError::Corrupt(format!(
+            "untrusted primary witness {}",
+            receipt.primary_witness_id
+        )));
+    };
+    let Some(pinned_secondary) = trusted_witness_keys.get(&receipt.secondary_witness_id) else {
+        return Err(MemoryError::Corrupt(format!(
+            "untrusted secondary witness {}",
+            receipt.secondary_witness_id
+        )));
+    };
+    if !ct_eq_hex(pinned_primary, &receipt.primary_public_key_hex) {
+        return Err(MemoryError::Corrupt(format!(
+            "primary witness key mismatch for {}",
+            receipt.primary_witness_id
+        )));
+    }
+    if !ct_eq_hex(pinned_secondary, &receipt.secondary_public_key_hex) {
+        return Err(MemoryError::Corrupt(format!(
+            "secondary witness key mismatch for {}",
+            receipt.secondary_witness_id
+        )));
+    }
+    let Some(rung) = ledger
+        .rungs
+        .iter()
+        .find(|r| r.verif_id == receipt.verif_vertex_id)
+    else {
+        return Err(MemoryError::Corrupt(format!(
+            "receipt verif_vertex_id {} not found in ledger",
+            receipt.verif_vertex_id
+        )));
+    };
+    if rung.merkle_root != receipt.verif_merkle_root
+        || (rung.covered_count as u64) != receipt.entry_tree_size
+    {
+        return Err(MemoryError::Corrupt(String::from(
+            "receipt merkle root or tree size does not match ledger rung",
+        )));
+    }
+
     let leaf_hash = merkle_leaf_hash(receipt.entry_vertex_id.as_bytes());
     let expected_root = decode_hex32(&receipt.verif_merkle_root)
         .ok_or_else(|| MemoryError::Corrupt(String::from("invalid verif_merkle_root hex")))?;
@@ -523,16 +593,7 @@ pub fn verify_memory_helix_receipt(
         )));
     }
 
-    let mut trusted = BTreeMap::new();
-    trusted.insert(
-        receipt.primary_witness_id.clone(),
-        receipt.primary_public_key_hex.clone(),
-    );
-    trusted.insert(
-        receipt.secondary_witness_id.clone(),
-        receipt.secondary_public_key_hex.clone(),
-    );
-    let report = ledger.verify_helix(2, &trusted);
+    let report = ledger.verify_helix(2, trusted_witness_keys);
     if !report.valid {
         return Err(MemoryError::Corrupt(format!(
             "Double-Helix ledger verification failed: {}",
@@ -563,8 +624,17 @@ pub fn anchor_store_ephemeral(
         recorded_at_unix,
         policy_scope_hash,
     )?;
+    let mut trusted = BTreeMap::new();
+    trusted.insert(
+        primary_key.witness_id.clone(),
+        primary_key.public_hex.clone(),
+    );
+    trusted.insert(
+        secondary_key.witness_id.clone(),
+        secondary_key.public_hex.clone(),
+    );
     for receipt in &receipts {
-        verify_memory_helix_receipt(receipt, &ledger)?;
+        verify_memory_helix_receipt(receipt, &ledger, &trusted)?;
     }
     Ok(receipts)
 }
@@ -620,16 +690,40 @@ mod tests {
             Some("sha256:abababababababababababababababababababababababababababababababab"),
         )
         .unwrap();
+        let mut trusted = BTreeMap::new();
+        trusted.insert(
+            primary_key.witness_id.clone(),
+            primary_key.public_hex.clone(),
+        );
+        trusted.insert(
+            secondary_key.witness_id.clone(),
+            secondary_key.public_hex.clone(),
+        );
         assert_eq!(receipts.len(), 2);
         for receipt in &receipts {
-            let report = verify_memory_helix_receipt(receipt, &ledger).unwrap();
+            let report = verify_memory_helix_receipt(receipt, &ledger, &trusted).unwrap();
             assert!(report.valid);
             assert!(report.acyclic_union);
             assert!(report.effective_quorum >= 2);
         }
 
+        // Empty or single-key trust set must fail.
+        assert!(verify_memory_helix_receipt(&receipts[0], &ledger, &BTreeMap::new()).is_err());
+        let mut one = BTreeMap::new();
+        one.insert(
+            primary_key.witness_id.clone(),
+            primary_key.public_hex.clone(),
+        );
+        assert!(verify_memory_helix_receipt(&receipts[0], &ledger, &one).is_err());
+
+        // Mismatched pinned key (even if receipt embeds attacker key) must fail.
+        let rogue = MemoryWitnessKey::generate("witness-pq-1");
+        let mut swapped = receipts[0].clone();
+        swapped.primary_public_key_hex = rogue.public_hex;
+        assert!(verify_memory_helix_receipt(&swapped, &ledger, &trusted).is_err());
+
         let mut forged = receipts[0].clone();
         forged.verif_merkle_root = String::from("00").repeat(32);
-        assert!(verify_memory_helix_receipt(&forged, &ledger).is_err());
+        assert!(verify_memory_helix_receipt(&forged, &ledger, &trusted).is_err());
     }
 }

@@ -268,7 +268,7 @@ class GapDslParser {
 
   constructor(
     private readonly tokens: Token[],
-    private readonly env: Record<string, unknown> | null,
+    private env: Record<string, unknown> | null,
   ) {}
 
   private peek(): Token {
@@ -306,6 +306,16 @@ class GapDslParser {
     let left = this.parseAnd();
     while (this.peek().kind === "op" && this.peek().text === "||") {
       this.next();
+      if (this.env !== null && left === true) {
+        const saved = this.env;
+        this.env = null;
+        try {
+          this.parseAnd();
+        } finally {
+          this.env = saved;
+        }
+        continue;
+      }
       const right = this.parseAnd();
       if (this.env !== null) {
         if (typeof left !== "boolean" || typeof right !== "boolean") {
@@ -321,6 +331,16 @@ class GapDslParser {
     let left = this.parseEquality();
     while (this.peek().kind === "op" && this.peek().text === "&&") {
       this.next();
+      if (this.env !== null && left === false) {
+        const saved = this.env;
+        this.env = null;
+        try {
+          this.parseEquality();
+        } finally {
+          this.env = saved;
+        }
+        continue;
+      }
       const right = this.parseEquality();
       if (this.env !== null) {
         if (typeof left !== "boolean" || typeof right !== "boolean") {
@@ -727,38 +747,55 @@ export function gapInstructionToPolicy(
         ? doc.metadata.version
         : "2.9.0";
 
-  const permissions = Array.isArray(doc.metadata.agent_permission)
-    ? doc.metadata.agent_permission.filter((p): p is string => typeof p === "string")
-    : [];
-
-  const capabilities =
-    permissions.length > 0
-      ? permissions.map((perm) => ({ tool: perm, scope: {} }))
-      : [{ tool: "*", scope: {} }];
-
-  const forbidden: Array<{ pattern: string; reason: string; severity: "hard" | "soft" }> = [];
-  if (isRecord(doc.pattern) && Array.isArray(doc.pattern.invariants)) {
-    for (const inv of doc.pattern.invariants) {
-      if (!isRecord(inv) || typeof inv.expr !== "string") continue;
-      const sev = inv.severity === "soft" ? "soft" : "hard";
-      if (
-        inv.expr.startsWith("cedar_effect_forbid_") ||
-        inv.expr.startsWith("rego_deny_")
-      ) {
-        forbidden.push({
-          pattern: inv.expr,
-          reason: typeof inv.description === "string" ? inv.description : inv.expr,
-          severity: sev,
+  const capabilities: Array<{ tool: string; scope: Record<string, string[]> }> = [];
+  if (Array.isArray(doc.metadata.agent_permission)) {
+    for (const entry of doc.metadata.agent_permission) {
+      if (typeof entry === "string") {
+        const tool = entry.trim();
+        if (tool.length > 0) {
+          capabilities.push({ tool, scope: {} });
+        }
+      } else if (isRecord(entry) && typeof entry.action === "string") {
+        const tool = entry.action.trim();
+        if (tool.length === 0) continue;
+        const agentId = typeof entry.agent_id === "string" ? entry.agent_id.trim() : "";
+        capabilities.push({
+          tool,
+          scope: agentId.length > 0 && agentId !== "*" ? { agent_ids: [agentId] } : {},
         });
       }
     }
   }
-  if (isRecord(doc.pattern) && Array.isArray(doc.pattern.constraints)) {
-    for (const c of doc.pattern.constraints) {
-      if (typeof c === "string" && c.startsWith("cedar:action:")) {
-        const actionName = c.slice("cedar:action:".length).trim();
-        if (actionName.length > 0 && permissions.length === 0) {
-          capabilities.push({ tool: actionName, scope: {} });
+  const hasExplicitPermissions = capabilities.length > 0;
+  const seenTools = new Set(capabilities.map((c) => c.tool));
+
+  const forbidden: Array<{ pattern: string; reason: string; severity: "hard" | "soft" }> = [];
+  const predicates: Array<{
+    expr: string;
+    effect: "permit" | "forbid" | "invariant";
+    severity: "hard" | "soft";
+    description?: string;
+  }> = [];
+  if (isRecord(doc.pattern) && Array.isArray(doc.pattern.invariants)) {
+    for (const inv of doc.pattern.invariants) {
+      if (!isRecord(inv) || typeof inv.expr !== "string") continue;
+      const lang = typeof inv.lang === "string" ? inv.lang : "gapdsl";
+      if (lang !== "gapdsl") continue;
+      const sev = inv.severity === "soft" ? "soft" : "hard";
+      const effect: "permit" | "forbid" | "invariant" =
+        inv.effect === "permit" ? "permit" : inv.effect === "forbid" ? "forbid" : "invariant";
+      predicates.push(
+        typeof inv.description === "string"
+          ? { expr: inv.expr, effect, severity: sev, description: inv.description }
+          : { expr: inv.expr, effect, severity: sev },
+      );
+      if (effect === "permit" && !hasExplicitPermissions && typeof inv.action === "string") {
+        for (const rawAct of inv.action.split(",")) {
+          const act = rawAct.trim();
+          if (act.length > 0 && !seenTools.has(act)) {
+            seenTools.add(act);
+            capabilities.push({ tool: act, scope: {} });
+          }
         }
       }
     }
@@ -770,6 +807,7 @@ export function gapInstructionToPolicy(
     capabilities,
     limits: {},
     forbidden,
+    predicates,
     session: {
       max_actions: options?.maxActions ?? 1000,
     },

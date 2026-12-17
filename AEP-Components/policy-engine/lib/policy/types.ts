@@ -67,7 +67,16 @@ export const IntentConfigSchema = z.object({
 export const IdentityConfigSchema = z.object({
   require_agent_identity: z.boolean().optional().default(false),
   trusted_public_keys: z.array(z.string()).optional().default([]),
+  max_signature_age_ms: z.number().positive().optional().default(300_000),
+  max_seen_nonces: z.number().int().positive().optional().default(4096),
 }).optional();
+
+export const PolicyPredicateSchema = z.object({
+  expr: z.string(),
+  effect: z.enum(["permit", "forbid", "invariant"]).optional().default("invariant"),
+  severity: z.enum(["hard", "soft"]).optional().default("hard"),
+  description: z.string().optional(),
+});
 
 export const QuantumConfigSchema = z.object({
   enabled: z.boolean().optional().default(false),
@@ -246,6 +255,7 @@ export const PolicySchema = z.object({
   gates: z.array(GateSchema).optional().default([]),
   evidence: EvidenceConfigSchema.prefault({}),
   forbidden: z.array(ForbiddenPatternSchema).optional().default([]),
+  predicates: z.array(PolicyPredicateSchema).optional().default([]),
   session: SessionConfigSchema,
   remediation: RemediationConfigSchema.optional(),
   covenant: z.string().optional(),
@@ -270,6 +280,7 @@ export type Capability = z.infer<typeof CapabilitySchema>;
 export type Limits = z.infer<typeof LimitsSchema>;
 export type Gate = z.infer<typeof GateSchema>;
 export type ForbiddenPattern = z.infer<typeof ForbiddenPatternSchema>;
+export type PolicyPredicate = z.infer<typeof PolicyPredicateSchema>;
 export type EscalationRule = z.infer<typeof EscalationRuleSchema>;
 export type SessionConfig = z.infer<typeof SessionConfigSchema>;
 export type EvidenceConfig = z.infer<typeof EvidenceConfigSchema>;
@@ -299,8 +310,12 @@ export interface AgentAction {
   agentId?: string;
   /** PEM or raw public key material when identity.require_agent_identity */
   publicKey?: string;
-  /** Detached signature (base64) over canonical tool+input */
+  /** Detached signature (base64) over canonical action envelope */
   signature?: string;
+  /** Unique per-action replay-protection nonce when identity.require_agent_identity */
+  nonce?: string;
+  /** Session identifier bound into canonical action signature */
+  sessionId?: string;
 }
 
 export interface Verdict {

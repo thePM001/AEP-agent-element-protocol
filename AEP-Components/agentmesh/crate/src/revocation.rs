@@ -98,14 +98,17 @@ pub fn crl_pem_path(data_dir: &Path) -> PathBuf {
 
 pub fn load_revocation_store(data_dir: &Path) -> Result<RevocationStore, TlsIdentityError> {
     let path = revocation_store_path(data_dir);
-    if !path.exists() {
-        return Ok(RevocationStore {
-            version: 1,
-            crl_number: 0,
-            entries: Vec::new(),
-        });
-    }
-    let raw = fs::read_to_string(&path)?;
+    let raw = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RevocationStore {
+                version: 1,
+                crl_number: 0,
+                entries: Vec::new(),
+            });
+        }
+        Err(e) => return Err(TlsIdentityError::Io(e)),
+    };
     serde_json::from_str::<RevocationStore>(&raw)
         .map_err(|e| TlsIdentityError::Other(format!("invalid revocation store: {e}")))
 }

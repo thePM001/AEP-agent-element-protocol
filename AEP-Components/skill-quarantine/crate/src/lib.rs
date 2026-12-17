@@ -7,7 +7,7 @@
 //! SHA-256 digest, and any byte mutation forces immediate re-quarantine and DENY.
 
 use aep_evidence_ledger::{
-    canonical_json_string, sha256_prefixed, verify_witness_signature, Ed25519WitnessKey,
+    canonical_json_string, sha256_prefixed, verify_witness_signature_pinned, Ed25519WitnessKey,
     EntryAppendInput, HelicalLedger, WitnessSignature,
 };
 use aep_gap::GapChecker;
@@ -35,6 +35,8 @@ pub enum QuarantineError {
     DigestMismatch { expected: String, actual: String },
     #[error("DENY: invalid operator Keep intent signature: {0}")]
     InvalidOperatorSignature(String),
+    #[error("DENY: untrusted operator DID '{0}' (no pinned public key)")]
+    UntrustedOperator(String),
     #[error("DENY: proposal '{0}' is already rejected and purged")]
     AlreadyRejected(String),
     #[error("DENY: evidence ledger error: {0}")]
@@ -140,6 +142,7 @@ pub fn sign_keep_approval(
 /// Cryptographic quarantine store and Admit Gate hook for agent-authored skills.
 pub struct QuarantineGate {
     records: BTreeMap<String, QuarantineRecord>,
+    trusted_operators: BTreeMap<String, String>,
     ledger: HelicalLedger,
 }
 
@@ -149,8 +152,38 @@ impl QuarantineGate {
             .map_err(|e| QuarantineError::EvidenceLedger(e.to_string()))?;
         Ok(Self {
             records: BTreeMap::new(),
+            trusted_operators: BTreeMap::new(),
             ledger,
         })
+    }
+
+    pub fn with_trusted_operator(
+        mut self,
+        operator_did: impl Into<String>,
+        public_key_hex: impl Into<String>,
+    ) -> Self {
+        self.register_trusted_operator(operator_did, public_key_hex);
+        self
+    }
+
+    pub fn register_trusted_operator(
+        &mut self,
+        operator_did: impl Into<String>,
+        public_key_hex: impl Into<String>,
+    ) {
+        let did = operator_did.into().trim().to_string();
+        let pk = public_key_hex.into().trim().to_string();
+        if !did.is_empty() && !pk.is_empty() {
+            self.trusted_operators.insert(did, pk);
+        }
+    }
+
+    pub fn revoke_trusted_operator(&mut self, operator_did: &str) -> bool {
+        self.trusted_operators.remove(operator_did.trim()).is_some()
+    }
+
+    pub fn trusted_operators(&self) -> &BTreeMap<String, String> {
+        &self.trusted_operators
     }
 
     pub fn ledger(&self) -> &HelicalLedger {
@@ -268,6 +301,14 @@ impl QuarantineGate {
                 actual: actual_digest,
             });
         }
+        let Some(pinned_pk) = self.trusted_operators.get(operator_did.trim()) else {
+            return Err(QuarantineError::UntrustedOperator(operator_did.to_string()));
+        };
+        if signature.witness_id.trim() != operator_did.trim() {
+            return Err(QuarantineError::InvalidOperatorSignature(String::from(
+                "signature witness_id does not match operator_did",
+            )));
+        }
         let msg = keep_signing_message(
             proposal_id,
             existing.artifact_kind,
@@ -275,9 +316,9 @@ impl QuarantineGate {
             operator_did,
             intent_id,
         );
-        if !verify_witness_signature(&msg, &signature) {
+        if !verify_witness_signature_pinned(&msg, &signature, pinned_pk) {
             return Err(QuarantineError::InvalidOperatorSignature(String::from(
-                "Ed25519 signature verification failed",
+                "pinned operator signature verification failed",
             )));
         }
 
@@ -445,6 +486,26 @@ impl QuarantineGate {
                         &ts,
                     );
                 }
+                let Some(pinned_pk) = self
+                    .trusted_operators
+                    .get(approval.operator_did.trim())
+                    .cloned()
+                else {
+                    return self.re_quarantine_and_deny(
+                        proposal_id,
+                        &observed,
+                        "deny.untrusted_operator_re_quarantined",
+                        &ts,
+                    );
+                };
+                if approval.signature.witness_id.trim() != approval.operator_did.trim() {
+                    return self.re_quarantine_and_deny(
+                        proposal_id,
+                        &observed,
+                        "deny.witness_id_mismatch_re_quarantined",
+                        &ts,
+                    );
+                }
                 let msg = keep_signing_message(
                     proposal_id,
                     existing.artifact_kind,
@@ -452,7 +513,7 @@ impl QuarantineGate {
                     &approval.operator_did,
                     &approval.intent_id,
                 );
-                if !verify_witness_signature(&msg, &approval.signature) {
+                if !verify_witness_signature_pinned(&msg, &approval.signature, &pinned_pk) {
                     return self.re_quarantine_and_deny(
                         proposal_id,
                         &observed,
@@ -572,7 +633,7 @@ types:
             Err(e) => panic!("op key: {e}"),
         };
         let mut gate = match QuarantineGate::new("sess-quar-1") {
-            Ok(g) => g,
+            Ok(g) => g.with_trusted_operator("did:aep:operator-1", &op_key.public_hex),
             Err(e) => panic!("gate init: {e}"),
         };
         let bytes = sample_gap_skill();
@@ -701,5 +762,100 @@ types:
         };
         assert!(!verdict.allow);
         assert_eq!(verdict.reason, "deny.rejected_and_purged");
+    }
+
+    #[test]
+    fn aep_sec_040_self_signed_keep_and_revoked_operator_denied() {
+        let fault = std::env::var("AEP_SEC040_FAULT").as_deref() == Ok("1");
+        let trusted = match Ed25519WitnessKey::generate("did:aep:operator-trusted") {
+            Ok(k) => k,
+            Err(e) => panic!("trusted key: {e}"),
+        };
+        let rogue = match Ed25519WitnessKey::generate("did:aep:operator-trusted") {
+            Ok(k) => k,
+            Err(e) => panic!("rogue key: {e}"),
+        };
+        let mut gate = match QuarantineGate::new("sess-sec040") {
+            Ok(g) => g,
+            Err(e) => panic!("gate: {e}"),
+        };
+        let bytes = b"\0asm\x01\x00\x00\x00".to_vec();
+        let rec = match gate.propose(
+            "wall-040",
+            "agent-x",
+            ArtifactKind::WasmPolicyWall,
+            bytes.clone(),
+            "2026-12-17T00:00:00Z",
+        ) {
+            Ok(r) => r,
+            Err(e) => panic!("propose: {e}"),
+        };
+        let rogue_sig = match sign_keep_approval(
+            &rogue,
+            "wall-040",
+            ArtifactKind::WasmPolicyWall,
+            &rec.sha256_digest,
+            "did:aep:operator-trusted",
+            "intent-rogue",
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("sign rogue: {e}"),
+        };
+        // Empty trust store denies self-signed keep.
+        let empty_denied = gate
+            .keep(
+                "wall-040",
+                "did:aep:operator-trusted",
+                "intent-rogue",
+                &rec.sha256_digest,
+                rogue_sig.clone(),
+                "2026-12-17T00:00:01Z",
+            )
+            .is_err();
+        assert_eq!(empty_denied, !fault);
+
+        // Pinning trusted key still denies rogue key claiming the same DID.
+        gate.register_trusted_operator("did:aep:operator-trusted", &trusted.public_hex);
+        let rogue_denied = gate
+            .keep(
+                "wall-040",
+                "did:aep:operator-trusted",
+                "intent-rogue",
+                &rec.sha256_digest,
+                rogue_sig,
+                "2026-12-17T00:00:02Z",
+            )
+            .is_err();
+        assert!(rogue_denied);
+
+        // Trusted signature succeeds, then revoking operator forces re-quarantine on admit.
+        let ok_sig = match sign_keep_approval(
+            &trusted,
+            "wall-040",
+            ArtifactKind::WasmPolicyWall,
+            &rec.sha256_digest,
+            "did:aep:operator-trusted",
+            "intent-ok",
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("sign ok: {e}"),
+        };
+        assert!(gate
+            .keep(
+                "wall-040",
+                "did:aep:operator-trusted",
+                "intent-ok",
+                &rec.sha256_digest,
+                ok_sig,
+                "2026-12-17T00:00:03Z",
+            )
+            .is_ok());
+        assert!(gate.revoke_trusted_operator("did:aep:operator-trusted"));
+        let post_revoke = match gate.admit_execution("wall-040", &bytes, "2026-12-17T00:00:04Z") {
+            Ok(v) => v,
+            Err(e) => panic!("admit post revoke: {e}"),
+        };
+        assert!(!post_revoke.allow);
+        assert_eq!(post_revoke.reason, "deny.untrusted_operator_re_quarantined");
     }
 }

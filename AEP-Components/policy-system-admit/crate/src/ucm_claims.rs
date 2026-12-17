@@ -314,6 +314,10 @@ fn receipt_has_input_operation(receipt: &Value) -> bool {
 }
 
 pub fn findings(event: &Value, wrap: &str) -> Vec<Finding> {
+    findings_for_profile(event, wrap, profile())
+}
+
+pub fn findings_for_profile(event: &Value, wrap: &str, prof: Profile) -> Vec<Finding> {
     let Some(holder) = container(event) else {
         return Vec::new();
     };
@@ -411,14 +415,24 @@ pub fn findings(event: &Value, wrap: &str) -> Vec<Finding> {
             ));
         }
         let receipt_session = non_empty_str(receipt.get("session_id"));
-        if expected_session != receipt_session {
+        if prof == Profile::Strict && (expected_session.is_none() || receipt_session.is_none()) {
+            out.push(Finding::Invalid(
+                ptr.clone(),
+                "receipt_session_binding_required".into(),
+            ));
+        } else if expected_session != receipt_session {
             out.push(Finding::Invalid(
                 ptr.clone(),
                 "receipt_session_mismatch".into(),
             ));
         }
         let receipt_manifest = non_empty_str(receipt.get("manifest_digest"));
-        if expected_manifest != receipt_manifest {
+        if prof == Profile::Strict && (expected_manifest.is_none() || receipt_manifest.is_none()) {
+            out.push(Finding::Invalid(
+                ptr.clone(),
+                "receipt_manifest_binding_required".into(),
+            ));
+        } else if expected_manifest != receipt_manifest {
             out.push(Finding::Invalid(
                 ptr.clone(),
                 "receipt_manifest_mismatch".into(),
@@ -443,7 +457,7 @@ pub fn wall_closed(slug: &str, event: &Value, wrap: &str) -> bool {
     if p == Profile::Off {
         return false;
     }
-    let hits: Vec<Finding> = findings(event, wrap)
+    let hits: Vec<Finding> = findings_for_profile(event, wrap, p)
         .into_iter()
         .filter(|f| f.slug() == slug)
         .collect();

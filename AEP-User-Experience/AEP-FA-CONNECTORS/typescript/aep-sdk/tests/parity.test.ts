@@ -1,8 +1,10 @@
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   AxHttpTransport,
   CartridgeDockTransport,
   computeIdempotencyKey,
+  computeLeaseSealSha256,
   computeMerkleRoot,
   createInMemoryAxExchange,
   type DockedLeaseInfo,
@@ -14,6 +16,7 @@ import {
   RUNSPACES_CARTRIDGE_SKU,
   RunspaceSdkError,
   type RunspaceTransport,
+  signLeaseEd25519,
   SimulatedDockedCartridge,
   validateUcbVerbArgs,
   verifyReceiptBundle,
@@ -114,19 +117,27 @@ async function runProductWorkflow(transport: RunspaceTransport): Promise<Workflo
   };
 }
 
-function validLease(nowUnix: number): DockedLeaseInfo {
-  return {
-    sku_id: RUNSPACES_CARTRIDGE_SKU,
-    licence_id: "lic-parity-01",
-    node_did: "did:aep:node-parity-1",
-    seat_slot: 1,
-    max_active_nodes: 4,
-    not_before_unix: nowUnix - 60,
-    not_after_unix: nowUnix + 30 * 24 * 60 * 60,
-    revoked: false,
-    biscuit_seal_sha256: "a".repeat(64),
-    forensic_table_bytes: REQUIRED_FORENSIC_TABLE_BYTES,
-  };
+function makeIssuer(): { privateKey: KeyObject; pubHex: string } {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pubHex = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  return { privateKey, pubHex };
+}
+
+function validLease(nowUnix: number, privateKey: KeyObject): DockedLeaseInfo {
+  return signLeaseEd25519(
+    {
+      sku_id: RUNSPACES_CARTRIDGE_SKU,
+      licence_id: "lic-parity-01",
+      node_did: "did:aep:node-parity-1",
+      seat_slot: 1,
+      max_active_nodes: 4,
+      not_before_unix: nowUnix - 60,
+      not_after_unix: nowUnix + 30 * 24 * 60 * 60,
+      revoked: false,
+      forensic_table_bytes: REQUIRED_FORENSIC_TABLE_BYTES,
+    },
+    privateKey,
+  );
 }
 
 describe("@aep/sdk dual-backend parity and entitlement enforcement", () => {
@@ -143,8 +154,12 @@ describe("@aep/sdk dual-backend parity and entitlement enforcement", () => {
       "streamable-http-mcp",
       createInMemoryAxExchange(),
     );
-    const dockTransport = new CartridgeDockTransport("did:aep:node-parity-1", nowUnix);
-    dockTransport.mount(validLease(nowUnix), new SimulatedDockedCartridge());
+    const issuer = makeIssuer();
+    const dockTransport = new CartridgeDockTransport("did:aep:node-parity-1", {
+      clock: () => nowUnix,
+      trustedIssuerPublicKeysHex: [issuer.pubHex],
+    });
+    dockTransport.mount(validLease(nowUnix, issuer.privateKey), new SimulatedDockedCartridge());
 
     const restSnap = await runProductWorkflow(restTransport);
     const mcpSnap = await runProductWorkflow(mcpTransport);
@@ -167,21 +182,34 @@ describe("@aep/sdk dual-backend parity and entitlement enforcement", () => {
       manifest_gaplune: "edition: aep29",
     };
 
-    const unlicensed = new CartridgeDockTransport("did:aep:node-1", nowUnix);
+    const issuer = makeIssuer();
+    const unlicensed = new CartridgeDockTransport("did:aep:node-1", {
+      clock: () => nowUnix,
+      trustedIssuerPublicKeysHex: [issuer.pubHex],
+    });
     await expect(openRunspace(unlicensed, req)).rejects.toMatchObject({
       name: "RunspaceSdkError",
       code: ENTITLEMENT_REQUIRED_CODE,
     });
 
-    const expired = new CartridgeDockTransport("did:aep:node-parity-1", nowUnix + 31 * 24 * 60 * 60);
-    expired.mount(validLease(nowUnix), new SimulatedDockedCartridge());
+    const expired = new CartridgeDockTransport("did:aep:node-parity-1", {
+      clock: () => nowUnix + 31 * 24 * 60 * 60,
+      trustedIssuerPublicKeysHex: [issuer.pubHex],
+    });
+    expired.mount(validLease(nowUnix, issuer.privateKey), new SimulatedDockedCartridge());
     await expect(openRunspace(expired, req)).rejects.toMatchObject({
       name: "RunspaceSdkError",
       code: ENTITLEMENT_REQUIRED_CODE,
     });
 
-    const revoked = new CartridgeDockTransport("did:aep:node-parity-1", nowUnix);
-    revoked.mount({ ...validLease(nowUnix), revoked: true }, new SimulatedDockedCartridge());
+    const revoked = new CartridgeDockTransport("did:aep:node-parity-1", {
+      clock: () => nowUnix,
+      trustedIssuerPublicKeysHex: [issuer.pubHex],
+    });
+    revoked.mount(
+      { ...validLease(nowUnix, issuer.privateKey), revoked: true },
+      new SimulatedDockedCartridge(),
+    );
     await expect(openRunspace(revoked, req)).rejects.toMatchObject({
       name: "RunspaceSdkError",
       code: ENTITLEMENT_REQUIRED_CODE,
@@ -217,5 +245,59 @@ describe("@aep/sdk dual-backend parity and entitlement enforcement", () => {
     ).toThrow(RunspaceSdkError);
 
     expect(() => validateUcbVerbArgs("http_get_scoped", {})).toThrow(RunspaceSdkError);
+  });
+
+  it("AEP-SEC-040 denies dummy 64-hex seal, advancing clock expiry and traversal session_id", async () => {
+    const fault = process.env["AEP_SEC040_FAULT"] === "1";
+    let clockNow = 1_796_500_000;
+    const issuer = makeIssuer();
+    const dock = new CartridgeDockTransport("did:aep:node-parity-1", {
+      clock: () => clockNow,
+      trustedIssuerPublicKeysHex: [issuer.pubHex],
+    });
+    const signed = validLease(clockNow, issuer.privateKey);
+    dock.mount(
+      { ...signed, biscuit_seal_sha256: "a".repeat(64), biscuit_signature_hex: "b".repeat(128) },
+      new SimulatedDockedCartridge(),
+    );
+    const req = {
+      session_id: "sess-sec-040",
+      actor_id: "agent-1",
+      initial_state: "ready",
+      manifest_gaplune: "edition: aep29",
+    };
+    let dummyAllowed: boolean;
+    try {
+      await openRunspace(dock, req);
+      dummyAllowed = true;
+    } catch {
+      dummyAllowed = false;
+    }
+    expect(dummyAllowed).toBe(fault);
+
+    dock.mount(signed, new SimulatedDockedCartridge());
+    await expect(
+      openRunspace(dock, { ...req, session_id: "../other" }),
+    ).rejects.toMatchObject({ code: "aep.runspace.invalid_request" });
+    const handle = await openRunspace(dock, req);
+    clockNow += 31 * 24 * 60 * 60;
+    await expect(handle.projectCapabilities()).rejects.toMatchObject({
+      code: ENTITLEMENT_REQUIRED_CODE,
+    });
+  });
+
+  it("matches canonical lease SHA-256 vector shared with Rust SDK and Cartridge Dock", () => {
+    const digest = computeLeaseSealSha256({
+      sku_id: RUNSPACES_CARTRIDGE_SKU,
+      licence_id: "lic-vec-01",
+      node_did: "did:aep:node-vec-1",
+      seat_slot: 1,
+      max_active_nodes: 4,
+      not_before_unix: 1_796_500_000,
+      not_after_unix: 1_799_092_000,
+      revoked: false,
+      forensic_table_bytes: REQUIRED_FORENSIC_TABLE_BYTES,
+    });
+    expect(digest).toBe("b3bf38fc533202a0014b9f520bf5a33ad6b76fff968ec796c52f667ba6a4ef51");
   });
 });

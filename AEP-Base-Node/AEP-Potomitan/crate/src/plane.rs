@@ -1,14 +1,18 @@
 //! POTOMITAN mesh packet plane: inject, forward and deliver.
 
-use crate::packet::{hop_limit_allows_forward, MeshPacket, PacketError};
+use crate::packet::{hop_limit_allows_forward, MeshPacket, PacketError, PACKET_VERSION_SEALED};
 use crate::peer::MeshPeer;
 use crate::routing::RoutingTable;
-use crate::transport::MeshTransport;
+use crate::transport::{datagram_target, MeshTransport};
 use crate::PlaneProof;
 use aep_lattice_crypto::SignKeypair;
 use std::collections::{BTreeMap, BTreeSet};
+use zeroize::Zeroize;
 
 pub use crate::transport::PlaneError;
+
+/// Maximum distinct registered-peer replay windows tracked concurrently.
+pub const MAX_REPLAY_PEERS: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForwardOutcome {
@@ -73,6 +77,10 @@ pub struct MeshPacketPlane<T: MeshTransport> {
     signer: Option<SignKeypair>,
     /// Registered peer ML-DSA-65 public keys keyed by peer `node_id`.
     peer_keys: BTreeMap<String, Vec<u8>>,
+    /// Per-peer AES-256-GCM keys keyed by peer `node_id`.
+    peer_aead_keys: BTreeMap<String, [u8; 32]>,
+    /// Optional shared mesh AES-256-GCM key used when no per-peer key is configured.
+    network_key: Option<[u8; 32]>,
     /// Per-source replay windows blocking duplicate or stale sequence numbers.
     replay: BTreeMap<String, ReplayWindow>,
     /// Endpoints of known peers whose ML-DSA-65 signatures this plane cryptographically verified.
@@ -85,6 +93,17 @@ pub struct MeshPacketPlane<T: MeshTransport> {
     dropped_replay: u64,
 }
 
+impl<T: MeshTransport> Drop for MeshPacketPlane<T> {
+    fn drop(&mut self) {
+        for key in self.peer_aead_keys.values_mut() {
+            key.zeroize();
+        }
+        if let Some(ref mut key) = self.network_key {
+            key.zeroize();
+        }
+    }
+}
+
 impl<T: MeshTransport> MeshPacketPlane<T> {
     pub fn new(local_node_id: String, transport: T, routing: RoutingTable) -> Self {
         Self {
@@ -95,6 +114,8 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
             inbox: Vec::new(),
             signer: None,
             peer_keys: BTreeMap::new(),
+            peer_aead_keys: BTreeMap::new(),
+            network_key: None,
             replay: BTreeMap::new(),
             proven_senders: BTreeSet::new(),
             dropped_unknown_sender: 0,
@@ -112,6 +133,38 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
     /// Replace the local ML-DSA-65 signing keypair on an already-bound plane.
     pub fn set_signer(&mut self, signer: SignKeypair) {
         self.signer = Some(signer);
+    }
+
+    /// Attach a per-peer AES-256-GCM key for end-to-end sealed v3 payloads.
+    pub fn with_peer_aead_key(mut self, peer_id: impl Into<String>, key: [u8; 32]) -> Self {
+        self.set_peer_aead_key(peer_id, key);
+        self
+    }
+
+    /// Insert or replace a per-peer AES-256-GCM key on an already-bound plane.
+    pub fn set_peer_aead_key(&mut self, peer_id: impl Into<String>, key: [u8; 32]) {
+        if let Some(mut old) = self.peer_aead_keys.insert(peer_id.into(), key) {
+            old.zeroize();
+        }
+    }
+
+    /// Attach a shared mesh AES-256-GCM key for end-to-end sealed v3 payloads.
+    pub fn with_network_key(mut self, key: [u8; 32]) -> Self {
+        self.set_network_key(key);
+        self
+    }
+
+    /// Replace the shared mesh AES-256-GCM key on an already-bound plane.
+    pub fn set_network_key(&mut self, key: [u8; 32]) {
+        if let Some(mut old) = self.network_key.replace(key) {
+            old.zeroize();
+        }
+    }
+
+    fn aead_key_for(&self, peer_id: &str) -> Option<&[u8; 32]> {
+        self.peer_aead_keys
+            .get(peer_id)
+            .or(self.network_key.as_ref())
     }
 
     /// Register a peer's ML-DSA-65 public key (raw bytes) for inbound signature verification.
@@ -168,12 +221,19 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
     }
 
     pub fn send(&mut self, dst: &str, payload: Vec<u8>) -> Result<u64, PlaneError> {
+        let signer = self.signer.as_ref().ok_or_else(|| {
+            PlaneError::Packet("unauthenticated: signer and AEAD key required".into())
+        })?;
         let mut pkt = MeshPacket::new(self.local_node_id.clone(), dst, payload)?;
         pkt.seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        if let Some(ref signer) = self.signer {
-            pkt.sign_with(signer)?;
+        if dst != self.local_node_id {
+            let key = *self.aead_key_for(dst).ok_or_else(|| {
+                PlaneError::Packet("unauthenticated: signer and AEAD key required".into())
+            })?;
+            pkt.seal_aead(&key)?;
         }
+        pkt.sign_with(signer)?;
         let seq = pkt.seq;
         if dst == self.local_node_id {
             self.inbox.push(pkt);
@@ -183,9 +243,9 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
         Ok(seq)
     }
 
-    /// Next packet for this node. Enforces known peer endpoint, ML-DSA-65 signature
-    /// verification against registered peer public keys and a 64-slot replay window.
-    /// Only cryptographically verified ML-DSA-65 peers increment `proven_peers`.
+    /// Next packet for this node. Enforces known peer endpoint, sealed v3 AEAD payloads,
+    /// ML-DSA-65 signature verification against registered peer public keys, reverse-path
+    /// endpoint binding and a bounded 64-slot replay window per registered source.
     pub fn poll(&mut self) -> Result<Option<MeshPacket>, PlaneError> {
         if !self.inbox.is_empty() {
             return Ok(Some(self.inbox.remove(0)));
@@ -197,15 +257,38 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
                     self.dropped_unknown_sender = self.dropped_unknown_sender.saturating_add(1);
                     return Ok(None);
                 }
-                let pkt = MeshPacket::decode(&bytes)?;
-                let mut crypto_verified = false;
-                if let Some(pk) = self.peer_keys.get(&pkt.src) {
-                    if !pkt.verify_with(pk) {
-                        self.dropped_unauthenticated =
-                            self.dropped_unauthenticated.saturating_add(1);
+                let Ok(mut pkt) = MeshPacket::decode(&bytes) else {
+                    self.dropped_unauthenticated = self.dropped_unauthenticated.saturating_add(1);
+                    return Ok(None);
+                };
+                if pkt.version != PACKET_VERSION_SEALED {
+                    self.dropped_unauthenticated = self.dropped_unauthenticated.saturating_add(1);
+                    return Ok(None);
+                }
+                let Some(pk) = self.peer_keys.get(&pkt.src) else {
+                    self.dropped_unauthenticated = self.dropped_unauthenticated.saturating_add(1);
+                    return Ok(None);
+                };
+                if !pkt.verify_with(pk) {
+                    self.dropped_unauthenticated = self.dropped_unauthenticated.saturating_add(1);
+                    return Ok(None);
+                }
+                let expected_via = self
+                    .routing
+                    .route_to(&pkt.src)
+                    .and_then(|r| datagram_target(&r.via_endpoint).ok());
+                let actual_from = datagram_target(&from).ok();
+                if expected_via.is_none() || expected_via != actual_from {
+                    self.dropped_unauthenticated = self.dropped_unauthenticated.saturating_add(1);
+                    return Ok(None);
+                }
+                if !self.replay.contains_key(&pkt.src) && self.replay.len() >= MAX_REPLAY_PEERS {
+                    let keys = &self.peer_keys;
+                    self.replay.retain(|id, _| keys.contains_key(id));
+                    if self.replay.len() >= MAX_REPLAY_PEERS {
+                        self.dropped_replay = self.dropped_replay.saturating_add(1);
                         return Ok(None);
                     }
-                    crypto_verified = true;
                 }
                 if !self
                     .replay
@@ -216,10 +299,20 @@ impl<T: MeshTransport> MeshPacketPlane<T> {
                     self.dropped_replay = self.dropped_replay.saturating_add(1);
                     return Ok(None);
                 }
-                let outcome = self.ingest(pkt)?;
-                if crypto_verified {
-                    self.proven_senders.insert(from);
+                if pkt.dst == self.local_node_id {
+                    let Some(key) = self.aead_key_for(&pkt.src).copied() else {
+                        self.dropped_unauthenticated =
+                            self.dropped_unauthenticated.saturating_add(1);
+                        return Ok(None);
+                    };
+                    if pkt.open_aead(&key).is_err() {
+                        self.dropped_unauthenticated =
+                            self.dropped_unauthenticated.saturating_add(1);
+                        return Ok(None);
+                    }
                 }
+                let outcome = self.ingest(pkt)?;
+                self.proven_senders.insert(from);
                 match outcome {
                     ForwardOutcome::DeliveredLocal => Ok(self.inbox.pop()),
                     ForwardOutcome::DroppedHopLimit => Ok(None),
@@ -283,21 +376,30 @@ mod tests {
         }
     }
 
+    const TEST_KEY: [u8; 32] = [7u8; 32];
+
     #[test]
     fn memory_plane_delivers_between_two_nodes() {
         let fabric = MemoryFabric::new();
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
+        let mut peer_a = peer("a");
+        peer_a.public_key_hex = Some(hex::encode(&kp_a.public));
         let peers_a = vec![peer("b")];
-        let peers_b = vec![peer("a")];
+        let peers_b = vec![peer_a.clone()];
         let mut a = MeshPacketPlane::new(
             "a".into(),
             MemoryTransport::bind(fabric.clone(), "a"),
             RoutingTable::rebuild_from_peers(&peers_a),
-        );
+        )
+        .with_signer(kp_a)
+        .with_network_key(TEST_KEY);
         let mut b = MeshPacketPlane::new(
             "b".into(),
             MemoryTransport::bind(fabric, "b"),
             RoutingTable::rebuild_from_peers(&peers_b),
-        );
+        )
+        .with_network_key(TEST_KEY);
+        b.register_peers(&[peer_a]);
         let seq = a.send("b", b"ping".to_vec()).expect("send");
         assert!(seq >= 1);
         let got = b.poll().expect("poll").expect("pkt");
@@ -342,12 +444,14 @@ mod tests {
             MemoryTransport::bind(fabric.clone(), "a"),
             RoutingTable::rebuild_from_peers(&[peer("b")]),
         )
-        .with_signer(kp_a);
+        .with_signer(kp_a)
+        .with_network_key(TEST_KEY);
         let mut b = MeshPacketPlane::new(
             "b".into(),
             MemoryTransport::bind(fabric, "b"),
             RoutingTable::rebuild_from_peers(&[peer_a.clone()]),
-        );
+        )
+        .with_network_key(TEST_KEY);
         b.register_peers(&[peer_a]);
         let before = b.proof();
         assert!(before.bound);
@@ -367,7 +471,7 @@ mod tests {
         let kp_a = aep_lattice_crypto::generate_sign_keypair();
         let kp_evil = aep_lattice_crypto::generate_sign_keypair();
 
-        // 1. Unsigned packet from known endpoint never counts as authenticated.
+        // 1. Unkeyed plane refuses send; raw unsigned v1 from known endpoint is dropped.
         let mut raw_a = MeshPacketPlane::new(
             "a".into(),
             MemoryTransport::bind(fabric.clone(), "a"),
@@ -378,14 +482,21 @@ mod tests {
             MemoryTransport::bind(fabric.clone(), "b"),
             RoutingTable::rebuild_from_peers(&[peer("a")]),
         );
-        raw_a.send("b", b"unsigned".to_vec()).expect("send");
-        let _ = b_unkeyed.poll().expect("poll");
+        assert!(raw_a.send("b", b"unsigned".to_vec()).is_err());
+        let mut wire_v1 = MeshPacket::new("a", "b", b"unsigned".to_vec()).expect("pkt");
+        wire_v1.seq = 1;
+        raw_a
+            .transport
+            .send_datagram("mem://b", &wire_v1.encode().expect("enc"))
+            .expect("send raw v1");
+        assert!(b_unkeyed.poll().expect("poll").is_none());
+        assert_eq!(b_unkeyed.dropped_unauthenticated(), 1);
         assert!(
             !b_unkeyed.proof().authenticated(),
             "unsigned UDP source match must never report authenticated"
         );
 
-        // 2. Registered peer key refuses forged signatures and replayed sequence numbers.
+        // 2. Registered peer key refuses unencrypted v2, forged signatures and replays.
         let fabric2 = MemoryFabric::new();
         let mut peer_a = peer("a");
         peer_a.public_key_hex = Some(hex::encode(&kp_a.public));
@@ -393,22 +504,34 @@ mod tests {
             "b".into(),
             MemoryTransport::bind(fabric2.clone(), "b"),
             RoutingTable::rebuild_from_peers(&[peer_a.clone()]),
-        );
+        )
+        .with_network_key(TEST_KEY);
         b_strict.register_peers(&[peer_a]);
 
         let mut spoof = MemoryTransport::bind(fabric2.clone(), "a");
+        let mut clear_v2 = MeshPacket::new("a", "b", b"clear".to_vec()).expect("pkt");
+        clear_v2.seq = 1;
+        clear_v2.sign_with(&kp_a).expect("sign v2");
+        spoof
+            .send_datagram("mem://b", &clear_v2.encode().expect("enc"))
+            .expect("send v2");
+        assert!(b_strict.poll().expect("poll").is_none());
+        assert_eq!(b_strict.dropped_unauthenticated(), 1);
+
         let mut forged = MeshPacket::new("a", "b", b"forged".to_vec()).expect("pkt");
         forged.seq = 1;
+        forged.seal_aead(&TEST_KEY).expect("seal");
         forged.sign_with(&kp_evil).expect("sign evil");
         spoof
             .send_datagram("mem://b", &forged.encode().expect("enc"))
             .expect("send forged");
         assert!(b_strict.poll().expect("poll").is_none());
-        assert_eq!(b_strict.dropped_unauthenticated(), 1);
+        assert_eq!(b_strict.dropped_unauthenticated(), 2);
         assert!(!b_strict.proof().authenticated());
 
         let mut valid = MeshPacket::new("a", "b", b"legit".to_vec()).expect("pkt");
         valid.seq = 2;
+        valid.seal_aead(&TEST_KEY).expect("seal");
         valid.sign_with(&kp_a).expect("sign a");
         let wire = valid.encode().expect("enc");
         spoof.send_datagram("mem://b", &wire).expect("send legit");
@@ -427,11 +550,14 @@ mod tests {
     #[test]
     fn unknown_destination_is_error() {
         let fabric = MemoryFabric::new();
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
         let mut a = MeshPacketPlane::new(
             "a".into(),
             MemoryTransport::bind(fabric, "a"),
             RoutingTable::new(),
-        );
+        )
+        .with_signer(kp_a)
+        .with_network_key(TEST_KEY);
         let err = a.send("missing", b"x".to_vec()).expect_err("unknown");
         assert_eq!(err, PlaneError::UnknownDestination);
     }
@@ -474,21 +600,30 @@ mod tests {
             cost: 1,
             via_endpoint: "mem://a".into(),
         });
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
         let mut a = MeshPacketPlane::new(
             "a".into(),
             MemoryTransport::bind(fabric.clone(), "a"),
             table_a,
-        );
+        )
+        .with_signer(kp_a.clone())
+        .with_network_key(TEST_KEY);
         let mut b = MeshPacketPlane::new(
             "b".into(),
             MemoryTransport::bind(fabric.clone(), "b"),
             table_b,
         );
-        let mut c = MeshPacketPlane::new(
-            "c".into(),
-            MemoryTransport::bind(fabric, "c"),
-            RoutingTable::rebuild_from_peers(&[peer("b")]),
-        );
+        b.register_peer_key("a", kp_a.public.clone());
+        let mut table_c = RoutingTable::rebuild_from_peers(&[peer("b")]);
+        table_c.insert(crate::routing::RouteEntry {
+            destination: "a".into(),
+            next_hop: "b".into(),
+            cost: 2,
+            via_endpoint: "mem://b".into(),
+        });
+        let mut c = MeshPacketPlane::new("c".into(), MemoryTransport::bind(fabric, "c"), table_c)
+            .with_network_key(TEST_KEY);
+        c.register_peer_key("a", kp_a.public.clone());
         a.send("c", b"via-b".to_vec()).expect("send");
         must_none(b.poll().expect("b poll"));
         let got = c.poll().expect("c poll").expect("pkt");
@@ -523,8 +658,12 @@ mod tests {
             cost: 1,
             via_endpoint: ea,
         });
-        let mut a = MeshPacketPlane::new("a".into(), ta, ra);
-        let mut b = MeshPacketPlane::new("b".into(), tb, rb);
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
+        let mut a = MeshPacketPlane::new("a".into(), ta, ra)
+            .with_signer(kp_a.clone())
+            .with_network_key(TEST_KEY);
+        let mut b = MeshPacketPlane::new("b".into(), tb, rb).with_network_key(TEST_KEY);
+        b.register_peer_key("a", kp_a.public.clone());
         a.send("b", b"udp-hi".to_vec()).expect("send");
         let mut got = None;
         let mut i = 0u8;
@@ -539,5 +678,107 @@ mod tests {
         let got = got.expect("udp pkt");
         assert_eq!(got.payload, b"udp-hi");
         assert_eq!(got.src, "a");
+    }
+
+    #[test]
+    fn aep_sec_040_potomitan_rejects_unsigned_cleartext_and_rpf_spoof() {
+        let fault = std::env::var("AEP_SEC040_FAULT").as_deref() == Ok("1");
+        let fabric = MemoryFabric::new();
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
+        let mut peer_a = peer("a");
+        peer_a.public_key_hex = Some(hex::encode(&kp_a.public));
+        let peer_c = peer("c");
+        let mut b = MeshPacketPlane::new(
+            "b".into(),
+            MemoryTransport::bind(fabric.clone(), "b"),
+            RoutingTable::rebuild_from_peers(&[peer_a.clone(), peer_c]),
+        )
+        .with_network_key(TEST_KEY);
+        b.register_peers(&[peer_a]);
+        // Validly sealed+signed by a, but injected from known peer endpoint mem://c (RPF spoof).
+        let mut spoofed = MeshPacket::new("a", "b", b"rpf".to_vec()).expect("pkt");
+        spoofed.seq = 1;
+        spoofed.seal_aead(&TEST_KEY).expect("seal");
+        spoofed.sign_with(&kp_a).expect("sign");
+        let wire = spoofed.encode().expect("enc");
+        let mut from_c = MemoryTransport::bind(fabric.clone(), "c");
+        from_c.send_datagram("mem://b", &wire).expect("send");
+        let delivered = b.poll().expect("poll").is_some();
+        assert_eq!(
+            delivered, fault,
+            "RPF spoofed source endpoint must be denied"
+        );
+        assert_eq!(b.dropped_unauthenticated(), 1);
+        // Wrong AEAD key must return DENY on miss.
+        let mut b_wrong = MeshPacketPlane::new(
+            "b2".into(),
+            MemoryTransport::bind(fabric.clone(), "b2"),
+            RoutingTable::rebuild_from_peers(&[peer("a")]),
+        )
+        .with_network_key([9u8; 32]);
+        b_wrong.register_peer_key("a", kp_a.public.clone());
+        let mut bad_key = MeshPacket::new("a", "b2", b"secret".to_vec()).expect("pkt");
+        bad_key.seq = 1;
+        bad_key.seal_aead(&TEST_KEY).expect("seal");
+        bad_key.sign_with(&kp_a).expect("sign");
+        let mut from_a = MemoryTransport::bind(fabric, "a");
+        from_a
+            .send_datagram("mem://b2", &bad_key.encode().expect("enc"))
+            .expect("send");
+        assert!(b_wrong.poll().expect("poll").is_none());
+        assert_eq!(b_wrong.dropped_unauthenticated(), 1);
+    }
+
+    #[test]
+    fn potomitan_prunes_unregistered_replay_entries_at_cap() {
+        let fabric = MemoryFabric::new();
+        let kp_a = aep_lattice_crypto::generate_sign_keypair();
+        let mut peer_a = peer("a");
+        peer_a.public_key_hex = Some(hex::encode(&kp_a.public));
+        let mut b = MeshPacketPlane::new(
+            "b".into(),
+            MemoryTransport::bind(fabric.clone(), "b"),
+            RoutingTable::rebuild_from_peers(&[peer_a.clone()]),
+        )
+        .with_network_key(TEST_KEY);
+        b.register_peers(&[peer_a]);
+        for i in 0..MAX_REPLAY_PEERS {
+            b.replay
+                .insert(format!("stale-{i}"), ReplayWindow::default());
+        }
+        let mut pkt = MeshPacket::new("a", "b", b"ok".to_vec()).expect("pkt");
+        pkt.seq = 1;
+        pkt.seal_aead(&TEST_KEY).expect("seal");
+        pkt.sign_with(&kp_a).expect("sign");
+        let mut from_a = MemoryTransport::bind(fabric.clone(), "a");
+        from_a
+            .send_datagram("mem://b", &pkt.encode().expect("enc"))
+            .expect("send");
+        let got = b.poll().expect("poll");
+        assert!(got.is_some());
+        assert_eq!(b.replay.len(), 1);
+
+        // When all MAX_REPLAY_PEERS slots belong to registered peers, a new peer is dropped.
+        let mut b_full = MeshPacketPlane::new(
+            "b3".into(),
+            MemoryTransport::bind(fabric.clone(), "b3"),
+            RoutingTable::rebuild_from_peers(&[peer("a")]),
+        )
+        .with_network_key(TEST_KEY);
+        b_full.register_peer_key("a", kp_a.public.clone());
+        for i in 0..MAX_REPLAY_PEERS {
+            let id = format!("reg-{i}");
+            b_full.peer_keys.insert(id.clone(), vec![1u8; 4]);
+            b_full.replay.insert(id, ReplayWindow::default());
+        }
+        let mut pkt2 = MeshPacket::new("a", "b3", b"drop".to_vec()).expect("pkt2");
+        pkt2.seq = 2;
+        pkt2.seal_aead(&TEST_KEY).expect("seal");
+        pkt2.sign_with(&kp_a).expect("sign");
+        from_a
+            .send_datagram("mem://b3", &pkt2.encode().expect("enc"))
+            .expect("send");
+        assert!(b_full.poll().expect("poll").is_none());
+        assert_eq!(b_full.dropped_replay(), 1);
     }
 }

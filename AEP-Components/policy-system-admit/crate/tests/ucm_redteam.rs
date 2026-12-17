@@ -70,10 +70,22 @@ fn receipt_bound(
     issue_bound(key, &p, &inputs, &o, &lib, source, binding).expect("issue_bound")
 }
 
+fn default_binding() -> ActionBinding {
+    ActionBinding {
+        session_id: Some("sess-rt-default".into()),
+        manifest_digest: Some("aa".repeat(32)),
+    }
+}
+
 fn action(fields: &[&str], values: Value, receipts: Value) -> Value {
     let mut payload = values;
     payload["ucm"] = json!({ "computed_fields": fields, "receipts": receipts });
-    json!({ "type": "INVOICE", "payload": payload })
+    json!({
+        "type": "INVOICE",
+        "session_id": "sess-rt-default",
+        "manifest_digest": "aa".repeat(32),
+        "payload": payload
+    })
 }
 
 /// Recompute the receipt id and digests after an edit, as a forger without the key would.
@@ -102,32 +114,49 @@ fn red_team_and_unchanged_admit() {
     std::env::set_var("AEP_UCM_TRUSTED_KEYS", &trusted);
 
     let total_src = "input p: money[EUR];\ninput n: int;\nround(p * n * 1.081, 2, \"half_even\")";
-    let good = receipt(
+    let def_bind = default_binding();
+    let good = receipt_bound(
+        &key,
+        total_src,
+        json!({ "p": "19.90 EUR", "n": "3" }),
+        ProgramSource::Agent,
+        &def_bind,
+    );
+    let unbound_raw = receipt(
         &key,
         total_src,
         json!({ "p": "19.90 EUR", "n": "3" }),
         ProgramSource::Agent,
     );
     assert_eq!(good["result"]["decimal"], "64.54");
-    let tax = receipt(
+    let tax = receipt_bound(
         &key,
         "input net: money[EUR];\nround(net * 0.081, 2, \"half_even\")",
         json!({ "net": "59.70 EUR" }),
         ProgramSource::Agent,
+        &def_bind,
     );
-    let stale = receipt(
+    let stale = receipt_bound(
         &key,
         "money(\"10.00\", \"EUR\")",
         json!({}),
         ProgramSource::Agent,
+        &def_bind,
     );
-    let stranger = receipt(
+    let stranger = receipt_bound(
         &other,
         total_src,
         json!({ "p": "19.90 EUR", "n": "3" }),
         ProgramSource::Agent,
+        &def_bind,
     );
-    let echo = receipt(&key, "\"64.54\"", json!({}), ProgramSource::Agent);
+    let echo = receipt_bound(
+        &key,
+        "\"64.54\"",
+        json!({}),
+        ProgramSource::Agent,
+        &def_bind,
+    );
     let honest = action(
         &["/total"],
         json!({ "total": "64.54" }),
@@ -423,28 +452,30 @@ fn red_team_and_unchanged_admit() {
         "ucm_receipt_valid",
     ));
     // VERIF 04: bare literal, constant money and pure input passthrough must all be denied.
-    let one_token = receipt(&key, "64.54", json!({}), ProgramSource::Agent);
+    let one_token = receipt_bound(&key, "64.54", json!({}), ProgramSource::Agent, &def_bind);
     attacks.push((
         "one-token literal program",
         one(one_token, json!("64.54")),
         "ucm_receipt_valid",
     ));
-    let const_money = receipt(
+    let const_money = receipt_bound(
         &key,
         "money(\"64.54\", \"EUR\")",
         json!({}),
         ProgramSource::Agent,
+        &def_bind,
     );
     attacks.push((
         "constant money without input operation",
         one(const_money, json!("64.54")),
         "ucm_receipt_valid",
     ));
-    let passthrough = receipt(
+    let passthrough = receipt_bound(
         &key,
         "input x: decimal;\nx",
         json!({ "x": "64.54" }),
         ProgramSource::Agent,
+        &def_bind,
     );
     attacks.push((
         "input passthrough without operation",
@@ -494,7 +525,7 @@ fn red_team_and_unchanged_admit() {
     let mut unbound_on_bound_action = action(
         &["/total"],
         json!({ "total": "64.54" }),
-        json!({ "/total": good.clone() }),
+        json!({ "/total": unbound_raw.clone() }),
     );
     unbound_on_bound_action["session_id"] = json!("sess-invoice-01");
     unbound_on_bound_action["manifest_digest"] = json!("11".repeat(32));
@@ -505,16 +536,28 @@ fn red_team_and_unchanged_admit() {
     ));
     attacks.push((
         "bound receipt replayed on unbound action",
-        one(bound_good, json!("64.54")),
+        json!({
+            "type": "INVOICE",
+            "payload": { "total": "64.54", "ucm": { "computed_fields": ["/total"], "receipts": { "/total": bound_good } } }
+        }),
+        "ucm_receipt_valid",
+    ));
+    attacks.push((
+        "unbound receipt on unbound action",
+        json!({
+            "type": "INVOICE",
+            "payload": { "total": "64.54", "ucm": { "computed_fields": ["/total"], "receipts": { "/total": unbound_raw } } }
+        }),
         "ucm_receipt_valid",
     ));
 
     // VERIF 06: rounded money ending in trailing zero (64.50) must pass strict.
-    let r6450 = receipt(
+    let r6450 = receipt_bound(
         &key,
         "input p: money[EUR];\nround(p * 3, 2, \"half_even\")",
         json!({ "p": "21.50 EUR" }),
         ProgramSource::Agent,
+        &def_bind,
     );
     assert_eq!(r6450["result"]["decimal"], "64.50");
     let honest_6450 = action(

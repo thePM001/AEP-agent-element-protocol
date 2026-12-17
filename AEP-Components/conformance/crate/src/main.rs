@@ -13,8 +13,8 @@ use aep_lattice_channel::{
 };
 use aep_lattice_crypto::{generate_kem_keypair, generate_sign_keypair, open, seal};
 use aep_potomitan::{
-    detect_network_mode, MemoryFabric, MemoryTransport, MeshMode, MeshPacketPlane, MeshPeer,
-    MeshSupervisor, RouteEntry, RoutingTable, MESH_PEERS_FILE,
+    detect_network_mode, MemoryFabric, MemoryTransport, MeshMode, MeshPacket, MeshPeer,
+    MeshSupervisor, MeshTransport, MESH_PEERS_FILE,
 };
 use serde::Serialize;
 
@@ -319,6 +319,7 @@ fn cc_potomitan_packet_plane() -> Result<(), String> {
     let fabric = MemoryFabric::new();
     let mut a = MeshSupervisor::load(&dir.path().join("a"), false);
     let mut b = MeshSupervisor::load(&dir.path().join("b"), false);
+    let kp = generate_sign_keypair();
     a.upsert_peer(MeshPeer {
         node_id: "b".into(),
         endpoint: "mem://b".into(),
@@ -329,12 +330,15 @@ fn cc_potomitan_packet_plane() -> Result<(), String> {
     b.upsert_peer(MeshPeer {
         node_id: "a".into(),
         endpoint: "mem://a".into(),
-        public_key_hex: None,
+        public_key_hex: Some(to_hex(&kp.public)),
         active: true,
     })
     .map_err(|e| e.to_string())?;
     a.open_memory_plane("a".into(), fabric.clone());
+    a.set_plane_signer(kp);
+    a.set_plane_network_key([7u8; 32]);
     b.open_memory_plane("b".into(), fabric);
+    b.set_plane_network_key([7u8; 32]);
     a.send_packet("b", b"cc-plane".to_vec())
         .map_err(|e| e.to_string())?;
     let got = b
@@ -439,23 +443,17 @@ fn cc_base_node_health_failover() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     restarted.open_memory_plane("node-a".into(), fabric.clone());
+    restarted.set_plane_network_key([7u8; 32]);
     peer.open_memory_plane("node-b".into(), fabric.clone());
     peer.set_plane_signer(peer_kp);
+    peer.set_plane_network_key([7u8; 32]);
 
     // A stranger is dropped and proves nothing.
-    let mut stranger =
-        MeshPacketPlane::new("node-x".into(), MemoryTransport::bind(fabric, "node-x"), {
-            let mut table = RoutingTable::new();
-            table.insert(RouteEntry {
-                destination: "node-a".into(),
-                next_hop: "node-a".into(),
-                cost: 1,
-                via_endpoint: "mem://node-a".into(),
-            });
-            table
-        });
-    stranger
-        .send("node-a", b"intruder".to_vec())
+    let raw = MeshPacket::new("node-x", "node-a", b"intruder".to_vec())
+        .and_then(|p| p.encode())
+        .map_err(|e| e.to_string())?;
+    MemoryTransport::bind(fabric, "node-x")
+        .send_datagram("mem://node-a", &raw)
         .map_err(|e| e.to_string())?;
     if restarted
         .poll_packet()

@@ -5,7 +5,7 @@
 //! against pinned trust anchors over `(target_hash, issued_at, tsa_id)`.
 
 use crate::canonical::canonical_json_string;
-use crate::crypto::{verify_witness_signature, WitnessSignature};
+use crate::crypto::{verify_witness_signature_pinned, WitnessSignature};
 use crate::helix::{
     HelicalLedger, HelixError, VerificationKind, VerificationRungInput, VerificationVertex,
 };
@@ -76,17 +76,16 @@ pub fn verify_tsa_receipt(
             got: receipt.target_hash.clone(),
         });
     }
-    match trusted_tsa_keys.get(&receipt.tsa_id) {
-        Some(pinned) if pinned.eq_ignore_ascii_case(&receipt.signature.public_key_hex) => {}
-        _ => return Err(TsaError::UntrustedAuthority(receipt.tsa_id.clone())),
-    }
+    let Some(pinned) = trusted_tsa_keys.get(&receipt.tsa_id) else {
+        return Err(TsaError::UntrustedAuthority(receipt.tsa_id.clone()));
+    };
     let payload = tsa_signing_payload(
         &receipt.tsa_id,
         &receipt.target_hash,
         &receipt.issued_at,
         &receipt.serial,
     )?;
-    if !verify_witness_signature(&payload, &receipt.signature) {
+    if !verify_witness_signature_pinned(&payload, &receipt.signature, pinned) {
         return Err(TsaError::InvalidSignature(receipt.tsa_id.clone()));
     }
     Ok(())

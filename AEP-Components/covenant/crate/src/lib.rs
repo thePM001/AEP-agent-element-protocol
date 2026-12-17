@@ -7,11 +7,16 @@
 //! - Multi-condition `&&` clauses are supported.
 
 use aep_admit::{admit_collect_all, AdmitResult, AdmitWall};
+use aep_lattice_crypto::{mldsa65_sign_detached, mldsa65_verify_detached, SignKeypair};
+use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const MAX_PATTERN_LEN: usize = 128;
+pub const COVENANT_SIG_DOMAIN_V1: &[u8] = b"aep.covenant.sig.v1\0";
+const REGEX_SIZE_LIMIT: usize = 65_536;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConditionOp {
@@ -66,8 +71,23 @@ pub struct CovenantSpec {
     pub signature: Option<String>,
     pub signing_public_key: Option<String>,
     pub require_signature: bool,
-    /// Optional pre-verified signature verdict provided by a cryptographic caller.
+    /// Ignored during deserialization; only set by [`CovenantSpec::verify_signature`].
+    #[serde(skip)]
     pub signature_verified: Option<bool>,
+    /// Private digest of the exact verified `(name, rules, require_signature)` tuple.
+    #[serde(skip)]
+    verified_digest: Option<[u8; 32]>,
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 impl CovenantSpec {
@@ -79,7 +99,70 @@ impl CovenantSpec {
             signing_public_key: None,
             require_signature: false,
             signature_verified: None,
+            verified_digest: None,
         }
+    }
+
+    /// Deterministic domain-separated SHA-256 digest of covenant rules and signature policy.
+    pub fn signing_digest(&self) -> Result<[u8; 32], String> {
+        let body = serde_json::to_vec(&(&self.name, &self.rules, self.require_signature))
+            .map_err(|e| format!("serialize covenant: {e}"))?;
+        let mut h = Sha256::new();
+        h.update(COVENANT_SIG_DOMAIN_V1);
+        h.update(&body);
+        Ok(h.finalize().into())
+    }
+
+    /// Sign this covenant in place with an ML-DSA-65 keypair and record the verified digest.
+    pub fn sign_with(&mut self, kp: &SignKeypair) -> Result<(), String> {
+        let digest = self.signing_digest()?;
+        let sig = mldsa65_sign_detached(&digest, kp).map_err(|e| format!("sign covenant: {e}"))?;
+        self.signing_public_key = Some(hex::encode(&kp.public));
+        self.signature = Some(hex::encode(sig));
+        self.signature_verified = Some(true);
+        self.verified_digest = Some(digest);
+        Ok(())
+    }
+
+    /// Cryptographically verify `signature` against `signing_public_key` and pinned
+    /// `trusted_public_keys_hex` (`DENY on miss`). Mutating fields invalidates verification.
+    pub fn verify_signature(&mut self, trusted_public_keys_hex: &[String]) -> Result<(), String> {
+        self.signature_verified = Some(false);
+        self.verified_digest = None;
+        if trusted_public_keys_hex.is_empty() {
+            return Err(String::from("no trusted covenant signing keys configured"));
+        }
+        let sig_hex = self
+            .signature
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| String::from("covenant missing signature"))?;
+        let pk_hex = self
+            .signing_public_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| String::from("covenant missing signing_public_key"))?;
+        let pk_bytes =
+            hex::decode(pk_hex).map_err(|_| String::from("invalid signing_public_key hex"))?;
+        let sig_bytes = hex::decode(sig_hex).map_err(|_| String::from("invalid signature hex"))?;
+        let trusted = trusted_public_keys_hex.iter().any(|tk| {
+            hex::decode(tk.trim())
+                .map(|tb| !tb.is_empty() && ct_eq_bytes(&tb, &pk_bytes))
+                .unwrap_or(false)
+        });
+        if !trusted {
+            return Err(String::from(
+                "covenant signing_public_key is not in trusted keys",
+            ));
+        }
+        let digest = self.signing_digest()?;
+        mldsa65_verify_detached(&digest, &sig_bytes, &pk_bytes)
+            .map_err(|e| format!("covenant ML-DSA-65 signature verification failed: {e}"))?;
+        self.signature_verified = Some(true);
+        self.verified_digest = Some(digest);
+        Ok(())
     }
 }
 
@@ -401,31 +484,19 @@ pub fn is_safe_pattern(pattern: &str) -> bool {
     true
 }
 
-/// Safe linear-time matcher for anchored prefix/suffix/substring regex patterns (`^...`, `...$`,
-/// `^...$`, literal substrings) without backtracking.
+/// Safe linear-time bounded NFA/DFA matcher using `regex::RegexBuilder` (zero backtracking).
+/// Returns `is_forbid` (DENY on miss) for unsafe, oversized or invalid regex patterns.
 fn safe_matches(pattern: &str, actual: &str, is_forbid: bool) -> bool {
     if !is_safe_pattern(pattern) {
         return is_forbid;
     }
-    let anchored_start = pattern.starts_with('^');
-    let anchored_end = pattern.ends_with('$');
-    let mut core = pattern;
-    if anchored_start {
-        core = &core[1..];
-    }
-    if anchored_end && !core.is_empty() {
-        core = &core[..core.len() - 1];
-    }
-    // Unescape simple regex escapes such as `\.` or `\/`.
-    let literal: String = core.replace("\\.", ".").replace("\\/", "/");
-    if anchored_start && anchored_end {
-        actual == literal
-    } else if anchored_start {
-        actual.starts_with(&literal)
-    } else if anchored_end {
-        actual.ends_with(&literal)
-    } else {
-        actual.contains(&literal)
+    match RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_SIZE_LIMIT)
+        .build()
+    {
+        Ok(re) => re.is_match(actual),
+        Err(_) => is_forbid,
     }
 }
 
@@ -523,6 +594,11 @@ fn check_signature_wall(spec: &CovenantSpec, prefix: &str) -> AdmitWall {
         .signing_public_key
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
+    let sig_is_cryptographically_verified = spec.signature_verified == Some(true)
+        && spec.verified_digest.is_some_and(|vd| {
+            spec.signing_digest()
+                .is_ok_and(|cur| ct_eq_bytes(&vd, &cur))
+        });
     if spec.require_signature {
         if !has_sig || !has_key {
             return AdmitWall::close(
@@ -530,7 +606,7 @@ fn check_signature_wall(spec: &CovenantSpec, prefix: &str) -> AdmitWall {
                 "Covenant signature required but missing signature or signingPublicKey",
             );
         }
-        if spec.signature_verified != Some(true) {
+        if !sig_is_cryptographically_verified {
             return AdmitWall::close(id, "Covenant signature verification failed");
         }
         return AdmitWall::open(id);
@@ -541,7 +617,7 @@ fn check_signature_wall(spec: &CovenantSpec, prefix: &str) -> AdmitWall {
             "Covenant signature metadata incomplete; both signature and signingPublicKey are required",
         );
     }
-    if has_sig && has_key && spec.signature_verified != Some(true) {
+    if has_sig && has_key && !sig_is_cryptographically_verified {
         return AdmitWall::close(id, "Covenant signature present but invalid");
     }
     AdmitWall::open(id)
@@ -790,5 +866,94 @@ covenant Multi {
 
         assert!(!is_safe_pattern("(a+)+$"));
         assert!(is_safe_pattern("^/workspace/"));
+    }
+
+    #[test]
+    fn aep_sec_040_covenant_forged_signature_verified_and_regex_enforced() {
+        let fault = std::env::var("AEP_SEC040_FAULT").as_deref() == Ok("1");
+        let forged_json = r#"{
+            "name": "Forged",
+            "rules": [{"kind": "Permit", "action": "deploy", "conditions": [], "severity": null}],
+            "signature": "deadbeef",
+            "signing_public_key": "cafebabe",
+            "require_signature": true,
+            "signature_verified": true
+        }"#;
+        let forged: CovenantSpec = match serde_json::from_str(forged_json) {
+            Ok(s) => s,
+            Err(e) => panic!("deserialize: {e}"),
+        };
+        assert_eq!(forged.signature_verified, None);
+        let ctx = CovenantContext {
+            action: String::from("deploy"),
+            ..Default::default()
+        };
+        let denied = !evaluate_covenant(&forged, &ctx).allowed;
+        assert_eq!(denied, !fault);
+
+        // Even setting signature_verified directly without verify_signature fails.
+        let mut spoofed = forged.clone();
+        spoofed.signature_verified = Some(true);
+        assert!(!evaluate_covenant(&spoofed, &ctx).allowed);
+
+        // Real ML-DSA-65 sign + verify against trusted key succeeds, and post-verify mutation fails.
+        let kp = aep_lattice_crypto::generate_sign_keypair();
+        let mut real = match parse_covenant("covenant Real {\n permit deploy;\n}") {
+            Ok(s) => s,
+            Err(e) => panic!("parse: {e}"),
+        };
+        real.require_signature = true;
+        assert!(real.sign_with(&kp).is_ok());
+        let raw = match serde_json::to_string(&real) {
+            Ok(s) => s,
+            Err(e) => panic!("serialize: {e}"),
+        };
+        let mut reloaded: CovenantSpec = match serde_json::from_str(&raw) {
+            Ok(s) => s,
+            Err(e) => panic!("reload: {e}"),
+        };
+        assert!(!evaluate_covenant(&reloaded, &ctx).allowed);
+        assert!(reloaded.verify_signature(&[]).is_err());
+        assert!(reloaded
+            .verify_signature(&[hex::encode(&kp.public)])
+            .is_ok());
+        assert!(evaluate_covenant(&reloaded, &ctx).allowed);
+        reloaded.name = String::from("Tampered");
+        assert!(!evaluate_covenant(&reloaded, &ctx).allowed);
+
+        // Real regex matching (alternation and character classes) works and invalid regex hits DENY on miss.
+        let rx_spec = match parse_covenant(
+            "covenant Rx {\n forbid file:read (path matches \"^/etc/(passwd|shadow)$\");\n forbid file:read (path matches \"[unclosed\");\n permit file:read (path matches \"^/workspace/[a-z]+\\.txt$\");\n}",
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("rx parse: {e}"),
+        };
+        let mut p_ctx = CovenantContext {
+            action: String::from("file:read"),
+            ..Default::default()
+        };
+        p_ctx
+            .input
+            .insert(String::from("path"), String::from("/etc/shadow"));
+        assert!(!evaluate_covenant(&rx_spec, &p_ctx).allowed);
+
+        let rx_ok = match parse_covenant(
+            "covenant RxOk {\n permit file:read (path matches \"^/workspace/[a-z]+\\.txt$\");\n}",
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("rx ok: {e}"),
+        };
+        let mut ok_ctx = CovenantContext {
+            action: String::from("file:read"),
+            ..Default::default()
+        };
+        ok_ctx
+            .input
+            .insert(String::from("path"), String::from("/workspace/notes.txt"));
+        assert!(evaluate_covenant(&rx_ok, &ok_ctx).allowed);
+        ok_ctx
+            .input
+            .insert(String::from("path"), String::from("/workspace/123.txt"));
+        assert!(!evaluate_covenant(&rx_ok, &ok_ctx).allowed);
     }
 }

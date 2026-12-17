@@ -14,10 +14,10 @@ pub mod transport;
 
 pub use packet::{
     hop_limit_allows_forward, MeshPacket, PacketError, DEFAULT_HOP_LIMIT, PACKET_MAGIC,
-    PACKET_VERSION,
+    PACKET_VERSION, PACKET_VERSION_AUTH, PACKET_VERSION_SEALED,
 };
 pub use peer::{MeshPeer, MeshPeerFile, PeerError, PeerRegistry, MESH_PEERS_FILE};
-pub use plane::{ForwardOutcome, MeshPacketPlane};
+pub use plane::{ForwardOutcome, MeshPacketPlane, MAX_REPLAY_PEERS};
 pub use routing::{RouteEntry, RoutingTable};
 pub use supervisor::MeshSupervisor;
 pub use transport::{

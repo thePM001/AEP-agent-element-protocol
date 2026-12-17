@@ -103,6 +103,24 @@ impl MeshSupervisor {
         }
     }
 
+    /// Attach a per-peer AES-256-GCM key to the bound packet plane.
+    pub fn set_plane_aead_key(&mut self, peer_id: impl Into<String>, key: [u8; 32]) {
+        match self.plane.as_mut() {
+            Some(BoundPacketPlane::Memory(p)) => p.set_peer_aead_key(peer_id, key),
+            Some(BoundPacketPlane::Udp(p)) => p.set_peer_aead_key(peer_id, key),
+            None => {}
+        }
+    }
+
+    /// Attach a shared mesh AES-256-GCM key to the bound packet plane.
+    pub fn set_plane_network_key(&mut self, key: [u8; 32]) {
+        match self.plane.as_mut() {
+            Some(BoundPacketPlane::Memory(p)) => p.set_network_key(key),
+            Some(BoundPacketPlane::Udp(p)) => p.set_network_key(key),
+            None => {}
+        }
+    }
+
     /// Send over the bound plane. The plane sends whatever the mode: the mode is a
     /// signal of which path the node prefers, not a gate on the plane.
     pub fn send_packet(&mut self, dst: &str, payload: Vec<u8>) -> Result<u64, PlaneError> {
@@ -237,7 +255,9 @@ mod tests {
         .expect("upsert b");
         a.open_memory_plane("a".into(), fabric.clone());
         a.set_plane_signer(kp_a);
+        a.set_plane_network_key([7u8; 32]);
         b.open_memory_plane("b".into(), fabric);
+        b.set_plane_network_key([7u8; 32]);
         assert!(!b.mesh_status().reachable, "bound but nothing proved yet");
         assert!(b.mesh_status().packet_plane);
         a.send_packet("b", b"mesh-hi".to_vec()).expect("send");

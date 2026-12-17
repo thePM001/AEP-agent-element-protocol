@@ -1,3 +1,4 @@
+import { assertValidSessionId, verifyLeaseSignature } from "./lease.js";
 import { canonicalLeafBytes, computeMerkleRoot, hashLeaf, sha256Hex } from "./merkle.js";
 import {
   type DockedLeaseInfo,
@@ -91,6 +92,7 @@ export class AxHttpTransport implements RunspaceTransport {
   }
 
   public async openRunspace(req: OpenRunspaceRequest): Promise<OpenRunspaceResponse> {
+    assertValidSessionId(req.session_id);
     if (this.mode === "streamable-http-mcp") {
       return this.dispatchMcp<OpenRunspaceResponse>("runspaces/open", req);
     }
@@ -98,15 +100,20 @@ export class AxHttpTransport implements RunspaceTransport {
   }
 
   public async projectCapabilities(sessionId: string): Promise<ProjectCapabilitiesResponse> {
+    assertValidSessionId(sessionId);
     if (this.mode === "streamable-http-mcp") {
       return this.dispatchMcp<ProjectCapabilitiesResponse>("tools/list", {
         session_id: sessionId,
       });
     }
-    return this.dispatch<ProjectCapabilitiesResponse>("GET", `/v1/runspaces/${sessionId}/project`);
+    return this.dispatch<ProjectCapabilitiesResponse>(
+      "GET",
+      `/v1/runspaces/${encodeURIComponent(sessionId)}/project`,
+    );
   }
 
   public async dryRun(sessionId: string, req: InvokeVerbRequest): Promise<DryRunResponse> {
+    assertValidSessionId(sessionId);
     const dryReq: InvokeVerbRequest = { ...req, dry_run_only: true };
     if (this.mode === "streamable-http-mcp") {
       return this.dispatchMcp<DryRunResponse>("tools/dry_run", {
@@ -114,13 +121,18 @@ export class AxHttpTransport implements RunspaceTransport {
         request: dryReq,
       });
     }
-    return this.dispatch<DryRunResponse>("POST", `/v1/runspaces/${sessionId}/dry_run`, dryReq);
+    return this.dispatch<DryRunResponse>(
+      "POST",
+      `/v1/runspaces/${encodeURIComponent(sessionId)}/dry_run`,
+      dryReq,
+    );
   }
 
   public async proposeBatch(
     sessionId: string,
     req: ProposeBatchRequest,
   ): Promise<ProposeBatchResponse> {
+    assertValidSessionId(sessionId);
     const results: InvokeVerbResponse[] = [];
     let lastRoot = "";
     for (const step of req.steps) {
@@ -136,20 +148,30 @@ export class AxHttpTransport implements RunspaceTransport {
   }
 
   public async invokeVerb(sessionId: string, req: InvokeVerbRequest): Promise<InvokeVerbResponse> {
+    assertValidSessionId(sessionId);
     if (this.mode === "streamable-http-mcp") {
       return this.dispatchMcp<InvokeVerbResponse>("tools/call", {
         session_id: sessionId,
         request: req,
       });
     }
-    return this.dispatch<InvokeVerbResponse>("POST", `/v1/runspaces/${sessionId}/execute`, req);
+    return this.dispatch<InvokeVerbResponse>(
+      "POST",
+      `/v1/runspaces/${encodeURIComponent(sessionId)}/execute`,
+      req,
+    );
   }
 
   public async teardown(sessionId: string): Promise<TeardownResponse> {
+    assertValidSessionId(sessionId);
     if (this.mode === "streamable-http-mcp") {
       return this.dispatchMcp<TeardownResponse>("runspaces/teardown", { session_id: sessionId });
     }
-    return this.dispatch<TeardownResponse>("POST", `/v1/runspaces/${sessionId}/teardown`, {});
+    return this.dispatch<TeardownResponse>(
+      "POST",
+      `/v1/runspaces/${encodeURIComponent(sessionId)}/teardown`,
+      {},
+    );
   }
 }
 
@@ -161,15 +183,28 @@ export interface DockedCartridgeHandler {
   teardown(sessionId: string): Promise<TeardownResponse>;
 }
 
+export interface CartridgeDockTransportOptions {
+  readonly clock?: () => number;
+  readonly trustedIssuerPublicKeysHex?: readonly string[];
+}
+
 export class CartridgeDockTransport implements RunspaceTransport {
   private readonly localNodeDid: string;
-  private readonly nowUnix: number;
+  private readonly clock: () => number;
+  private readonly trustedIssuerPublicKeysHex: string[];
   private lease: DockedLeaseInfo | undefined;
   private handler: DockedCartridgeHandler | undefined;
 
-  public constructor(localNodeDid: string, nowUnix: number) {
+  public constructor(localNodeDid: string, options?: CartridgeDockTransportOptions) {
     this.localNodeDid = localNodeDid;
-    this.nowUnix = nowUnix;
+    this.clock = options?.clock ?? (() => Math.floor(Date.now() / 1000));
+    this.trustedIssuerPublicKeysHex = options?.trustedIssuerPublicKeysHex
+      ? [...options.trustedIssuerPublicKeysHex]
+      : [];
+  }
+
+  public addTrustedIssuer(publicKeyHex: string): void {
+    this.trustedIssuerPublicKeysHex.push(publicKeyHex);
   }
 
   public mount(lease: DockedLeaseInfo, handler: DockedCartridgeHandler): void {
@@ -198,14 +233,13 @@ export class CartridgeDockTransport implements RunspaceTransport {
     if (lease.seat_slot <= 0 || lease.seat_slot > lease.max_active_nodes) {
       throw RunspaceSdkError.entitlementRequired("seat slot exceeds licensed active node cap");
     }
-    if (this.nowUnix < lease.not_before_unix || this.nowUnix > lease.not_after_unix) {
+    const nowUnix = this.clock();
+    if (nowUnix < lease.not_before_unix || nowUnix > lease.not_after_unix) {
       throw RunspaceSdkError.entitlementRequired(
         "mounted 30-day offline Biscuit lease is expired or not yet active",
       );
     }
-    if (lease.biscuit_seal_sha256.length !== 64) {
-      throw RunspaceSdkError.entitlementRequired("invalid Biscuit seal digest");
-    }
+    verifyLeaseSignature(lease, this.trustedIssuerPublicKeysHex);
     if (lease.forensic_table_bytes !== REQUIRED_FORENSIC_TABLE_BYTES) {
       throw RunspaceSdkError.entitlementRequired("missing 4 KiB forensic attribution table");
     }

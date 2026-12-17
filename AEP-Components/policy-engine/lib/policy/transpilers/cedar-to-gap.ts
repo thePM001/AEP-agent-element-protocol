@@ -10,7 +10,7 @@ export function transpileCedarToGap(cedarSource: string): string {
   const constraints: string[] = [];
   const invariants: Array<Record<string, string>> = [];
   const steps: string[] = [];
-  for (const [i, st] of statements.entries()) {
+  for (const st of statements) {
     const effect = st.effect;
     steps.push(effect === "forbid" ? "deny" : "allow");
     if (st.action.length > 0) {
@@ -28,13 +28,18 @@ export function transpileCedarToGap(cedarSource: string): string {
     if (st.unless.length > 0) {
       constraints.push("cedar:unless:" + st.unless);
     }
-    invariants.push({
-      expr: "cedar_effect_" + effect + "_" + String(i + 1),
+    const compiled = compileCedarStatement(st);
+    const inv: Record<string, string> = {
+      expr: compiled.expr,
       lang: "gapdsl",
       effect,
       severity: effect === "forbid" ? "hard" : "soft",
       description: st.raw.slice(0, 240),
-    });
+    };
+    if (effect === "permit" && compiled.actions.length > 0 && compiled.supported) {
+      inv.action = compiled.actions.join(",");
+    }
+    invariants.push(inv);
   }
   const gap = {
     address: { domain: "cedar.imported", id: "policy" },
@@ -55,11 +60,170 @@ type CedarStatement = {
   effect: "permit" | "forbid";
   principal: string;
   action: string;
+  actionOp: "==" | "in" | "";
   resource: string;
+  resourceOp: "==" | "in" | "";
   when: string;
   unless: string;
   raw: string;
 };
+
+function stripStringLiterals(expr: string): string | null {
+  let out = "";
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr.charAt(i);
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      let closed = false;
+      while (i < expr.length) {
+        const c = expr.charAt(i);
+        if (c === "\\") {
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) return null;
+      out += '""';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function isSafeGapDslClause(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 4096) return false;
+  const stripped = stripStringLiterals(trimmed);
+  if (stripped === null) return false;
+  if (/[\r\n\0{};\\]|::|:=/.test(stripped)) return false;
+  if (/(?<![=!<>])=(?!=)/.test(stripped)) return false;
+  if (/===|!==/.test(stripped)) return false;
+  if (/[^A-Za-z0-9_.\s"'=!<>+\-*/%&|()[\],]/.test(stripped)) return false;
+  if (/\b[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(stripped)) return false;
+  if (/\b(?:has|like|is|if|then|else|some|every|with|as)\b/.test(stripped)) return false;
+  let parens = 0;
+  let brackets = 0;
+  for (let i = 0; i < stripped.length; i++) {
+    const c = stripped.charAt(i);
+    if (c === "(") parens += 1;
+    else if (c === ")") parens -= 1;
+    else if (c === "[") brackets += 1;
+    else if (c === "]") brackets -= 1;
+    if (parens < 0 || brackets < 0) return false;
+  }
+  return parens === 0 && brackets === 0;
+}
+
+function quoteGapDsl(val: string): string {
+  return JSON.stringify(val);
+}
+
+function parseCedarEntity(raw: string): string | null {
+  const t = raw.trim();
+  const typed = /^(?:[A-Za-z_][A-Za-z0-9_]*::)+"([^"\\\r\n\0]*)"$/.exec(t);
+  if (typed?.[1] !== undefined) return typed[1];
+  const plain = /^"([^"\\\r\n\0]*)"$/.exec(t);
+  if (plain?.[1] !== undefined) return plain[1];
+  return null;
+}
+
+function parseCedarEntityList(raw: string): string[] | null {
+  const t = raw.trim();
+  if (t.startsWith("[") && t.endsWith("]")) {
+    const inner = t.slice(1, -1).trim();
+    if (inner.length === 0) return [];
+    const items = splitArgs(inner);
+    const out: string[] = [];
+    for (const item of items) {
+      const parsed = parseCedarEntity(item);
+      if (parsed === null) return null;
+      out.push(parsed);
+    }
+    return out;
+  }
+  const single = parseCedarEntity(t);
+  return single === null ? null : [single];
+}
+
+function compileCedarStatement(st: CedarStatement): {
+  expr: string;
+  actions: string[];
+  supported: boolean;
+} {
+  const conds: string[] = [];
+  let actions: string[] = [];
+
+  if (st.principal.length > 0 && st.principal !== "*") {
+    const list = parseCedarEntityList(st.principal);
+    if (list === null || list.length === 0) {
+      return { expr: "false", actions: [], supported: false };
+    }
+    if (list.length === 1 && list[0] !== undefined) {
+      conds.push(`principal == ${quoteGapDsl(list[0])}`);
+    } else {
+      conds.push(`principal in [${list.map(quoteGapDsl).join(", ")}]`);
+    }
+  }
+
+  if (st.action.length > 0 && st.action !== "*") {
+    const list = parseCedarEntityList(st.action);
+    if (list === null || list.length === 0) {
+      return { expr: "false", actions: [], supported: false };
+    }
+    actions = list;
+    if (st.actionOp === "in" || list.length > 1) {
+      conds.push(`action in [${list.map(quoteGapDsl).join(", ")}]`);
+    } else if (list[0] !== undefined) {
+      conds.push(`action == ${quoteGapDsl(list[0])}`);
+    }
+  }
+
+  if (st.resource.length > 0 && st.resource !== "*") {
+    const list = parseCedarEntityList(st.resource);
+    if (list === null || list.length === 0) {
+      return { expr: "false", actions: [], supported: false };
+    }
+    if (st.resourceOp === "in" || list.length > 1) {
+      conds.push(`resource in [${list.map(quoteGapDsl).join(", ")}]`);
+    } else if (list[0] !== undefined) {
+      conds.push(`resource == ${quoteGapDsl(list[0])}`);
+    }
+  }
+
+  if (st.when.length > 0) {
+    if (!isSafeGapDslClause(st.when)) {
+      return { expr: "false", actions: [], supported: false };
+    }
+    conds.push(`(${st.when.trim()})`);
+  }
+
+  if (st.unless.length > 0) {
+    if (!isSafeGapDslClause(st.unless)) {
+      return { expr: "false", actions: [], supported: false };
+    }
+    conds.push(`!(${st.unless.trim()})`);
+  }
+
+  const combined = conds.length > 0 ? conds.join(" && ") : "true";
+  if (st.effect === "forbid") {
+    return {
+      expr: combined === "true" ? "false" : `!(${combined})`,
+      actions: [],
+      supported: true,
+    };
+  }
+  return { expr: combined, actions, supported: true };
+}
 
 function splitCedar(text: string): CedarStatement[] {
   const out: CedarStatement[] = [];
@@ -85,20 +249,28 @@ function parseOne(effect: "permit" | "forbid", raw: string): CedarStatement {
   const fields = splitArgs(body);
   let principal = "";
   let action = "";
+  let actionOp: "==" | "in" | "" = "";
   let resource = "";
+  let resourceOp: "==" | "in" | "" = "";
   for (const f of fields) {
     const t = f.trim();
     if (/^principal\b/i.test(t)) {
-      principal = t.replace(/^principal\s*(==)?\s*/i, "").trim();
+      principal = t.replace(/^principal\s*(==|in)?\s*/i, "").trim();
     } else if (/^action\b/i.test(t)) {
-      action = t.replace(/^action\s*(==|in)?\s*/i, "").trim();
+      const m = /^action\s*(==|in)?\s*(.*)$/i.exec(t);
+      const op = m?.[1]?.toLowerCase();
+      actionOp = op === "in" ? "in" : op === "==" ? "==" : "";
+      action = (m?.[2] ?? "").trim();
     } else if (/^resource\b/i.test(t)) {
-      resource = t.replace(/^resource\s*(==|in)?\s*/i, "").trim();
+      const m = /^resource\s*(==|in)?\s*(.*)$/i.exec(t);
+      const op = m?.[1]?.toLowerCase();
+      resourceOp = op === "in" ? "in" : op === "==" ? "==" : "";
+      resource = (m?.[2] ?? "").trim();
     }
   }
   const when = extractClause(raw, "when");
   const unless = extractClause(raw, "unless");
-  return { effect, principal, action, resource, when, unless, raw };
+  return { effect, principal, action, actionOp, resource, resourceOp, when, unless, raw };
 }
 
 function extractParen(raw: string): string {

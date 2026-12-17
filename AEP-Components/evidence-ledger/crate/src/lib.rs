@@ -36,8 +36,8 @@ pub use bridge::{
 pub use canonical::{canonical_json_string, deep_canonicalize, sha256_hex, sha256_prefixed};
 #[cfg(feature = "native")]
 pub use crypto::{
-    verify_witness_signature, Ed25519WitnessKey, MlDsaWitnessKey, WitnessSignature, ALG_ED25519,
-    ALG_ML_DSA_65,
+    verify_witness_signature, verify_witness_signature_pinned, Ed25519WitnessKey, MlDsaWitnessKey,
+    WitnessSignature, ALG_ED25519, ALG_ML_DSA_65,
 };
 #[cfg(feature = "native")]
 pub use helix::{

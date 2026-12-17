@@ -103,7 +103,27 @@ impl Ed25519WitnessKey {
     }
 }
 
-/// Verify a detached witness signature (ML-DSA-65 or Ed25519). DENY on miss for unknown algorithms or malformed keys.
+fn verify_with_raw_key(message: &[u8], alg: &str, pub_bytes: &[u8], sig_bytes: &[u8]) -> bool {
+    let alg = alg.trim();
+    if alg.eq_ignore_ascii_case("ML-DSA-65") || alg.eq_ignore_ascii_case("MLDSA65") {
+        // Reject legacy 64-byte HMAC-sim signatures explicitly.
+        if pub_bytes.len() == 64 && sig_bytes.len() == 64 {
+            return false;
+        }
+        return mldsa65_verify_detached(message, sig_bytes, pub_bytes).is_ok();
+    }
+
+    if alg.eq_ignore_ascii_case("Ed25519") {
+        let verifier = UnparsedPublicKey::new(&ED25519, pub_bytes);
+        return verifier.verify(message, sig_bytes).is_ok();
+    }
+
+    false
+}
+
+/// Low-level unanchored detached witness signature verifier (ML-DSA-65 or Ed25519).
+/// Callers enforcing trust boundaries MUST use [`verify_witness_signature_pinned`] so an
+/// untrusted payload cannot supply its own signing key. DENY on miss for unknown algorithms.
 pub fn verify_witness_signature(message: &[u8], sig: &WitnessSignature) -> bool {
     let pub_bytes = match hex::decode(sig.public_key_hex.trim()) {
         Ok(b) if !b.is_empty() => b,
@@ -113,22 +133,44 @@ pub fn verify_witness_signature(message: &[u8], sig: &WitnessSignature) -> bool 
         Ok(b) if !b.is_empty() => b,
         _ => return false,
     };
+    verify_with_raw_key(message, &sig.algorithm, &pub_bytes, &sig_bytes)
+}
 
-    let alg = sig.algorithm.trim();
-    if alg.eq_ignore_ascii_case("ML-DSA-65") || alg.eq_ignore_ascii_case("MLDSA65") {
-        // Reject legacy 64-byte HMAC-sim signatures explicitly.
-        if pub_bytes.len() == 64 && sig_bytes.len() == 64 {
-            return false;
-        }
-        return mldsa65_verify_detached(message, &sig_bytes, &pub_bytes).is_ok();
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
     }
+    let diff = a
+        .iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (&x, &y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
+}
 
-    if alg.eq_ignore_ascii_case("Ed25519") {
-        let verifier = UnparsedPublicKey::new(&ED25519, &pub_bytes);
-        return verifier.verify(message, &sig_bytes).is_ok();
+/// Verify a detached witness signature strictly against a caller-pinned public key hex.
+/// Compares the embedded `public_key_hex` against `trusted_public_key_hex` in constant time
+/// and executes signature verification directly against the pinned key bytes (`DENY on miss`).
+pub fn verify_witness_signature_pinned(
+    message: &[u8],
+    sig: &WitnessSignature,
+    trusted_public_key_hex: &str,
+) -> bool {
+    let pinned_bytes = match hex::decode(trusted_public_key_hex.trim()) {
+        Ok(b) if !b.is_empty() => b,
+        _ => return false,
+    };
+    let embedded_bytes = match hex::decode(sig.public_key_hex.trim()) {
+        Ok(b) if !b.is_empty() => b,
+        _ => return false,
+    };
+    if !ct_eq_bytes(&pinned_bytes, &embedded_bytes) {
+        return false;
     }
-
-    false
+    let sig_bytes = match hex::decode(sig.signature_hex.trim()) {
+        Ok(b) if !b.is_empty() => b,
+        _ => return false,
+    };
+    verify_with_raw_key(message, &sig.algorithm, &pinned_bytes, &sig_bytes)
 }
 
 #[cfg(test)]
@@ -154,7 +196,12 @@ mod tests {
             assert!(ed_sig.is_some());
             if let Some(s) = ed_sig {
                 assert!(verify_witness_signature(msg, &s));
+                assert!(verify_witness_signature_pinned(msg, &s, &k.public_hex));
                 assert!(!verify_witness_signature(b"tampered", &s));
+                let other = Ed25519WitnessKey::generate("ed-other").ok();
+                if let Some(ok) = other {
+                    assert!(!verify_witness_signature_pinned(msg, &s, &ok.public_hex));
+                }
             }
         }
     }

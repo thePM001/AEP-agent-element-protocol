@@ -215,6 +215,7 @@ pub(super) fn file_stamp(path: &Path) -> FileStamp {
 pub(super) struct CachedClientVerifier {
     inner: Arc<dyn ClientCertVerifier>,
     revocations: RevocationStore,
+    revocation_error: Option<String>,
     ca_stamp: FileStamp,
     bundle_stamp: FileStamp,
     revoked_stamp: FileStamp,
@@ -230,6 +231,14 @@ pub struct HotReloadingClientVerifier {
     state: RwLock<CachedClientVerifier>,
 }
 
+fn read_optional_crl_pem(path: &Path) -> Result<Option<String>, TlsIdentityError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(TlsIdentityError::Other(format!("read CRL PEM: {e}"))),
+    }
+}
+
 pub(super) fn build_webpki_client_verifier(
     ca_bundle_pem: &str,
     crl_pem: Option<&str>,
@@ -242,14 +251,12 @@ pub(super) fn build_webpki_client_verifier(
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut builder = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
     if let Some(crl_text) = crl_pem {
-        if let Ok(crl_der) = crate::revocation::parse_crl_der(crl_text) {
-            builder = builder
-                .with_crls([rustls::pki_types::CertificateRevocationListDer::from(
-                    crl_der,
-                )])
-                .only_check_end_entity_revocation()
-                .allow_unknown_revocation_status();
-        }
+        let crl_der = crate::revocation::parse_crl_der(crl_text)?;
+        builder = builder
+            .with_crls([rustls::pki_types::CertificateRevocationListDer::from(
+                crl_der,
+            )])
+            .only_check_end_entity_revocation();
     }
     builder
         .build()
@@ -273,6 +280,7 @@ impl HotReloadingClientVerifier {
             state: RwLock::new(CachedClientVerifier {
                 inner,
                 revocations,
+                revocation_error: None,
                 ca_stamp: empty.clone(),
                 bundle_stamp: empty.clone(),
                 revoked_stamp: empty.clone(),
@@ -291,14 +299,15 @@ impl HotReloadingClientVerifier {
         let rev_path = revocation_store_path(data_dir);
         let crl_path = crl_pem_path(data_dir);
 
-        let revocations = load_revocation_store(data_dir).unwrap_or_default();
-        let crl_pem = fs::read_to_string(&crl_path).ok();
+        let revocations = load_revocation_store(data_dir)?;
+        let crl_pem = read_optional_crl_pem(&crl_path)?;
         let inner = build_webpki_client_verifier(initial_ca_bundle_pem, crl_pem.as_deref())?;
         Ok(Self {
             data_dir: Some(data_dir.to_path_buf()),
             state: RwLock::new(CachedClientVerifier {
                 inner,
                 revocations,
+                revocation_error: None,
                 ca_stamp: file_stamp(&ca_path),
                 bundle_stamp: file_stamp(&bundle_path),
                 revoked_stamp: file_stamp(&rev_path),
@@ -339,36 +348,65 @@ impl HotReloadingClientVerifier {
         } else {
             fs::read_to_string(&ca_path).ok()
         };
+        let record_err = |msg: String| {
+            if let Ok(mut g) = self.state.write() {
+                g.revocation_error = Some(msg);
+                g.ca_stamp = ca_s.clone();
+                g.bundle_stamp = bundle_s.clone();
+                g.revoked_stamp = rev_s.clone();
+                g.crl_stamp = crl_s.clone();
+            }
+        };
         let Some(ca_pem) = ca_pem else {
+            record_err("CA bundle unreadable during reload".into());
             return;
         };
-        let crl_pem = fs::read_to_string(&crl_path).ok();
-        let revocations = load_revocation_store(data_dir).unwrap_or_default();
-        if let Ok(inner) = build_webpki_client_verifier(&ca_pem, crl_pem.as_deref()) {
-            let next = CachedClientVerifier {
-                inner,
-                revocations,
-                ca_stamp: ca_s,
-                bundle_stamp: bundle_s,
-                revoked_stamp: rev_s,
-                crl_stamp: crl_s,
-            };
-            match self.state.write() {
-                Ok(mut g) => *g = next,
-                Err(poison) => *poison.into_inner() = next,
+        let revocations = match load_revocation_store(data_dir) {
+            Ok(store) => store,
+            Err(e) => {
+                record_err(format!("revocation store reload failed: {e}"));
+                return;
+            }
+        };
+        let crl_pem = match read_optional_crl_pem(&crl_path) {
+            Ok(c) => c,
+            Err(e) => {
+                record_err(format!("CRL reload failed: {e}"));
+                return;
+            }
+        };
+        match build_webpki_client_verifier(&ca_pem, crl_pem.as_deref()) {
+            Ok(inner) => {
+                let next = CachedClientVerifier {
+                    inner,
+                    revocations,
+                    revocation_error: None,
+                    ca_stamp: ca_s,
+                    bundle_stamp: bundle_s,
+                    revoked_stamp: rev_s,
+                    crl_stamp: crl_s,
+                };
+                if let Ok(mut g) = self.state.write() {
+                    *g = next;
+                }
+            }
+            Err(e) => {
+                record_err(format!("client verifier rebuild failed: {e}"));
             }
         }
     }
 
-    fn snapshot(&self) -> (Arc<dyn ClientCertVerifier>, RevocationStore) {
+    fn snapshot(&self) -> Result<(Arc<dyn ClientCertVerifier>, RevocationStore), RustlsError> {
         self.refresh_if_changed();
-        match self.state.read() {
-            Ok(g) => (g.inner.clone(), g.revocations.clone()),
-            Err(poison) => {
-                let g = poison.into_inner();
-                (g.inner.clone(), g.revocations.clone())
-            }
+        let g = self.state.read().map_err(|_| {
+            RustlsError::InvalidCertificate(CertificateError::UnknownRevocationStatus)
+        })?;
+        if g.revocation_error.is_some() {
+            return Err(RustlsError::InvalidCertificate(
+                CertificateError::UnknownRevocationStatus,
+            ));
         }
+        Ok((g.inner.clone(), g.revocations.clone()))
     }
 }
 
@@ -385,7 +423,7 @@ impl ClientCertVerifier for HotReloadingClientVerifier {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, RustlsError> {
-        let (inner, revocations) = self.snapshot();
+        let (inner, revocations) = self.snapshot()?;
         let presented = presented_certificate(end_entity.as_ref())
             .map_err(|_| RustlsError::InvalidCertificate(CertificateError::BadEncoding))?;
         if !presented.has_client_auth_eku {
@@ -408,7 +446,7 @@ impl ClientCertVerifier for HotReloadingClientVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, RustlsError> {
-        let (inner, _) = self.snapshot();
+        let (inner, _) = self.snapshot()?;
         inner.verify_tls12_signature(message, cert, dss)
     }
 
@@ -418,12 +456,75 @@ impl ClientCertVerifier for HotReloadingClientVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, RustlsError> {
-        let (inner, _) = self.snapshot();
+        let (inner, _) = self.snapshot()?;
         inner.verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        let (inner, _) = self.snapshot();
-        inner.supported_verify_schemes()
+        match self.state.read() {
+            Ok(g) => g.inner.supported_verify_schemes(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod sec040_tests {
+    use super::*;
+
+    #[test]
+    fn aep_sec_040_corrupt_revocation_store_and_crl_return_deny() {
+        let fault = std::env::var("AEP_SEC040_FAULT").as_deref() == Ok("1");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = now_unix();
+        let (ca, ca_key) = ensure_mesh_ca(dir.path(), now).expect("ca");
+        let leaf = issue_client_identity(&ca, &ca_key, "AG-040", Validity::starting(now, 3600))
+            .expect("leaf");
+        let leaf_der = parse_certs(&leaf.cert_pem).expect("der");
+
+        // Corrupt revoked.json at init -> Err.
+        fs::write(revocation_store_path(dir.path()), "{not-json").expect("corrupt rev");
+        let init_err = HotReloadingClientVerifier::from_data_dir(dir.path(), &ca).is_err();
+        assert_eq!(init_err, !fault);
+
+        // Remove corrupt file -> init succeeds and valid leaf verifies.
+        fs::remove_file(revocation_store_path(dir.path())).expect("rm");
+        let verifier = HotReloadingClientVerifier::from_data_dir(dir.path(), &ca).expect("ok");
+        assert!(verifier
+            .verify_client_cert(
+                &leaf_der[0],
+                &[],
+                UnixTime::since_unix_epoch(Duration::from_secs(now + 10)),
+            )
+            .is_ok());
+
+        // Corrupt revoked.json at runtime reload -> DENY on miss.
+        fs::write(revocation_store_path(dir.path()), "{broken").expect("corrupt runtime");
+        let runtime_err = verifier.verify_client_cert(
+            &leaf_der[0],
+            &[],
+            UnixTime::since_unix_epoch(Duration::from_secs(now + 11)),
+        );
+        assert!(matches!(
+            runtime_err,
+            Err(RustlsError::InvalidCertificate(
+                CertificateError::UnknownRevocationStatus
+            ))
+        ));
+
+        // Corrupt crl.pem at runtime reload -> DENY on miss.
+        fs::remove_file(revocation_store_path(dir.path())).expect("rm");
+        fs::write(crl_pem_path(dir.path()), "NOT-A-CRL").expect("corrupt crl");
+        assert!(verifier
+            .verify_client_cert(
+                &leaf_der[0],
+                &[],
+                UnixTime::since_unix_epoch(Duration::from_secs(now + 12)),
+            )
+            .is_err());
+
+        // Invalid CRL in build_webpki_client_verifier -> Err.
+        assert!(build_webpki_client_verifier(&ca, Some("BAD-PEM")).is_err());
     }
 }

@@ -35,6 +35,8 @@ pub const PROFILE: &str = "aep-lattice-channel-v1";
 pub const KEM_LABEL: &str = "ML-KEM-768";
 pub const SYMMETRIC_LABEL: &str = "AES-256-GCM";
 pub const SIGNATURE_LABEL: &str = "ML-DSA-65";
+/// Domain prefix for ML-DSA-65 capsule v1 signatures (distinct from v2).
+pub const CAPSULE_SIG_DOMAIN_V1: &[u8] = b"aep-capsule-sig-v1\0";
 /// BM-09: HKDF info label for AES-256 key derivation from ML-KEM shared secret.
 pub const AES_KDF_INFO: &[u8] = b"aep-lattice-aes-256";
 
@@ -85,6 +87,8 @@ impl Drop for KemKeypair {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for KemKeypair {}
+
 #[derive(Clone)]
 pub struct SignKeypair {
     pub public: Vec<u8>,
@@ -105,6 +109,8 @@ impl Drop for SignKeypair {
         self.secret.zeroize();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for SignKeypair {}
 
 fn array_to_vec(bytes: impl AsRef<[u8]>) -> Vec<u8> {
     bytes.as_ref().to_vec()
@@ -127,11 +133,17 @@ fn ek_from_public(public: &[u8]) -> Result<EncapsulationKey768, CryptoError> {
 }
 
 fn dk_from_secret(secret: &[u8]) -> Result<DecapsulationKey768, CryptoError> {
-    Ok(KeyInit::new(&kem_seed_from_slice(secret)?))
+    let mut seed = kem_seed_from_slice(secret)?;
+    let dk = KeyInit::new(&seed);
+    seed.as_mut_slice().zeroize();
+    Ok(dk)
 }
 
 fn sk_from_secret(secret: &[u8]) -> Result<SigningKey<MlDsa65>, CryptoError> {
-    Ok(DsaKeyInit::new(&dsa_seed_from_slice(secret)?))
+    let mut seed = dsa_seed_from_slice(secret)?;
+    let sk = DsaKeyInit::new(&seed);
+    seed.as_mut_slice().zeroize();
+    Ok(sk)
 }
 
 fn vk_from_public(public: &[u8]) -> Result<VerifyingKey<MlDsa65>, CryptoError> {
@@ -147,18 +159,24 @@ fn ct_from_bytes(bytes: &[u8]) -> Result<Ciphertext<MlKem768>, CryptoError> {
 
 pub fn generate_kem_keypair() -> KemKeypair {
     let (dk, ek) = MlKem768::generate_keypair();
+    let mut dk_bytes = KeyExport::to_bytes(&dk);
+    let secret = dk_bytes.as_slice().to_vec();
+    dk_bytes.as_mut_slice().zeroize();
     KemKeypair {
         public: array_to_vec(KeyExport::to_bytes(&ek)),
-        secret: array_to_vec(KeyExport::to_bytes(&dk)),
+        secret,
     }
 }
 
 pub fn generate_sign_keypair() -> SignKeypair {
     let sk = SigningKey::<MlDsa65>::generate();
     let vk = sk.verifying_key();
+    let mut sk_bytes = DsaKeyExport::to_bytes(&sk);
+    let secret = sk_bytes.as_slice().to_vec();
+    sk_bytes.as_mut_slice().zeroize();
     SignKeypair {
         public: array_to_vec(DsaKeyExport::to_bytes(&vk)),
-        secret: array_to_vec(DsaKeyExport::to_bytes(&sk)),
+        secret,
     }
 }
 
@@ -243,8 +261,9 @@ fn signable_bytes(
     let mut clone = capsule.clone();
     clone.signature = None;
     let body = serde_json::to_vec(&clone).map_err(|e| CryptoError::Encode(e.to_string()))?;
-    let mut out = Vec::with_capacity(24 + binding_aad.len() + body.len());
-    out.extend_from_slice(b"aep-capsule-sig-v2\0");
+    let mut out =
+        Vec::with_capacity(CAPSULE_SIG_DOMAIN_V1.len() + 8 + binding_aad.len() + body.len());
+    out.extend_from_slice(CAPSULE_SIG_DOMAIN_V1);
     out.extend_from_slice(&(binding_aad.len() as u64).to_be_bytes());
     out.extend_from_slice(binding_aad);
     out.extend_from_slice(&body);
@@ -569,5 +588,19 @@ mod tests {
         assert!(sign_dbg.contains("<redacted>"), "{sign_dbg}");
         assert!(!kem_dbg.contains(&format!("{:?}", kem.secret)));
         assert!(!sign_dbg.contains(&format!("{:?}", sign.secret)));
+    }
+
+    #[test]
+    fn aep_sec_040_v1_v2_domains_distinct_and_zeroize_on_drop_implemented() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<KemKeypair>();
+        assert_zeroize_on_drop::<SignKeypair>();
+        assert_ne!(CAPSULE_SIG_DOMAIN_V1, CAPSULE_SIG_DOMAIN_V2);
+        let kem = generate_kem_keypair();
+        let sign = generate_sign_keypair();
+        let cap = seal(b"domain-check", &kem.public, &sign).unwrap();
+        let bytes = signable_bytes(&cap, &[]).unwrap();
+        assert!(bytes.starts_with(CAPSULE_SIG_DOMAIN_V1));
+        assert!(!bytes.starts_with(CAPSULE_SIG_DOMAIN_V2));
     }
 }

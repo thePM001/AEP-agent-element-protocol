@@ -7,7 +7,7 @@
 use aep_evidence_ledger::{
     anchor_ledger_to_base_node, generate_consistency_proof, generate_inclusion_proof,
     rfc6962_compute_root, verify_consistency_proof, verify_inclusion_proof,
-    verify_witness_signature, BaseNodeAnchorOptions, Ed25519WitnessKey, EntryAppendInput,
+    verify_witness_signature_pinned, BaseNodeAnchorOptions, Ed25519WitnessKey, EntryAppendInput,
     HelicalLedgerStore, HelixVerifyOptions, MlDsaWitnessKey, PersistentOfflineBranch,
     VerificationKind, VerificationRungInput, WitnessSignature,
 };
@@ -574,17 +574,26 @@ fn exec(cmd: Cmd) -> Result<(String, bool), String> {
             if b.latest_verif_id != latest_verif_id {
                 errors.push("latest_verif_id mismatch".into());
             }
-            if !anchors.is_empty() {
+            if anchors.is_empty() {
+                errors.push("verify-bundle requires non-empty trusted anchors".into());
+            } else {
                 match anchors.get(&b.signature.witness_id) {
-                    Some(pinned) if pinned.eq_ignore_ascii_case(&b.signature.public_key_hex) => {}
-                    _ => errors.push(format!(
+                    Some(pinned) => {
+                        if !verify_witness_signature_pinned(
+                            signing_payload.as_bytes(),
+                            &b.signature,
+                            pinned,
+                        ) {
+                            errors.push(
+                                "bundle cryptographic signature invalid or key mismatch".into(),
+                            );
+                        }
+                    }
+                    None => errors.push(format!(
                         "untrusted bundle signer {}",
                         b.signature.witness_id
                     )),
                 }
-            }
-            if !verify_witness_signature(signing_payload.as_bytes(), &b.signature) {
-                errors.push("bundle cryptographic signature invalid".into());
             }
             let valid = errors.is_empty();
             let out = serde_json::to_string_pretty(&json!({

@@ -67,8 +67,8 @@ describe("transpileCedarToGap", () => {
       "cedar:unless:principal.admin",
     ]);
     expect(gap.pattern.invariants.map((i) => [i.expr, i.severity, i.lang])).toEqual([
-      ["cedar_effect_permit_1", "soft", "gapdsl"],
-      ["cedar_effect_forbid_2", "hard", "gapdsl"],
+      ['principal == "alice" && action == "read" && resource in ["docs"] && (context.mfa == true)', "soft", "gapdsl"],
+      ['!(action == "delete" && !(principal.admin))', "hard", "gapdsl"],
     ]);
     expect(gap.pattern.invariants[1]?.description).toBe('forbid (principal, action == Action::"delete", resource) unless { principal.admin }');
   });
@@ -77,6 +77,7 @@ describe("transpileCedarToGap", () => {
     const gap = parseGapJson(transpileCedarToGap('FORBID(principal, action, resource) when { context.tags.contains({k: "v"}) };'));
     expect(gap.action.steps).toEqual(["deny"]);
     expect(gap.pattern.constraints).toEqual(['cedar:when:context.tags.contains({k: "v"})']);
+    expect(gap.pattern.invariants[0]?.expr).toBe("false");
   });
 
   it("truncates long descriptions", () => {
@@ -104,8 +105,8 @@ describe("transpileRegoToGap", () => {
       "rego:allow:2",
     ]);
     expect(gap.pattern.invariants.map((i) => [i.expr, i.severity])).toEqual([
-      ["rego_deny_1", "hard"],
-      ["rego_allow_2", "soft"],
+      ["!(input.bad == true)", "hard"],
+      ['input.user == "admin"', "soft"],
     ]);
     expect(gap.pattern.invariants[1]?.description).toBe('input.user == "admin"');
   });
@@ -273,8 +274,8 @@ describe("transpiler round trips", () => {
     const back = transpileGapToCedar(transpileCedarToGap(CEDAR));
     expect(back.match(/^permit \(/gm)).toHaveLength(1);
     expect(back.match(/^forbid \(/gm)).toHaveLength(1);
-    expect(back).toContain('action == Action::"cedar_effect_permit_1"');
-    expect(back).toContain('action == Action::"cedar_effect_forbid_2"');
+    expect(back).toContain('action == Action::"principal == \\"alice\\" && action == \\"read\\" && resource in [\\"docs\\"] && (context.mfa == true)"');
+    expect(back).toContain('action == Action::"!(action == \\"delete\\" && !(principal.admin))"');
     expect(back).toContain('resource == Resource::"cedar.imported"');
     expect(back).toContain('  // permit (principal == User::"alice"');
   });
@@ -283,8 +284,8 @@ describe("transpiler round trips", () => {
     const back = transpileGapToRego(transpileRegoToGap(REGO));
     expect(back.startsWith("package aep.demo\n")).toBe(true);
     expect(back.match(/^deny\[msg\] \{$/gm)).toHaveLength(6);
-    expect(back).toContain('not input.satisfied["rego_deny_1"]');
-    expect(back).toContain('not input.satisfied["rego_allow_2"]');
+    expect(back).toMatch(/not input\.satisfied\["input_bad_true_[0-9a-f]{8}"\]/);
+    expect(back).toMatch(/not input\.satisfied\["input_user_admin_[0-9a-f]{8}"\]/);
     expect(back).toContain('msg := sprintf("constraint failed: rego:msg:bad input %%v", [])');
     expect(back).toContain('msg := sprintf("input.bad == true\\n  msg := sprintf(\\"bad input %%v\\", [input.x])", [])');
     expect(back).not.toMatch(/sprintf\("[^"\n]*\n/);
@@ -293,7 +294,7 @@ describe("transpiler round trips", () => {
   it("crosses Cedar to Rego and Rego to Cedar through GAP", () => {
     const rego = transpileGapToRego(transpileCedarToGap(CEDAR));
     expect(rego.startsWith("package cedar.imported\n")).toBe(true);
-    expect(rego).toContain('not input.satisfied["cedar_effect_forbid_2"]');
+    expect(rego).toMatch(/not input\.satisfied\["action_delete_principal_admin_[0-9a-f]{8}"\]/);
     expect(rego).toContain('constraint failed: cedar:principal:User::\\"alice\\"');
 
     const cedar = transpileGapToCedar(transpileRegoToGap(REGO));

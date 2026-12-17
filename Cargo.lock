@@ -135,6 +135,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]
@@ -208,8 +209,11 @@ dependencies = [
 name = "aep-cartridge-dock"
 version = "2.9.0"
 dependencies = [
+ "hex",
+ "ring",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -328,8 +332,12 @@ name = "aep-covenant"
 version = "0.1.0"
 dependencies = [
  "aep-admit",
+ "aep-lattice-crypto",
+ "hex",
+ "regex",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -770,11 +778,14 @@ name = "aep-potomitan"
 version = "2.9.0"
 dependencies = [
  "aep-lattice-crypto",
+ "aes-gcm",
  "hex",
+ "rand 0.8.7",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -809,10 +820,12 @@ name = "aep-runspace-sdk"
 version = "2.9.0"
 dependencies = [
  "hex",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]

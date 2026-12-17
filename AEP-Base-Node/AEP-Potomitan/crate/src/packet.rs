@@ -1,13 +1,20 @@
 //! POTOMITAN mesh packet wire format (Yggdrasil-inspired switch payload).
 //! This crate ships a mesh packet plane.
 
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use rand::RngCore;
 use thiserror::Error;
 
 /// Four-byte magic on every POTOMITAN datagram.
 pub const PACKET_MAGIC: [u8; 4] = *b"POTM";
-/// Wire version 1 (unsigned legacy) and version 2 (ML-DSA-65 authenticated).
+/// Wire version 1 (unsigned legacy), 2 (ML-DSA-65 signed) and 3 (AES-256-GCM + ML-DSA-65 sealed).
 pub const PACKET_VERSION: u8 = 1;
 pub const PACKET_VERSION_AUTH: u8 = 2;
+pub const PACKET_VERSION_SEALED: u8 = 3;
+/// AES-256-GCM nonce and tag lengths carried inside sealed v3 wire payloads.
+pub const AEAD_NONCE_LEN: usize = 12;
+pub const AEAD_TAG_LEN: usize = 16;
 /// Max ML-DSA-65 detached signature size on wire.
 pub const MAX_SIGNATURE_LEN: usize = 8192;
 /// Default hop budget for a newly injected packet.
@@ -35,6 +42,8 @@ pub enum PacketError {
     EmptyId,
     #[error("signature invalid or too long")]
     Signature,
+    #[error("AEAD encryption or decryption failed")]
+    Crypto,
 }
 
 /// One mesh datagram: src, dst, hop budget, seq, payload and optional ML-DSA-65 signature.
@@ -72,14 +81,89 @@ impl MeshPacket {
         })
     }
 
+    /// Canonical AAD bound into AES-256-GCM encryption for `PACKET_VERSION_SEALED` packets.
+    pub fn aead_aad(&self) -> Vec<u8> {
+        let src = self.src.as_bytes();
+        let dst = self.dst.as_bytes();
+        let mut aad = Vec::with_capacity(24 + 8 + 2 + src.len() + 2 + dst.len());
+        aad.extend_from_slice(b"aep.potomitan.aead.v3\0");
+        aad.extend_from_slice(&self.seq.to_be_bytes());
+        aad.extend_from_slice(&(src.len() as u16).to_be_bytes());
+        aad.extend_from_slice(src);
+        aad.extend_from_slice(&(dst.len() as u16).to_be_bytes());
+        aad.extend_from_slice(dst);
+        aad
+    }
+
+    /// Encrypt `payload` in place with AES-256-GCM (prepends a random 12-byte nonce) and set
+    /// wire version to `PACKET_VERSION_SEALED`.
+    pub fn seal_aead(&mut self, key: &[u8; 32]) -> Result<(), PacketError> {
+        if self
+            .payload
+            .len()
+            .saturating_add(AEAD_NONCE_LEN + AEAD_TAG_LEN)
+            > MAX_PAYLOAD_LEN
+        {
+            return Err(PacketError::PayloadTooLong);
+        }
+        let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| PacketError::Crypto)?;
+        let mut nonce_bytes = [0u8; AEAD_NONCE_LEN];
+        rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+        let aad = self.aead_aad();
+        let ct = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: &self.payload,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| PacketError::Crypto)?;
+        let mut sealed = Vec::with_capacity(AEAD_NONCE_LEN + ct.len());
+        sealed.extend_from_slice(&nonce_bytes);
+        sealed.extend_from_slice(&ct);
+        self.payload = sealed;
+        self.version = PACKET_VERSION_SEALED;
+        Ok(())
+    }
+
+    /// Decrypt `payload` in place for a `PACKET_VERSION_SEALED` packet using `key`.
+    pub fn open_aead(&mut self, key: &[u8; 32]) -> Result<(), PacketError> {
+        if self.version != PACKET_VERSION_SEALED
+            || self.payload.len() < AEAD_NONCE_LEN + AEAD_TAG_LEN
+        {
+            return Err(PacketError::Crypto);
+        }
+        let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| PacketError::Crypto)?;
+        let nonce = Nonce::from_slice(&self.payload[..AEAD_NONCE_LEN]);
+        let aad = self.aead_aad();
+        let pt = cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: &self.payload[AEAD_NONCE_LEN..],
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| PacketError::Crypto)?;
+        self.payload = pt;
+        Ok(())
+    }
+
     /// Canonical bytes covered by the origin ML-DSA-65 signature (excludes hop_limit so
     /// intermediate routers can decrement hop_limit without invalidating origin auth).
     pub fn signing_bytes(&self) -> Vec<u8> {
         let src = self.src.as_bytes();
         let dst = self.dst.as_bytes();
-        let mut buf =
-            Vec::with_capacity(24 + 8 + 2 + src.len() + 2 + dst.len() + 4 + self.payload.len());
-        buf.extend_from_slice(b"aep.potomitan.pkt.v2\0");
+        let domain: &[u8] = if self.version == PACKET_VERSION_SEALED {
+            b"aep.potomitan.pkt.v3\0"
+        } else {
+            b"aep.potomitan.pkt.v2\0"
+        };
+        let mut buf = Vec::with_capacity(
+            domain.len() + 8 + 2 + src.len() + 2 + dst.len() + 4 + self.payload.len(),
+        );
+        buf.extend_from_slice(domain);
         buf.extend_from_slice(&self.seq.to_be_bytes());
         buf.extend_from_slice(&(src.len() as u16).to_be_bytes());
         buf.extend_from_slice(src);
@@ -90,7 +174,8 @@ impl MeshPacket {
         buf
     }
 
-    /// Sign this packet with an ML-DSA-65 keypair and upgrade wire version to `PACKET_VERSION_AUTH`.
+    /// Sign this packet with an ML-DSA-65 keypair. Upgrades v1 to `PACKET_VERSION_AUTH`
+    /// while preserving `PACKET_VERSION_SEALED` for AEAD-sealed packets.
     pub fn sign_with(
         &mut self,
         signer: &aep_lattice_crypto::SignKeypair,
@@ -100,14 +185,18 @@ impl MeshPacket {
         if sig.is_empty() || sig.len() > MAX_SIGNATURE_LEN {
             return Err(PacketError::Signature);
         }
-        self.version = PACKET_VERSION_AUTH;
+        if self.version != PACKET_VERSION_SEALED {
+            self.version = PACKET_VERSION_AUTH;
+        }
         self.signature = sig;
         Ok(())
     }
 
     /// Verify this packet's detached ML-DSA-65 signature against `public_key`.
     pub fn verify_with(&self, public_key: &[u8]) -> bool {
-        if self.version != PACKET_VERSION_AUTH || self.signature.is_empty() {
+        if (self.version != PACKET_VERSION_AUTH && self.version != PACKET_VERSION_SEALED)
+            || self.signature.is_empty()
+        {
             return false;
         }
         aep_lattice_crypto::mldsa65_verify_detached(
@@ -141,24 +230,31 @@ impl MeshPacket {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, PacketError> {
-        let effective_version = if !self.signature.is_empty() {
+        let effective_version = if self.version == PACKET_VERSION_SEALED {
+            PACKET_VERSION_SEALED
+        } else if !self.signature.is_empty() {
             PACKET_VERSION_AUTH
         } else {
             self.version
         };
-        if effective_version != PACKET_VERSION && effective_version != PACKET_VERSION_AUTH {
+        let has_wire_sig =
+            effective_version == PACKET_VERSION_AUTH || effective_version == PACKET_VERSION_SEALED;
+        if effective_version != PACKET_VERSION && !has_wire_sig {
             return Err(PacketError::Version);
         }
         Self::check_ids(&self.src, &self.dst)?;
         if self.payload.len() > MAX_PAYLOAD_LEN {
             return Err(PacketError::PayloadTooLong);
         }
+        if has_wire_sig && self.signature.is_empty() {
+            return Err(PacketError::Signature);
+        }
         if self.signature.len() > MAX_SIGNATURE_LEN {
             return Err(PacketError::Signature);
         }
         let src = self.src.as_bytes();
         let dst = self.dst.as_bytes();
-        let extra_sig = if effective_version == PACKET_VERSION_AUTH {
+        let extra_sig = if has_wire_sig {
             2 + self.signature.len()
         } else {
             0
@@ -177,7 +273,7 @@ impl MeshPacket {
         let plen = self.payload.len() as u16;
         out.extend_from_slice(&plen.to_be_bytes());
         out.extend_from_slice(&self.payload);
-        if effective_version == PACKET_VERSION_AUTH {
+        if has_wire_sig {
             let slen = self.signature.len() as u16;
             out.extend_from_slice(&slen.to_be_bytes());
             out.extend_from_slice(&self.signature);
@@ -193,7 +289,10 @@ impl MeshPacket {
             return Err(PacketError::BadMagic);
         }
         let version = bytes[4];
-        if version != PACKET_VERSION && version != PACKET_VERSION_AUTH {
+        if version != PACKET_VERSION
+            && version != PACKET_VERSION_AUTH
+            && version != PACKET_VERSION_SEALED
+        {
             return Err(PacketError::Version);
         }
         let hop_limit = bytes[5];
@@ -230,7 +329,7 @@ impl MeshPacket {
         }
         let payload = bytes[i..i + plen].to_vec();
         i += plen;
-        let signature = if version == PACKET_VERSION_AUTH {
+        let signature = if version == PACKET_VERSION_AUTH || version == PACKET_VERSION_SEALED {
             if bytes.len() < i + 2 {
                 return Err(PacketError::Truncated);
             }

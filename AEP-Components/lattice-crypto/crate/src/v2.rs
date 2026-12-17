@@ -124,9 +124,10 @@ pub fn encode_canonical_aad(fields: &[&[u8]]) -> Vec<u8> {
 
 /// Reconstruct an ML-DSA-65 [`SignKeypair`] deterministically from its 32-byte FIPS seed.
 pub fn sign_keypair_from_seed(seed_32: &[u8]) -> Result<SignKeypair, CryptoError> {
-    let seed: ml_dsa::Seed = Array::try_from(seed_32)
+    let mut seed: ml_dsa::Seed = Array::try_from(seed_32)
         .map_err(|_| CryptoError::Decrypt("sign secret must be 32-byte seed".into()))?;
     let sk: SigningKey<MlDsa65> = DsaKeyInit::new(&seed);
+    seed.as_mut_slice().zeroize();
     let vk = sk.verifying_key();
     Ok(SignKeypair {
         public: DsaKeyExport::to_bytes(&vk).as_slice().to_vec(),
@@ -136,9 +137,10 @@ pub fn sign_keypair_from_seed(seed_32: &[u8]) -> Result<SignKeypair, CryptoError
 
 /// Reconstruct an ML-KEM-768 [`KemKeypair`] deterministically from its 64-byte FIPS seed.
 pub fn kem_keypair_from_seed(seed_64: &[u8]) -> Result<KemKeypair, CryptoError> {
-    let seed: ml_kem::Seed = Array::try_from(seed_64)
+    let mut seed: ml_kem::Seed = Array::try_from(seed_64)
         .map_err(|_| CryptoError::Decrypt("kem secret must be 64-byte seed".into()))?;
     let dk: DecapsulationKey768 = KeyInit::new(&seed);
+    seed.as_mut_slice().zeroize();
     let ek = dk.encapsulation_key();
     Ok(KemKeypair {
         public: KeyExport::to_bytes(ek).as_slice().to_vec(),
@@ -255,9 +257,10 @@ pub fn open_v2(
     if capsule.nonce.len() != 12 {
         return Err(CryptoError::Decrypt("invalid AES-GCM nonce length".into()));
     }
-    let seed: ml_kem::Seed = Array::try_from(recipient_kem_secret)
+    let mut seed: ml_kem::Seed = Array::try_from(recipient_kem_secret)
         .map_err(|_| CryptoError::Decrypt("kem secret must be 64-byte seed".into()))?;
     let dk: DecapsulationKey768 = KeyInit::new(&seed);
+    seed.as_mut_slice().zeroize();
     let ct: Ciphertext<MlKem768> = Array::try_from(capsule.encapsulated_key.as_slice())
         .map_err(|_| CryptoError::Decrypt("encapsulated key length invalid".into()))?;
     let ss = dk.decapsulate(&ct);

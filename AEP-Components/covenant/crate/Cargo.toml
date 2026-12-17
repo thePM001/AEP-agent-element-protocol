@@ -8,8 +8,12 @@ publish = false
 
 [dependencies]
 aep-admit = { path = "../../admit/crate" }
+aep-lattice-crypto = { path = "../../lattice-crypto/crate", default-features = false }
+hex = { workspace = true }
+regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true

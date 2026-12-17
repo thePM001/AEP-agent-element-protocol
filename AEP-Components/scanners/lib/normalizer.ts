@@ -10,6 +10,7 @@ const MAX_BASE64_TOKEN_LEN = 4096;
 
 function isInvisibleOrCombining(cp: number): boolean {
   return (
+    cp === 0x0000 ||
     cp === 0x00ad ||
     (cp >= 0x0300 && cp <= 0x036f) ||
     cp === 0x061c ||

@@ -798,8 +798,16 @@ mod tests {
             Ok(d) => d,
             Err(e) => panic!("tempdir: {e}"),
         };
+        let op_key = match Ed25519WitnessKey::generate("did:aep:operator-hub") {
+            Ok(k) => k,
+            Err(e) => panic!("op key: {e}"),
+        };
         let state = match HubRuntimeState::new("sess-hub-e2e") {
-            Ok(s) => Arc::new(Mutex::new(s)),
+            Ok(mut s) => {
+                s.quarantine
+                    .register_trusted_operator("did:aep:operator-hub", op_key.public_hex.clone());
+                Arc::new(Mutex::new(s))
+            }
             Err(e) => panic!("state init: {e}"),
         };
         let security = match HubHttpSecurityConfig::default()
@@ -811,10 +819,6 @@ mod tests {
             Err(e) => panic!("security init: {e}"),
         };
         let router = build_hub_router_with_config(state, security);
-        let op_key = match Ed25519WitnessKey::generate("did:aep:operator-hub") {
-            Ok(k) => k,
-            Err(e) => panic!("op key: {e}"),
-        };
 
         // 1. /v1/routines: register, run-now under budget, deny on over-budget.
         let intent = match sign_routine_intent(

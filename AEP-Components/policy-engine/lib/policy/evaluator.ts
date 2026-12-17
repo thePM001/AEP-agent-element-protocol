@@ -1,4 +1,11 @@
-import { randomUUID, createHash, verify as cryptoVerify, createPublicKey } from "node:crypto";
+import {
+  randomUUID,
+  createHash,
+  timingSafeEqual,
+  verify as cryptoVerify,
+  createPublicKey,
+  type KeyObject,
+} from "node:crypto";
 import type {
   Policy,
   ScannersPolicyConfig,
@@ -8,6 +15,7 @@ import type {
   Gate,
   ForbiddenPattern,
 } from "./types.js";
+import { evaluateGapDslBool } from "./gap-bridge.js";
 import type { Session } from "../../../session/lib/session.js";
 import type { CovenantSpec } from "../../../covenant/lib/types.js";
 import { evaluateCovenant, type CovenantContext } from "../../../covenant/lib/evaluator.js";
@@ -77,26 +85,55 @@ function scannersConfigFromPolicy(cfg: ScannersPolicyConfig): Partial<ScannersCo
   };
 }
 
-/** Canonical bytes for agent action signatures (identity gate). */
-function agentActionCanonical(action: AgentAction): Buffer {
+function canonicalizeJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJson);
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) {
+        out[key] = canonicalizeJson(entry);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Canonical deep-sorted JSON bytes for agent action signatures (identity gate). */
+export function agentActionCanonical(action: AgentAction, sessionId: string): Buffer {
+  const timestamp =
+    action.timestamp instanceof Date ? action.timestamp.toISOString() : String(action.timestamp ?? "");
   return Buffer.from(
-    JSON.stringify({
-      tool: action.tool,
-      input: action.input ?? {},
-      agentId: action.agentId ?? null,
-    }),
+    JSON.stringify(
+      canonicalizeJson({
+        agentId: action.agentId ?? null,
+        input: action.input ?? {},
+        nonce: action.nonce ?? null,
+        sessionId,
+        timestamp,
+        tool: action.tool,
+      }),
+    ),
+    "utf8",
   );
 }
 
-function verifyAgentIdentitySignature(action: AgentAction): boolean {
-  const pem = String(action.publicKey ?? "").trim();
-  const sigB64 = String(action.signature ?? "").trim();
-  if (!pem || !sigB64) return false;
+function spkiDigestSha256(key: KeyObject): Buffer {
+  const der = key.export({ format: "der", type: "spki" });
+  return createHash("sha256").update(der).digest();
+}
+
+function verifyKeySignature(action: AgentAction, sessionId: string, key: KeyObject, sigB64: string): boolean {
   try {
-    const key = createPublicKey(pem);
     const sig = Buffer.from(sigB64, "base64");
     if (sig.length === 0) return false;
-    const payload = agentActionCanonical(action);
+    const payload = agentActionCanonical(action, sessionId);
     try {
       if (cryptoVerify(null, payload, key, sig)) return true;
     } catch {
@@ -122,6 +159,12 @@ export function labPolicyEvaluatorEnabled(): boolean {
   return v === "1" || v === "true" || v === "on";
 }
 
+interface CompiledForbidden {
+  readonly fp: ForbiddenPattern;
+  readonly regex: RegExp | null;
+  readonly errorReason?: string;
+}
+
 export class PolicyEvaluator {
   private policy: Policy;
   private policyHash: string;
@@ -130,6 +173,9 @@ export class PolicyEvaluator {
   private systemRateCounter: { count: number; windowStart: number } | undefined;
   private systemRateLimit: number;
   private scanner: ScannerPipeline | null;
+  private readonly compiledForbidden: CompiledForbidden[];
+  private readonly trustedKeyDigests: Buffer[];
+  private readonly seenNonces = new Map<string, number>();
 
   constructor(policy: Policy, options?: EvaluatorOptions) {
     this.policyHash = createHash("sha256")
@@ -137,6 +183,36 @@ export class PolicyEvaluator {
       .digest("hex");
     Object.freeze(policy);
     this.policy = policy;
+    this.compiledForbidden = policy.forbidden.map((fp): CompiledForbidden => {
+      if (!isSafeForbiddenRegex(fp.pattern)) {
+        return {
+          fp,
+          regex: null,
+          errorReason: fp.reason
+            ? `${fp.reason} (unsafe forbidden pattern refused, DENY on miss)`
+            : "unsafe forbidden pattern refused (DENY on miss)",
+        };
+      }
+      try {
+        return { fp, regex: new RegExp(fp.pattern, "u") };
+      } catch {
+        return {
+          fp,
+          regex: null,
+          errorReason: fp.reason
+            ? `${fp.reason} (invalid forbidden regex refused, DENY on miss)`
+            : "invalid forbidden regex refused (DENY on miss)",
+        };
+      }
+    });
+    this.trustedKeyDigests = [];
+    for (const rawKey of policy.identity?.trusted_public_keys ?? []) {
+      try {
+        this.trustedKeyDigests.push(spkiDigestSha256(createPublicKey(rawKey.trim())));
+      } catch {
+        /* ignore malformed trusted key entry; DENY on miss if no valid key matches */
+      }
+    }
     this.covenant = options?.covenant;
     this.intentDetector = options?.intentDetector;
     this.systemRateCounter = options?.systemRateCounter;
@@ -179,32 +255,79 @@ export class PolicyEvaluator {
       return this.deny(actionId, ["Session not activated; call activate() before evaluate()."], session);
     }
 
-    // HIGH: identity.require_agent_identity must actually enforce signatures
+    // HIGH: identity.require_agent_identity enforces pinned keys, canonical binding, freshness and replay protection
     const identityCfg = this.policy.identity;
     if (identityCfg?.require_agent_identity) {
       const trusted = identityCfg.trusted_public_keys ?? [];
-      const pub = String(action.publicKey ?? "").trim();
-      if (!pub || !String(action.signature ?? "").trim()) {
+      if (trusted.length === 0) {
         return this.deny(
           actionId,
-          ["Agent identity required: publicKey and signature must be present."],
+          ["Agent identity required: policy.identity.trusted_public_keys must not be empty."],
           session,
         );
       }
-      if (trusted.length > 0 && !trusted.includes(pub)) {
+      const pub = String(action.publicKey ?? "").trim();
+      const sigB64 = String(action.signature ?? "").trim();
+      const nonce = String(action.nonce ?? "").trim();
+      if (!pub || !sigB64 || !nonce) {
+        return this.deny(
+          actionId,
+          ["Agent identity required: publicKey, signature and nonce must be present."],
+          session,
+        );
+      }
+      if (action.sessionId !== session.id) {
+        return this.deny(actionId, ["Agent identity sessionId mismatch."], session);
+      }
+      const nowMs = Date.now();
+      const tsMs = action.timestamp instanceof Date ? action.timestamp.getTime() : Number.NaN;
+      const maxAgeMs = identityCfg.max_signature_age_ms ?? 300_000;
+      if (!Number.isFinite(tsMs) || nowMs - tsMs > maxAgeMs || tsMs - nowMs > 30_000) {
+        return this.deny(
+          actionId,
+          ["Agent identity signature timestamp is expired or skewed."],
+          session,
+        );
+      }
+      let keyObj: KeyObject;
+      let digest: Buffer;
+      try {
+        keyObj = createPublicKey(pub);
+        digest = spkiDigestSha256(keyObj);
+      } catch {
+        return this.deny(actionId, ["Agent publicKey is invalid."], session);
+      }
+      const keyTrusted = this.trustedKeyDigests.some(
+        (td) => td.length === digest.length && timingSafeEqual(td, digest),
+      );
+      if (!keyTrusted) {
         return this.deny(
           actionId,
           ["Agent publicKey is not in policy.identity.trusted_public_keys."],
           session,
         );
       }
-      if (!verifyAgentIdentitySignature(action)) {
+      if (!verifyKeySignature(action, session.id, keyObj, sigB64)) {
         return this.deny(
           actionId,
           ["Agent identity signature verification failed."],
           session,
         );
       }
+      for (const [k, exp] of this.seenNonces) {
+        if (exp <= nowMs) this.seenNonces.delete(k);
+      }
+      const replayKey = `${digest.toString("hex")}:${session.id}:${nonce}`;
+      if (this.seenNonces.has(replayKey)) {
+        return this.deny(actionId, ["Agent identity nonce replay detected."], session);
+      }
+      const maxNonces = identityCfg.max_seen_nonces ?? 4096;
+      while (this.seenNonces.size >= maxNonces) {
+        const oldest = this.seenNonces.keys().next().value;
+        if (oldest === undefined) break;
+        this.seenNonces.delete(oldest);
+      }
+      this.seenNonces.set(replayKey, tsMs + maxAgeMs);
     }
 
     // Step 1: Session state check
@@ -395,6 +518,61 @@ export class PolicyEvaluator {
       );
     }
 
+    // Step 9b: GAP/Cedar/Rego predicate enforcement (DENY on miss)
+    if (this.policy.predicates.length > 0) {
+      const env: Record<string, unknown> = { ...action.input };
+      env.input = action.input;
+      env.tool = action.tool;
+      env.action = action.tool;
+      if (action.agentId !== undefined) {
+        env.agentId = action.agentId;
+        env.agent_id = action.agentId;
+      }
+      if (env.context === undefined || typeof env.context !== "object" || env.context === null) {
+        env.context = {};
+      }
+      const rawPrincipal = action.input.principal;
+      if (rawPrincipal !== undefined && typeof rawPrincipal === "object" && rawPrincipal !== null && !Array.isArray(rawPrincipal)) {
+        for (const [pk, pv] of Object.entries(rawPrincipal as Record<string, unknown>)) {
+          env[`principal.${pk}`] = pv;
+        }
+      } else if (rawPrincipal === undefined && action.agentId !== undefined) {
+        env.principal = action.agentId;
+      }
+      if (action.input.resource !== undefined) {
+        env.resource = action.input.resource;
+      }
+      let permitCount = 0;
+      let permitMatched = false;
+      for (const pred of this.policy.predicates) {
+        if (pred.effect === "permit") {
+          permitCount += 1;
+          try {
+            if (evaluateGapDslBool(pred.expr, env)) {
+              permitMatched = true;
+            }
+          } catch {
+            /* permit predicate did not match */
+          }
+        } else {
+          try {
+            if (!evaluateGapDslBool(pred.expr, env)) {
+              return this.deny(actionId, [`Policy predicate denied: ${pred.expr}`], session);
+            }
+          } catch {
+            return this.deny(
+              actionId,
+              [`Policy predicate evaluation failed (DENY on miss): ${pred.expr}`],
+              session,
+            );
+          }
+        }
+      }
+      if (permitCount > 0 && !permitMatched) {
+        return this.deny(actionId, ["No permit predicate matched action."], session);
+      }
+    }
+
  // Agent permission is GAP dimension Conjunction.
 
     // Step 10: Budget/limit check
@@ -501,30 +679,17 @@ export class PolicyEvaluator {
   }
 
   private checkForbidden(action: AgentAction): ForbiddenPattern | null {
+    if (this.compiledForbidden.length === 0) return null;
     const scannable = extractScannableText(action.tool, action.input);
-    for (const fp of this.policy.forbidden) {
-      // DENY on miss: invalid or unsafe (ReDoS/oversized) forbidden patterns refuse the action
-      // rather than silently degrading to a literal substring check.
-      if (!isSafeForbiddenRegex(fp.pattern)) {
+    for (const entry of this.compiledForbidden) {
+      if (entry.regex === null) {
         return {
-          ...fp,
-          reason: fp.reason
-            ? `${fp.reason} (unsafe forbidden pattern refused, DENY on miss)`
-            : "unsafe forbidden pattern refused (DENY on miss)",
+          ...entry.fp,
+          reason: entry.errorReason ?? "unsafe forbidden pattern refused (DENY on miss)",
         };
       }
-      try {
-        const regex = new RegExp(fp.pattern, "u");
-        if (regex.test(action.tool) || regex.test(scannable)) {
-          return fp;
-        }
-      } catch {
-        return {
-          ...fp,
-          reason: fp.reason
-            ? `${fp.reason} (invalid forbidden regex refused, DENY on miss)`
-            : "invalid forbidden regex refused (DENY on miss)",
-        };
+      if (entry.regex.test(action.tool) || entry.regex.test(scannable)) {
+        return entry.fp;
       }
     }
     return null;
@@ -623,6 +788,16 @@ export class PolicyEvaluator {
       if (
         !scope.binaries.includes(cmd) &&
         !scope.binaries.includes("*")
+      ) {
+        return false;
+      }
+    }
+
+    if (scope.agent_ids) {
+      if (
+        action.agentId === undefined ||
+        action.agentId === "" ||
+        (!scope.agent_ids.includes(action.agentId) && !scope.agent_ids.includes("*"))
       ) {
         return false;
       }

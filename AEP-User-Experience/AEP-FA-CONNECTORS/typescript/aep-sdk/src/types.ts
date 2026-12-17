@@ -147,6 +147,7 @@ export interface DockedLeaseInfo {
   readonly not_after_unix: number;
   readonly revoked: boolean;
   readonly biscuit_seal_sha256: string;
+  readonly biscuit_signature_hex?: string;
   readonly forensic_table_bytes: number;
 }
 

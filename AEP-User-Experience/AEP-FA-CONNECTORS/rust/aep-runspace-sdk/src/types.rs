@@ -272,5 +272,7 @@ pub struct DockedLeaseInfo {
     pub not_after_unix: i64,
     pub revoked: bool,
     pub biscuit_seal_sha256: String,
+    #[serde(default)]
+    pub biscuit_signature_hex: String,
     pub forensic_table_bytes: usize,
 }

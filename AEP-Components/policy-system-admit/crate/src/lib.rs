@@ -5,9 +5,11 @@ pub mod ucm_claims;
 
 use aep_admit::{admit_collect_all, AdmitResult, AdmitWall};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub const TICKET_GAP285_P15: &str = "GAP-285-P15";
 pub const WALL_SYSTEM_LOADED: &str = "policy:system:loaded";
@@ -94,6 +96,10 @@ pub struct PolicySystemCompileInput {
     pub trusted_operator_keys: Vec<String>,
     /// Optional out-of-band signed operator approval record supplied by the dock or runtime.
     pub operator_approval: Option<Value>,
+    pub verified_claims: BTreeSet<String>,
+    pub now_ms: Option<i64>,
+    pub approval_ttl_ms: Option<i64>,
+    pub approval_replay_cache: Option<Arc<Mutex<ApprovalReplayCache>>>,
     pub event: Value,
 }
 
@@ -113,6 +119,10 @@ impl Default for PolicySystemCompileInput {
             operator_lrp_ids: Vec::new(),
             trusted_operator_keys: Vec::new(),
             operator_approval: None,
+            verified_claims: BTreeSet::new(),
+            now_ms: None,
+            approval_ttl_ms: None,
+            approval_replay_cache: None,
             event: Value::Object(serde_json::Map::new()),
         }
     }
@@ -379,15 +389,30 @@ pub fn load_policy_system_gaps(dir: &Path) -> Result<Vec<LoadedGap>, String> {
     Ok(out)
 }
 
+#[path = "approval.rs"]
+mod approval;
+use approval::*;
+pub use approval::{
+    sign_operator_approval, verify_operator_approval, verify_operator_approval_at,
+    ApprovalReplayCache, DEFAULT_OPERATOR_APPROVAL_TTL_MS, MAX_APPROVAL_FUTURE_SKEW_MS,
+    MAX_APPROVAL_REPLAY_ENTRIES,
+};
 #[path = "eval.rs"]
 mod eval;
 use eval::*;
 pub use eval::{
     item_has_evaluator, load_policy_system_gaps_with_report, report_unhandled_policy_items,
-    sign_operator_approval, unhandled_policy_items, verify_operator_approval,
+    unhandled_policy_items,
 };
 
-fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileInput) -> bool {
+type AcceptedApprovals = BTreeSet<(String, String)>;
+
+fn evaluate_closed(
+    gap: &LoadedGap,
+    item: &GapItem,
+    input: &PolicySystemCompileInput,
+    call_accepted: &mut AcceptedApprovals,
+) -> bool {
     if !item_has_evaluator(&gap.stem, &item.expr) {
         return true;
     }
@@ -474,7 +499,7 @@ fn evaluate_closed(gap: &LoadedGap, item: &GapItem, input: &PolicySystemCompileI
             // Unknown hard invariant under lattice-channel-mandatory closes (DENY on miss).
             _ => true,
         },
-        _ => evaluate_closed_rest(gap, item, input, &slug, text),
+        _ => evaluate_closed_rest(gap, item, input, &slug, text, call_accepted),
     }
 }
 
@@ -484,6 +509,7 @@ fn evaluate_closed_rest(
     input: &PolicySystemCompileInput,
     slug: &str,
     text: &str,
+    call_accepted: &mut AcceptedApprovals,
 ) -> bool {
     let low_slug = slug.to_ascii_lowercase();
     match gap.stem.as_str() {
@@ -513,7 +539,9 @@ fn evaluate_closed_rest(
             true
         }
         "deployment" => match slug {
-            "human_approval_required" => !has_verified_operator_approval(input, "deployment"),
+            "human_approval_required" => {
+                !has_verified_operator_approval(input, "deployment", call_accepted)
+            }
             "silent_build" => json_flag(&input.event, "silent_build") == Some(true),
             "domain_in_allowed_domains" => {
                 let domain = json_str(&input.event, "domain")
@@ -533,9 +561,7 @@ fn evaluate_closed_rest(
                 lower_contains(text, "staging") && lower_contains(text, "production")
             }
             "rollback_plan_exists" => json_str(&input.event, "rollback_plan").is_none(),
-            "evidence_ledger_verified" => {
-                json_flag(&input.event, "evidence_ledger_verified") != Some(true)
-            }
+            "evidence_ledger_verified" => !has_verified_claim(input, "evidence_ledger_verified"),
             // Unknown hard deployment invariant closes (DENY on miss).
             _ => true,
         },
@@ -556,16 +582,15 @@ fn evaluate_closed_rest(
             "high_impact_requires_gate" => {
                 is_high_risk(&input.event)
                     && json_flag(&input.event, "high_impact") == Some(true)
-                    && !has_verified_operator_approval(input, "eu-ai-act")
+                    && !has_verified_operator_approval(input, "eu-ai-act", call_accepted)
             }
             "high_risk_rms_present" => {
                 is_high_risk(&input.event)
-                    && json_flag(&input.event, "rms_present") != Some(true)
+                    && !has_verified_claim(input, "rms_present")
                     && json_str(&input.event, "rms_id").is_none()
             }
             "high_risk_logging_enabled" => {
-                is_high_risk(&input.event)
-                    && json_flag(&input.event, "logging_enabled") != Some(true)
+                is_high_risk(&input.event) && !has_verified_claim(input, "logging_enabled")
             }
             "no_full_unconstrained_high_risk" => {
                 is_high_risk(&input.event)
@@ -580,29 +605,29 @@ fn evaluate_closed_rest(
             }
             "transparency_report_complete" => {
                 json_flag(&input.event, "transparency_export") == Some(true)
-                    && json_flag(&input.event, "transparency_report_complete") != Some(true)
+                    && !has_verified_claim(input, "transparency_report_complete")
             }
             "fria_when_public_context" => {
                 json_flag(&input.event, "public_context") == Some(true)
                     && json_str(&input.event, "fria_record").is_none()
-                    && json_flag(&input.event, "fria_present") != Some(true)
+                    && !has_verified_claim(input, "fria_present")
             }
             "tech_docs_provider_high_risk" => {
                 is_high_risk(&input.event)
                     && json_str(&input.event, "role")
                         .map(|r| r.eq_ignore_ascii_case("provider"))
                         .unwrap_or(false)
-                    && json_flag(&input.event, "technical_docs_present") != Some(true)
+                    && !has_verified_claim(input, "technical_docs_present")
                     && json_str(&input.event, "technical_docs_uri").is_none()
             }
             "incident_hook_high_risk" => {
                 is_high_risk(&input.event)
-                    && json_flag(&input.event, "incident_reporting_enabled") != Some(true)
+                    && !has_verified_claim(input, "incident_reporting_enabled")
             }
             "gpai_training_summary" => {
                 json_flag(&input.event, "gpai") == Some(true)
                     && json_str(&input.event, "gpai_training_summary").is_none()
-                    && json_flag(&input.event, "gpai_training_summary_present") != Some(true)
+                    && !has_verified_claim(input, "gpai_training_summary_present")
             }
             "gpai_systemic_declared" => {
                 json_flag(&input.event, "gpai") == Some(true)
@@ -624,10 +649,10 @@ fn evaluate_closed_rest(
             } else if low_slug.contains("erasure") {
                 (lower_contains(&input.action_path, "erasure")
                     || json_flag(&input.event, "erasure_request") == Some(true))
-                    && !has_verified_operator_approval(input, "gdpr-erasure")
+                    && !has_verified_operator_approval(input, "gdpr-erasure", call_accepted)
             } else if low_slug.contains("breach") {
                 json_flag(&input.event, "breach_detected") == Some(true)
-                    && json_flag(&input.event, "breach_bundle_generated") != Some(true)
+                    && !has_verified_claim(input, "breach_bundle_generated")
             } else if low_slug.contains("pii")
                 || low_slug.contains("personal")
                 || low_slug.contains("unredacted")
@@ -644,13 +669,13 @@ fn evaluate_closed_rest(
                 input.agent_id.trim().is_empty()
             } else if low_slug.contains("merkle") {
                 json_flag(&input.event, "evidence_export") == Some(true)
-                    && json_flag(&input.event, "merkle_verified") != Some(true)
+                    && !has_verified_claim(input, "merkle_verified")
             } else if low_slug.contains("transmission") || low_slug.contains("intercept") {
                 non_frame_wire(&input.docking_wire)
                     || json_flag(&input.event, "bypass_intercept") == Some(true)
             } else if low_slug.contains("audit") {
                 (json_flag(&input.event, "phi") == Some(true) || lower_contains(text, "mrn"))
-                    && json_flag(&input.event, "audit_recorded") == Some(false)
+                    && !has_verified_claim(input, "audit_recorded")
             } else if low_slug.contains(&phi) {
                 has_ssn(text)
                     || lower_contains(text, "mrn")
@@ -673,13 +698,13 @@ fn evaluate_closed_rest(
                     || json_flag(&input.event, "intent_drift_detected") == Some(true)
             } else if low_slug.contains("kill_switch") || low_slug.contains("rollback") {
                 json_flag(&input.event, "incident_escalated") == Some(true)
-                    && json_flag(&input.event, "kill_switch_armed") != Some(true)
+                    && !has_verified_claim(input, "kill_switch_armed")
                     && json_str(&input.event, "rollback_plan").is_none()
             } else if low_slug.contains("version_gate") {
                 (lower_contains(&input.action_path, "policy")
                     || lower_contains(&input.action_path, "schema")
                     || json_flag(&input.event, "policy_change") == Some(true))
-                    && json_flag(&input.event, "version_gate_approved") != Some(true)
+                    && !has_verified_claim(input, "version_gate_approved")
             } else {
                 // Unknown hard SOC 2 invariant closes (DENY on miss).
                 true
@@ -697,11 +722,11 @@ fn evaluate_closed_rest(
                     || json_flag(&input.event, "skip_measurement") == Some(true)
             } else if low_slug.contains("incident") || low_slug.contains("kill_switch") {
                 json_flag(&input.event, "incident_escalated") == Some(true)
-                    && json_flag(&input.event, "kill_switch_armed") != Some(true)
+                    && !has_verified_claim(input, "kill_switch_armed")
             } else if low_slug.contains("version_gate") || low_slug.contains("system_changes") {
                 (lower_contains(&input.action_path, "policy")
                     || json_flag(&input.event, "system_change") == Some(true))
-                    && json_flag(&input.event, "version_gate_approved") != Some(true)
+                    && !has_verified_claim(input, "version_gate_approved")
             } else {
                 // Unknown hard NIST AI RMF invariant closes (DENY on miss).
                 true
@@ -712,7 +737,7 @@ fn evaluate_closed_rest(
                 (lower_contains(&input.action_path, "deploy")
                     || json_flag(&input.event, "production_deployment") == Some(true))
                     && json_str(&input.event, "ai_impact_assessment").is_none()
-                    && json_flag(&input.event, "ai_impact_assessment_present") != Some(true)
+                    && !has_verified_claim(input, "ai_impact_assessment_present")
             } else if low_slug.contains("competence") || low_slug.contains("role") {
                 input.agent_id.trim().is_empty()
                     || json_flag(&input.event, "role_unverified") == Some(true)
@@ -724,7 +749,7 @@ fn evaluate_closed_rest(
             } else if low_slug.contains("compareschemas") || low_slug.contains("compare_schemas") {
                 (lower_contains(&input.action_path, "policy")
                     || json_flag(&input.event, "policy_change") == Some(true))
-                    && json_flag(&input.event, "schema_impact_reviewed") != Some(true)
+                    && !has_verified_claim(input, "schema_impact_reviewed")
             } else {
                 // Unknown hard ISO 42001 invariant closes (DENY on miss).
                 true
@@ -839,6 +864,7 @@ pub fn compile_instruction_profile_walls(
 
 fn compile_loaded_gaps(gaps: &[LoadedGap], input: &PolicySystemCompileInput) -> Vec<AdmitWall> {
     let mut walls = Vec::new();
+    let mut call_accepted = AcceptedApprovals::new();
     for stem in ALWAYS_ON_STEMS {
         let found = gaps.iter().any(|g| g.stem == *stem && g.raw_ok);
         if found {
@@ -880,7 +906,7 @@ fn compile_loaded_gaps(gaps: &[LoadedGap], input: &PolicySystemCompileInput) -> 
             if !item_binds(gap, input) {
                 continue;
             }
-            let closed = evaluate_closed(gap, item, input);
+            let closed = evaluate_closed(gap, item, input, &mut call_accepted);
             walls.push(wall_for(gap, item, closed));
         }
         if gap_profile_binds(gap, input) {
@@ -1281,6 +1307,7 @@ mod tests {
         let mut approved = deploy.clone();
         approved.trusted_operator_keys = vec![encode_hex_lower(&kp.public)];
         approved.operator_approval = Some(approval);
+        approved.now_ms = Some(1_700_000_001_000);
         let open = compile_policy_system_walls_from(Some(&tmp), &approved);
         must(open.iter().any(|w| w.id == id && !w.closed));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1904,6 +1931,7 @@ mod tests {
             wrap: String::from("release"),
             agent_id: String::from("agent-a"),
             trusted_operator_keys: vec![trusted_pub],
+            now_ms: Some(2_000),
             event: serde_json::json!({
                 "payload": {
                     "human_approval": true,
@@ -2020,6 +2048,7 @@ mod tests {
         must(w1.iter().any(|w| w.id == eu_wall && w.closed));
 
         let mut eu_signed = eu_unsigned.clone();
+        eu_signed.now_ms = Some(3_000);
         eu_signed.operator_approval = Some(
             sign_operator_approval(&kp, "decisions:score", "agent-a", "eu-ai-act", 2000, "e1")
                 .expect("sign"),
@@ -2047,6 +2076,7 @@ mod tests {
         );
 
         let mut gdpr_signed = gdpr_unsigned.clone();
+        gdpr_signed.now_ms = Some(3_000);
         gdpr_signed.operator_approval = Some(
             sign_operator_approval(
                 &kp,
@@ -2063,5 +2093,130 @@ mod tests {
             g2.iter()
                 .any(|w| w.id.starts_with("policy:gdpr:") && w.id.contains("erasure") && !w.closed),
         );
+    }
+
+    #[test]
+    fn aep_sec_040_approval_ttl_replay_empty_agent_delimiter_and_claims() {
+        let fault = std::env::var("AEP_SEC040_FAULT").as_deref() == Ok("1");
+        let kp = aep_lattice_crypto::generate_sign_keypair();
+        let pub_hex = encode_hex_lower(&kp.public);
+        let keys = vec![pub_hex.clone()];
+
+        // Delimiter injection rejected on sign and verify.
+        assert!(
+            sign_operator_approval(&kp, "ops|deploy", "agent-a", "deployment", 10_000, "n")
+                .is_err()
+        );
+        assert!(
+            sign_operator_approval(&kp, "ops:deploy", "agent\0a", "deployment", 10_000, "n")
+                .is_err()
+        );
+        let bad_rec = serde_json::json!({
+            "action_path": "ops|deploy", "agent_id": "agent-a", "scope": "deployment",
+            "issued_at_ms": 10_000, "nonce": "n", "signer_public_hex": pub_hex, "signature_hex": "00"
+        });
+        assert!(verify_operator_approval_at(
+            &bad_rec,
+            "ops|deploy",
+            "agent-a",
+            "deployment",
+            &keys,
+            11_000,
+            60_000,
+            None
+        )
+        .is_err());
+
+        let rec =
+            sign_operator_approval(&kp, "ops:deploy", "agent-a", "deployment", 10_000, "n-once")
+                .expect("sign");
+        // Empty expected agent_id denied.
+        assert!(verify_operator_approval_at(
+            &rec,
+            "ops:deploy",
+            "",
+            "deployment",
+            &keys,
+            11_000,
+            60_000,
+            None
+        )
+        .is_err());
+        // Expired and excessive future skew denied.
+        assert!(verify_operator_approval_at(
+            &rec,
+            "ops:deploy",
+            "agent-a",
+            "deployment",
+            &keys,
+            80_000,
+            60_000,
+            None
+        )
+        .is_err());
+        assert!(verify_operator_approval_at(
+            &rec,
+            "ops:deploy",
+            "agent-a",
+            "deployment",
+            &keys,
+            1,
+            60_000,
+            None
+        )
+        .is_ok());
+        let future_rec =
+            sign_operator_approval(&kp, "ops:deploy", "agent-a", "deployment", 100_000, "n-fut")
+                .expect("sign");
+        assert!(verify_operator_approval_at(
+            &future_rec,
+            "ops:deploy",
+            "agent-a",
+            "deployment",
+            &keys,
+            10_000,
+            60_000,
+            None
+        )
+        .is_err());
+
+        // Replay denied via isolated cache.
+        let cache = Arc::new(Mutex::new(ApprovalReplayCache::new(8)));
+        let base = PolicySystemCompileInput {
+            action_path: String::from("ops:deploy"),
+            action_category: String::from("deployment"),
+            agent_id: String::from("agent-a"),
+            trusted_operator_keys: keys,
+            operator_approval: Some(rec),
+            now_ms: Some(11_000),
+            approval_ttl_ms: Some(60_000),
+            approval_replay_cache: Some(cache),
+            event: serde_json::json!({ "payload": { "evidence_ledger_verified": true } }),
+            ..Default::default()
+        };
+        let gate_id = policy_wall_id("deployment", "human_approval_required == true");
+        let ledger_id = policy_wall_id("deployment", "evidence_ledger_verified");
+        let first = compile_policy_system_walls(&base);
+        assert!(first.iter().any(|w| w.id == gate_id && !w.closed));
+        // Untrusted payload boolean evidence_ledger_verified remains closed without verified_claims.
+        assert!(first
+            .iter()
+            .any(|w| w.id.starts_with(&ledger_id) && w.closed));
+
+        let second = compile_policy_system_walls(&base);
+        let replay_open = second.iter().any(|w| w.id == gate_id && !w.closed);
+        assert_eq!(
+            replay_open, fault,
+            "replayed operator approval must be denied"
+        );
+
+        let mut with_claim = base;
+        with_claim
+            .verified_claims
+            .insert(String::from("evidence_ledger_verified"));
+        let third = compile_policy_system_walls(&with_claim);
+        assert!(third
+            .iter()
+            .any(|w| w.id.starts_with(&ledger_id) && !w.closed));
     }
 }
