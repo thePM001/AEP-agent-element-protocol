@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,9 +14,12 @@ use crate::audit::{
     append_audit_entry, append_escalation_audit_entry, verify_audit_chain, GENESIS_HASH,
 };
 use crate::caw::{
-    copy_tree_clean, create_caw_session, exec_in_caw_sandbox, normalize_sha256_hex_64,
-    resolve_escalation_verdict, restore_tree_from_snapshot, scan_text_admit,
-    validate_ocap_lease_handle, EscalationVerdict,
+    authorize_exec_escalation, copy_tree_clean, create_caw_session, evaluate_escalation_gate,
+    exec_in_caw_sandbox, load_pinned_pubkey_hex, normalize_sha256_hex_64,
+    open_regular_readonly_nofollow, resolve_escalation_verdict, restore_tree_from_snapshot,
+    scan_text_admit, validate_var_name, verify_signed_ocap_lease, write_atomic_locked,
+    write_file_nofollow, EscalationVerdict, SignedOcapLease, APPROVER_PUBKEY_FILE,
+    OCAP_ISSUER_PUBKEY_FILE,
 };
 use crate::dynaep::{
     evaluate_and_advance, PersistedDynAepState, ACT_DELIVER, ACT_EXEC, ACT_SPAWN, ACT_TERMINATE,
@@ -150,6 +154,9 @@ pub struct CellRecord {
     pub caw_profile: String,
     /// Optional CAW session identifier created inside `aep-caw-runtime`.
     pub caw_session_id: Option<String>,
+    /// Optional CAW data directory recorded at spawn for branched sibling cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caw_data_dir: Option<PathBuf>,
     /// Current lifecycle phase.
     pub phase: CellPhase,
     /// Bound isolated workspace metadata and initial tree digest.
@@ -173,6 +180,12 @@ pub struct CellRecord {
     /// Scoped single-call opaque OCap lease handle granted by the most recent valid resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_ocap_lease_id: Option<String>,
+    /// Expiry Unix timestamp of `active_ocap_lease_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ocap_expires_at_unix: Option<u64>,
+    /// Action path authorized by the most recent valid resume for single-call escalation exec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_action_path: Option<String>,
 }
 
 /// Receipt emitted after an admitted artifact delivery out of a cell.
@@ -215,6 +228,8 @@ pub struct SpawnOptions {
 #[derive(Debug, Clone)]
 pub struct CellManager {
     state_root: PathBuf,
+    approver_public_key_hex: Option<String>,
+    ocap_issuer_public_key_hex: Option<String>,
 }
 
 impl CellManager {
@@ -222,7 +237,20 @@ impl CellManager {
     pub fn new(state_root: impl Into<PathBuf>) -> Self {
         Self {
             state_root: state_root.into(),
+            approver_public_key_hex: None,
+            ocap_issuer_public_key_hex: None,
         }
+    }
+
+    /// Configures pinned FIPS 204 ML-DSA-65 verifying keys for ESCALATE approvals and OCap leases.
+    pub fn with_verifying_keys(
+        mut self,
+        approver_public_key_hex: impl Into<String>,
+        ocap_issuer_public_key_hex: impl Into<String>,
+    ) -> Self {
+        self.approver_public_key_hex = Some(approver_public_key_hex.into());
+        self.ocap_issuer_public_key_hex = Some(ocap_issuer_public_key_hex.into());
+        self
     }
 
     /// Root state directory path.
@@ -245,22 +273,8 @@ impl CellManager {
 
     fn save_record(&self, record: &CellRecord) -> Result<()> {
         let dir = self.cell_dir(&record.cell_id);
-        fs::create_dir_all(&dir).map_err(|source| CoshellError::Io {
-            path: dir.display().to_string(),
-            source,
-        })?;
-        let path = self.manifest_path(&record.cell_id);
         let bytes = serde_json::to_vec_pretty(record)?;
-        let tmp = dir.join("cell.json.tmp");
-        fs::write(&tmp, bytes).map_err(|source| CoshellError::Io {
-            path: tmp.display().to_string(),
-            source,
-        })?;
-        fs::rename(&tmp, &path).map_err(|source| CoshellError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
-        Ok(())
+        write_atomic_locked(&dir, "cell.json", ".cell.lock", &bytes)
     }
 
     /// Loads an existing cell manifest.
@@ -286,6 +300,9 @@ impl CellManager {
     pub fn spawn(&self, opts: SpawnOptions) -> Result<CellRecord> {
         validate_cell_id(&opts.cell_id)?;
         validate_cell_id(&opts.agent_id)?;
+        for (k, _) in &opts.caw_vars {
+            validate_var_name(k)?;
+        }
         if self.manifest_path(&opts.cell_id).exists() {
             return Err(CoshellError::InvalidInput(format!(
                 "cell already exists: {}",
@@ -327,6 +344,7 @@ impl CellManager {
             agent_id: opts.agent_id,
             caw_profile: opts.caw_profile,
             caw_session_id,
+            caw_data_dir: opts.caw_data_dir,
             phase: CellPhase::Active,
             workspace: binding,
             dynaep: dynaep_state,
@@ -337,6 +355,8 @@ impl CellManager {
             active_checkpoint_id: None,
             last_checkpoint_sha256: None,
             active_ocap_lease_id: None,
+            active_ocap_expires_at_unix: None,
+            approved_action_path: None,
         };
         self.save_record(&record)?;
         append_audit_entry(
@@ -383,6 +403,35 @@ impl CellManager {
             return Err(CoshellError::PolicyDenied(format!(
                 "cell {cell_id} is terminated"
             )));
+        }
+
+        // Evaluate pre-execution escalation gate (DENY on miss).
+        let decision = evaluate_escalation_gate(command, &[]);
+        let consumed_lease = match authorize_exec_escalation(
+            &decision,
+            command,
+            record.active_ocap_lease_id.as_deref(),
+            record.active_ocap_expires_at_unix,
+            record.approved_action_path.as_deref(),
+            now_ms() / 1000,
+        ) {
+            Ok(consumed) => consumed,
+            Err(err) => {
+                let _ = append_audit_entry(
+                    &self.audit_path(cell_id),
+                    cell_id,
+                    "cell.exec",
+                    "deny",
+                    &err.to_string(),
+                );
+                return Err(err);
+            }
+        };
+        if consumed_lease {
+            record.active_ocap_lease_id = None;
+            record.active_ocap_expires_at_unix = None;
+            record.approved_action_path = None;
+            self.save_record(&record)?;
         }
 
         // Re-check workspace boundary before every execution.
@@ -471,7 +520,7 @@ impl CellManager {
             let _ = append_audit_entry(
                 &self.audit_path(cell_id),
                 cell_id,
-                "cell.exec",
+                "cell.deliver",
                 "deny",
                 &err.to_string(),
             );
@@ -495,6 +544,11 @@ impl CellManager {
         }
 
         let candidate = record.workspace.workspace_root.join(rel_path);
+        if fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(CoshellError::WorkspaceViolation(format!(
+                "artifact symlink forbidden: {relative_artifact}"
+            )));
+        }
         let canonical = fs::canonicalize(&candidate).map_err(|source| CoshellError::Io {
             path: candidate.display().to_string(),
             source,
@@ -506,21 +560,23 @@ impl CellManager {
             )));
         }
 
-        let bytes = fs::read(&canonical).map_err(|source| CoshellError::Io {
-            path: canonical.display().to_string(),
-            source,
-        })?;
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            if let Err(err) = scan_text_admit(text) {
-                let _ = append_audit_entry(
-                    &self.audit_path(cell_id),
-                    cell_id,
-                    "cell.deliver",
-                    "deny",
-                    &err.to_string(),
-                );
-                return Err(err);
-            }
+        let mut bytes = Vec::new();
+        open_regular_readonly_nofollow(&canonical)?
+            .read_to_end(&mut bytes)
+            .map_err(|source| CoshellError::Io {
+                path: canonical.display().to_string(),
+                source,
+            })?;
+        let lossy_text = String::from_utf8_lossy(&bytes);
+        if let Err(err) = scan_text_admit(&lossy_text) {
+            let _ = append_audit_entry(
+                &self.audit_path(cell_id),
+                cell_id,
+                "cell.deliver",
+                "deny",
+                &err.to_string(),
+            );
+            return Err(err);
         }
 
         let sha256 = hex::encode(Sha256::digest(&bytes));
@@ -544,16 +600,7 @@ impl CellManager {
             return Err(err);
         }
 
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|source| CoshellError::Io {
-                path: parent.display().to_string(),
-                source,
-            })?;
-        }
-        fs::write(destination, &bytes).map_err(|source| CoshellError::Io {
-            path: destination.display().to_string(),
-            source,
-        })?;
+        write_file_nofollow(destination, &bytes)?;
 
         record.deliver_count += 1;
         self.save_record(&record)?;
@@ -627,22 +674,13 @@ impl CellManager {
 
     fn save_checkpoint(&self, cp: &CellCheckpoint) -> Result<()> {
         let dir = self.checkpoint_dir(&cp.cell_id);
-        fs::create_dir_all(&dir).map_err(|source| CoshellError::Io {
-            path: dir.display().to_string(),
-            source,
-        })?;
-        let path = self.checkpoint_path(&cp.cell_id, &cp.checkpoint_id);
-        let tmp = dir.join(format!("{}.json.tmp", cp.checkpoint_id));
         let bytes = serde_json::to_vec_pretty(cp)?;
-        fs::write(&tmp, bytes).map_err(|source| CoshellError::Io {
-            path: tmp.display().to_string(),
-            source,
-        })?;
-        fs::rename(&tmp, &path).map_err(|source| CoshellError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
-        Ok(())
+        write_atomic_locked(
+            &dir,
+            &format!("{}.json", cp.checkpoint_id),
+            ".checkpoint.lock",
+            &bytes,
+        )
     }
 
     /// Freezes an active cell prior to side-effect commit, snapshots its clean workspace
@@ -724,6 +762,8 @@ impl CellManager {
         record.active_checkpoint_id = Some(cp.checkpoint_id.clone());
         record.last_checkpoint_sha256 = Some(cp.checkpoint_sha256.clone());
         record.active_ocap_lease_id = None;
+        record.active_ocap_expires_at_unix = None;
+        record.approved_action_path = None;
         self.save_record(&record)?;
 
         append_escalation_audit_entry(
@@ -769,18 +809,17 @@ impl CellManager {
         Ok(cp)
     }
 
-    /// Resumes a frozen cell with one scoped opaque OCap lease handle strictly when the
-    /// verified human approval digest, `dry_run_diff_sha256` and deadline all pass.
-    /// On expiry, diff mismatch or invalid approval, automatically rolls back to the
-    /// pre-freeze snapshot with 0 committed mutations and returns `PolicyDenied`.
+    /// Resumes a frozen cell strictly when the FIPS 204 ML-DSA-65 approval signature,
+    /// `dry_run_diff_sha256`, checkpoint deadline and signed Base Node OCap lease all verify
+    /// against pinned verifying keys (`DENY on miss`). Automatically rolls back on any failure.
     #[allow(clippy::too_many_arguments)]
     pub fn resume(
         &self,
         cell_id: &str,
         checkpoint_id: &str,
-        approval_digest: &str,
+        approval_signature_hex: &str,
         presented_diff_sha256: &str,
-        ocap_lease_id: &str,
+        ocap_lease: &SignedOcapLease,
         now_unix_opt: Option<u64>,
     ) -> Result<CellRecord> {
         let mut record = self.status(cell_id)?;
@@ -803,30 +842,52 @@ impl CellManager {
         }
 
         let now_unix = now_unix_opt.unwrap_or_else(|| now_ms() / 1000);
-        let gate_check = resolve_escalation_verdict(
-            EscalationVerdict::Escalate,
-            Some(approval_digest),
-            &cp.dry_run_diff_sha256,
-            Some(presented_diff_sha256),
-            cp.expires_at_unix,
-            now_unix,
-        );
-        let lease_check = validate_ocap_lease_handle(ocap_lease_id);
-
-        if let Err(err) = gate_check.and_then(|()| lease_check.map(|_| ())) {
-            let timed_out = now_unix >= cp.expires_at_unix;
-            let _ = self.rollback(
+        let verified = (|| -> Result<(String, String)> {
+            let approver_pk = load_pinned_pubkey_hex(
+                &self.state_root,
+                self.approver_public_key_hex.as_deref(),
+                APPROVER_PUBKEY_FILE,
+                "approver",
+            )?;
+            let issuer_pk = load_pinned_pubkey_hex(
+                &self.state_root,
+                self.ocap_issuer_public_key_hex.as_deref(),
+                OCAP_ISSUER_PUBKEY_FILE,
+                "ocap-issuer",
+            )?;
+            let sig_digest = resolve_escalation_verdict(
+                EscalationVerdict::Escalate,
+                Some(&approver_pk),
                 cell_id,
                 checkpoint_id,
-                &err.to_string(),
-                timed_out,
-                Some(now_unix),
-            )?;
-            return Err(err);
-        }
+                Some(approval_signature_hex),
+                &cp.dry_run_diff_sha256,
+                Some(presented_diff_sha256),
+                cp.expires_at_unix,
+                now_unix,
+            )?
+            .ok_or_else(|| {
+                CoshellError::PolicyDenied("missing verified approval digest".to_string())
+            })?;
+            let clean_lease =
+                verify_signed_ocap_lease(&issuer_pk, cell_id, checkpoint_id, ocap_lease, now_unix)?;
+            Ok((sig_digest, clean_lease))
+        })();
 
-        let clean_approval = normalize_sha256_hex_64("approval_digest", approval_digest)?;
-        let clean_lease = validate_ocap_lease_handle(ocap_lease_id)?;
+        let (clean_approval, clean_lease) = match verified {
+            Ok(pair) => pair,
+            Err(err) => {
+                let timed_out = now_unix >= cp.expires_at_unix;
+                let _ = self.rollback(
+                    cell_id,
+                    checkpoint_id,
+                    &err.to_string(),
+                    timed_out,
+                    Some(now_unix),
+                )?;
+                return Err(err);
+            }
+        };
 
         cp.status = CheckpointLifecycle::ApprovedResumed;
         cp.approval_digest = Some(clean_approval.clone());
@@ -836,6 +897,8 @@ impl CellManager {
         record.phase = CellPhase::Active;
         record.active_checkpoint_id = None;
         record.active_ocap_lease_id = Some(clean_lease.clone());
+        record.active_ocap_expires_at_unix = Some(ocap_lease.expires_at_unix);
+        record.approved_action_path = Some(cp.action_path.clone());
         self.save_record(&record)?;
 
         append_escalation_audit_entry(
@@ -892,6 +955,8 @@ impl CellManager {
         record.phase = CellPhase::Active;
         record.active_checkpoint_id = None;
         record.active_ocap_lease_id = None;
+        record.active_ocap_expires_at_unix = None;
+        record.approved_action_path = None;
         record.workspace = post_binding.clone();
         self.save_record(&record)?;
 
@@ -998,6 +1063,10 @@ mod tests {
 
     #[test]
     fn freeze_blocks_exec_and_deliver_until_signed_resume_or_clean_rollback() -> Result<()> {
+        use crate::caw::{approval_transcript, ocap_lease_transcript};
+        use aep_caw_dock::MlDsa65CheckpointSigner;
+        use aep_caw_runtime::checkpoint::CheckpointSigner;
+
         let root = tempfile::tempdir().map_err(|source| CoshellError::Io {
             path: "tempdir".into(),
             source,
@@ -1012,7 +1081,10 @@ mod tests {
             source,
         })?;
 
-        let mgr = CellManager::new(root.path().join("state"));
+        let approver = MlDsa65CheckpointSigner::generate();
+        let issuer = MlDsa65CheckpointSigner::generate();
+        let mgr = CellManager::new(root.path().join("state"))
+            .with_verifying_keys(approver.public_key_hex(), issuer.public_key_hex());
         let _ = mgr.spawn(SpawnOptions {
             cell_id: "cell-esc".into(),
             agent_id: "deployer-1".into(),
@@ -1024,7 +1096,6 @@ mod tests {
         })?;
 
         let diff_sha = "2".repeat(64);
-        let approval_sha = "a".repeat(64);
         let cp = mgr.freeze(
             "cell-esc",
             "chk-prod-1",
@@ -1064,12 +1135,32 @@ mod tests {
                 source,
             }
         })?;
+        let sig1 = approver
+            .sign(&approval_transcript(
+                "cell-esc",
+                "chk-prod-1",
+                &diff_sha,
+                cp.expires_at_unix,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
+        let lease1_sig = issuer
+            .sign(&ocap_lease_transcript(
+                "cell-esc",
+                "chk-prod-1",
+                "ocap-lease-0001",
+                1_796_200_200,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
         let bad_resume = mgr.resume(
             "cell-esc",
             "chk-prod-1",
-            &approval_sha,
+            &sig1,
             &"9".repeat(64),
-            "ocap-lease-0001",
+            &SignedOcapLease {
+                lease_id: "ocap-lease-0001".to_string(),
+                signature_hex: lease1_sig,
+                expires_at_unix: 1_796_200_200,
+            },
             Some(1_796_200_010),
         );
         assert!(bad_resume.is_err());
@@ -1086,7 +1177,7 @@ mod tests {
             CheckpointLifecycle::RolledBackDenied
         );
 
-        // Freeze a second checkpoint and resume cleanly with valid approval + matching diff + OCap lease.
+        // Freeze a second checkpoint and resume cleanly with signed approval + matching diff + signed OCap lease.
         let cp2 = mgr.freeze(
             "cell-esc",
             "chk-prod-2",
@@ -1097,12 +1188,32 @@ mod tests {
             Some(1_796_200_020),
         )?;
         assert_eq!(cp2.prev_checkpoint_sha256, cp.checkpoint_sha256);
+        let sig2 = approver
+            .sign(&approval_transcript(
+                "cell-esc",
+                "chk-prod-2",
+                &diff_sha,
+                cp2.expires_at_unix,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
+        let lease2_sig = issuer
+            .sign(&ocap_lease_transcript(
+                "cell-esc",
+                "chk-prod-2",
+                "ocap-lease-0002",
+                1_796_200_220,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
         let resumed = mgr.resume(
             "cell-esc",
             "chk-prod-2",
-            &approval_sha,
+            &sig2,
             &diff_sha,
-            "ocap-lease-0002",
+            &SignedOcapLease {
+                lease_id: "ocap-lease-0002".to_string(),
+                signature_hex: lease2_sig,
+                expires_at_unix: 1_796_200_220,
+            },
             Some(1_796_200_025),
         )?;
         assert_eq!(resumed.phase, CellPhase::Active);
@@ -1115,13 +1226,406 @@ mod tests {
             CheckpointLifecycle::ApprovedResumed
         );
 
-        // Audit chain remains 100 percent intact across all freeze/deny/rollback/resume events.
+        // Audit chain remains 100 percent intact and frozen deliver logged cell.deliver.
         let (verified, counts) =
             crate::audit::verify_and_count_escalation_events(&mgr.audit_path("cell-esc"))?;
         assert!(verified >= 6);
         assert_eq!(counts.get("cell.freeze"), Some(&2));
         assert_eq!(counts.get("cell.rollback"), Some(&1));
         assert_eq!(counts.get("cell.resume"), Some(&1));
+        assert_eq!(counts.get("cell.deliver"), Some(&1));
+        Ok(())
+    }
+
+    #[test]
+    fn aep_sec_050_synthetic_approval_rejected() -> Result<()> {
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        let root = tempfile::tempdir().map_err(|source| CoshellError::Io {
+            path: "tempdir".into(),
+            source,
+        })?;
+        let ws = root.path().join("ws");
+        fs::create_dir_all(&ws).map_err(|source| CoshellError::Io {
+            path: "ws".into(),
+            source,
+        })?;
+        let approver = aep_caw_dock::MlDsa65CheckpointSigner::generate();
+        let issuer = aep_caw_dock::MlDsa65CheckpointSigner::generate();
+        use aep_caw_runtime::checkpoint::CheckpointSigner;
+        let mgr = CellManager::new(root.path().join("state"))
+            .with_verifying_keys(approver.public_key_hex(), issuer.public_key_hex());
+        mgr.spawn(SpawnOptions {
+            cell_id: "cell-syn".into(),
+            agent_id: "agent-1".into(),
+            caw_profile: "restricted".into(),
+            workspace: ws,
+            workspace_lane: None,
+            caw_data_dir: None,
+            caw_vars: Vec::new(),
+        })?;
+        let diff = "4".repeat(64);
+        mgr.freeze(
+            "cell-syn",
+            "chk-syn",
+            "deploy:prod",
+            "test",
+            &diff,
+            300,
+            Some(100),
+        )?;
+        let res = mgr.resume(
+            "cell-syn",
+            "chk-syn",
+            &"a".repeat(64),
+            &diff,
+            &SignedOcapLease {
+                lease_id: "ocap-fake-0001".to_string(),
+                signature_hex: "b".repeat(64),
+                expires_at_unix: 200,
+            },
+            Some(110),
+        );
+        assert_eq!(matches!(res, Err(CoshellError::PolicyDenied(_))), !fault);
+        Ok(())
+    }
+
+    #[test]
+    fn aep_sec_050_unapproved_kubectl_delete_blocked() -> Result<()> {
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        let root = tempfile::tempdir().map_err(|source| CoshellError::Io {
+            path: "tempdir".into(),
+            source,
+        })?;
+        let ws = root.path().join("ws");
+        fs::create_dir_all(&ws).map_err(|source| CoshellError::Io {
+            path: "ws".into(),
+            source,
+        })?;
+        let mgr = CellManager::new(root.path().join("state"));
+        mgr.spawn(SpawnOptions {
+            cell_id: "cell-k8s".into(),
+            agent_id: "agent-1".into(),
+            caw_profile: "restricted".into(),
+            workspace: ws,
+            workspace_lane: None,
+            caw_data_dir: None,
+            caw_vars: Vec::new(),
+        })?;
+        let res = mgr.exec(
+            "cell-k8s",
+            &root.path().join("caw"),
+            &root.path().join("base"),
+            &["kubectl".into(), "delete".into(), "pod".into(), "x".into()],
+            None,
+        );
+        assert_eq!(matches!(res, Err(CoshellError::PolicyDenied(_))), !fault);
+        Ok(())
+    }
+
+    #[test]
+    fn aep_sec_050_non_utf8_deliver_secret_blocked() -> Result<()> {
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        let root = tempfile::tempdir().map_err(|source| CoshellError::Io {
+            path: "tempdir".into(),
+            source,
+        })?;
+        let ws = root.path().join("ws");
+        fs::create_dir_all(&ws).map_err(|source| CoshellError::Io {
+            path: "ws".into(),
+            source,
+        })?;
+        let parts = ["AK", "IA", "IOSF", "ODNN", "7EXA", "MPLE"];
+        let mut payload = vec![0xffu8, 0xfeu8];
+        payload.extend_from_slice(format!("token={}", parts.concat()).as_bytes());
+        fs::write(ws.join("leak.bin"), &payload).map_err(|source| CoshellError::Io {
+            path: "leak.bin".into(),
+            source,
+        })?;
+        let mgr = CellManager::new(root.path().join("state"));
+        mgr.spawn(SpawnOptions {
+            cell_id: "cell-bin".into(),
+            agent_id: "agent-1".into(),
+            caw_profile: "restricted".into(),
+            workspace: ws,
+            workspace_lane: None,
+            caw_data_dir: None,
+            caw_vars: Vec::new(),
+        })?;
+        let dest = root.path().join("out.bin");
+        let res = mgr.deliver("cell-bin", "leak.bin", &dest);
+        let blocked_by_scanner = matches!(
+            &res,
+            Err(CoshellError::PolicyDenied(msg)) if msg.contains("content scanner")
+        );
+        assert_eq!(blocked_by_scanner, !fault);
+        assert!(!dest.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn aep_sec_050_deliver_destination_symlink_rejected() -> Result<()> {
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        let root = tempfile::tempdir().map_err(|source| CoshellError::Io {
+            path: "tempdir".into(),
+            source,
+        })?;
+        let ws = root.path().join("ws");
+        fs::create_dir_all(&ws).map_err(|source| CoshellError::Io {
+            path: "ws".into(),
+            source,
+        })?;
+        fs::write(ws.join("clean.txt"), b"hello clean").map_err(|source| CoshellError::Io {
+            path: "clean.txt".into(),
+            source,
+        })?;
+        let mgr = CellManager::new(root.path().join("state"));
+        let mut rec = mgr.spawn(SpawnOptions {
+            cell_id: "cell-sym".into(),
+            agent_id: "agent-1".into(),
+            caw_profile: "restricted".into(),
+            workspace: ws,
+            workspace_lane: None,
+            caw_data_dir: None,
+            caw_vars: Vec::new(),
+        })?;
+        evaluate_and_advance(
+            &rec.cell_id,
+            &rec.agent_id,
+            ACT_EXEC,
+            serde_json::json!({ "command": ["true"] }),
+            &mut rec.dynaep,
+        )?;
+        mgr.save_record(&rec)?;
+
+        let victim = root.path().join("victim.txt");
+        fs::write(&victim, b"untouched").map_err(|source| CoshellError::Io {
+            path: "victim.txt".into(),
+            source,
+        })?;
+        let link = root.path().join("dest-link.txt");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &link).map_err(|source| CoshellError::Io {
+            path: "dest-link.txt".into(),
+            source,
+        })?;
+        let res = mgr.deliver("cell-sym", "clean.txt", &link);
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                matches!(res, Err(CoshellError::WorkspaceViolation(_))),
+                !fault
+            );
+            assert_eq!(fs::read(&victim).unwrap_or_default(), b"untouched");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn aep_sec_050_cross_action_replay_wrong_key_and_symlink_artifact_rejected() -> Result<()> {
+        use crate::caw::{approval_transcript, ocap_lease_transcript};
+        use aep_caw_dock::MlDsa65CheckpointSigner;
+        use aep_caw_runtime::checkpoint::CheckpointSigner;
+
+        let root = tempfile::tempdir().map_err(|source| CoshellError::Io {
+            path: "tempdir".into(),
+            source,
+        })?;
+        let ws = root.path().join("ws");
+        fs::create_dir_all(&ws).map_err(|source| CoshellError::Io {
+            path: "ws".into(),
+            source,
+        })?;
+        fs::write(ws.join("real.txt"), b"ok").map_err(|source| CoshellError::Io {
+            path: "real.txt".into(),
+            source,
+        })?;
+        let approver = MlDsa65CheckpointSigner::generate();
+        let rogue = MlDsa65CheckpointSigner::generate();
+        let issuer = MlDsa65CheckpointSigner::generate();
+        let mgr = CellManager::new(root.path().join("state"))
+            .with_verifying_keys(approver.public_key_hex(), issuer.public_key_hex());
+
+        // Forbidden LD_PRELOAD variable is refused on spawn.
+        assert!(matches!(
+            mgr.spawn(SpawnOptions {
+                cell_id: "cell-badvar".into(),
+                agent_id: "agent-1".into(),
+                caw_profile: "restricted".into(),
+                workspace: ws.clone(),
+                workspace_lane: None,
+                caw_data_dir: None,
+                caw_vars: vec![("LD_PRELOAD".into(), "/tmp/evil.so".into())],
+            }),
+            Err(CoshellError::PolicyDenied(_))
+        ));
+
+        mgr.spawn(SpawnOptions {
+            cell_id: "cell-r2".into(),
+            agent_id: "agent-1".into(),
+            caw_profile: "restricted".into(),
+            workspace: ws.clone(),
+            workspace_lane: None,
+            caw_data_dir: None,
+            caw_vars: Vec::new(),
+        })?;
+
+        let now = now_ms() / 1000;
+        let diff = "5".repeat(64);
+        let cp_rogue = mgr.freeze(
+            "cell-r2",
+            "chk-rogue",
+            "deploy:prod",
+            "t",
+            &diff,
+            300,
+            Some(now),
+        )?;
+        let rogue_sig = rogue
+            .sign(&approval_transcript(
+                "cell-r2",
+                "chk-rogue",
+                &diff,
+                cp_rogue.expires_at_unix,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
+        let good_lease_sig = issuer
+            .sign(&ocap_lease_transcript(
+                "cell-r2",
+                "chk-rogue",
+                "ocap-r2-0001",
+                now + 200,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
+        assert!(matches!(
+            mgr.resume(
+                "cell-r2",
+                "chk-rogue",
+                &rogue_sig,
+                &diff,
+                &SignedOcapLease {
+                    lease_id: "ocap-r2-0001".into(),
+                    signature_hex: good_lease_sig,
+                    expires_at_unix: now + 200,
+                },
+                Some(now + 1),
+            ),
+            Err(CoshellError::PolicyDenied(_))
+        ));
+
+        // Valid signed deploy approval must not authorize kubectl delete, and consumes on one deploy.
+        let cp_ok = mgr.freeze(
+            "cell-r2",
+            "chk-ok",
+            "deploy:prod:apply",
+            "t",
+            &diff,
+            300,
+            Some(now + 2),
+        )?;
+        let ok_sig = approver
+            .sign(&approval_transcript(
+                "cell-r2",
+                "chk-ok",
+                &diff,
+                cp_ok.expires_at_unix,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
+        let ok_lease_sig = issuer
+            .sign(&ocap_lease_transcript(
+                "cell-r2",
+                "chk-ok",
+                "ocap-r2-0002",
+                now + 250,
+            ))
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
+        mgr.resume(
+            "cell-r2",
+            "chk-ok",
+            &ok_sig,
+            &diff,
+            &SignedOcapLease {
+                lease_id: "ocap-r2-0002".into(),
+                signature_hex: ok_lease_sig,
+                expires_at_unix: now + 250,
+            },
+            Some(now + 3),
+        )?;
+        assert!(matches!(
+            mgr.exec(
+                "cell-r2",
+                &root.path().join("caw"),
+                &root.path().join("base"),
+                &["kubectl".into(), "delete".into(), "pod".into(), "p".into()],
+                None,
+            ),
+            Err(CoshellError::PolicyDenied(_))
+        ));
+        assert!(mgr.status("cell-r2")?.active_ocap_lease_id.is_some());
+        assert!(matches!(
+            mgr.exec(
+                "cell-r2",
+                &root.path().join("caw"),
+                &root.path().join("base"),
+                &["deploy".into(), "prod".into()],
+                None,
+            ),
+            Err(CoshellError::CawRuntime(_))
+        ));
+        assert!(mgr.status("cell-r2")?.active_ocap_lease_id.is_none());
+        assert!(matches!(
+            mgr.exec(
+                "cell-r2",
+                &root.path().join("caw"),
+                &root.path().join("base"),
+                &["deploy".into(), "prod".into()],
+                None,
+            ),
+            Err(CoshellError::PolicyDenied(_))
+        ));
+
+        // Symlink artifact inside workspace pointing to real.txt is also refused by deliver.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(ws.join("real.txt"), ws.join("alias.txt")).map_err(
+                |source| CoshellError::Io {
+                    path: "alias.txt".into(),
+                    source,
+                },
+            )?;
+            assert!(matches!(
+                mgr.deliver("cell-r2", "alias.txt", &root.path().join("out.txt")),
+                Err(CoshellError::WorkspaceViolation(_))
+            ));
+        }
+
+        // Unpinned manager without state_root key files denies resume (DENY on miss).
+        let unpinned = CellManager::new(root.path().join("state"));
+        #[cfg(unix)]
+        let _ = fs::remove_file(ws.join("alias.txt"));
+        mgr.freeze(
+            "cell-r2",
+            "chk-nokey",
+            "deploy:prod",
+            "t",
+            &diff,
+            300,
+            Some(now + 4),
+        )?;
+        assert!(matches!(
+            unpinned.resume(
+                "cell-r2",
+                "chk-nokey",
+                &ok_sig,
+                &diff,
+                &SignedOcapLease {
+                    lease_id: "ocap-r2-0003".into(),
+                    signature_hex: "c".repeat(128),
+                    expires_at_unix: now + 260,
+                },
+                Some(now + 5),
+            ),
+            Err(CoshellError::PolicyDenied(_))
+        ));
         Ok(())
     }
 }

@@ -1,5 +1,6 @@
 //! Harmonized EDE + CAW session lifecycle orchestrator.
 
+use crate::check::{enforce_draft_quota, enforce_workspace_policies, run_command_bounded};
 pub use crate::control::{
     pause_workspace, resume_workspace, workspace_status, ControlRequest, WorkspaceStatus,
 };
@@ -16,7 +17,9 @@ pub use crate::machine::{check_machine_requirements, MachineProbe, SystemMachine
 use crate::manifest::{load_topology, LaneConfig, LoadedTopology, WorkspaceManifest};
 use crate::{Result, WorkspaceError};
 use std::path::Path;
-use std::process::Command;
+use std::time::Duration;
+
+const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Result of running one external AEP binary (`aep-ede` or `aep-caw`).
 #[derive(Clone, Debug)]
@@ -49,20 +52,7 @@ pub struct SystemRunner;
 
 impl ToolRunner for SystemRunner {
     fn run(&self, bin: &str, args: &[String], cwd: Option<&Path>) -> Result<ToolOutput> {
-        let mut cmd = Command::new(bin);
-        cmd.args(args);
-        if let Some(dir) = cwd {
-            cmd.current_dir(dir);
-        }
-        let output = cmd.output().map_err(|source| WorkspaceError::Io {
-            path: bin.to_string(),
-            source,
-        })?;
-        Ok(ToolOutput {
-            exit_code: output.status.code().unwrap_or(1),
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-        })
+        run_command_bounded(bin, args, cwd, DEFAULT_TOOL_TIMEOUT)
     }
 }
 
@@ -261,6 +251,7 @@ pub fn open_work_with_probe(
     let loaded = load_topology(root)?;
     let (ws, lane) = resolve_ws_and_lane(&loaded, req.workspace_id, req.lane)?;
     require_verb(req.workspace_id, req.lane, lane, "ede.seed")?;
+    enforce_workspace_policies(&loaded.root, req.workspace_id, &ws.policies)?;
 
     let repo_allowed = ws
         .repositories
@@ -351,7 +342,8 @@ pub fn open_work_with_probe(
         });
     }
     let tree_path = path_out.stdout.trim().to_string();
-    if tree_path.is_empty() || Path::new(&tree_path).join(".git").exists() {
+    let git_entry = Path::new(&tree_path).join(".git");
+    if tree_path.is_empty() || git_entry.exists() || std::fs::symlink_metadata(&git_entry).is_ok() {
         let _ = runner.run(
             &bins.ede_bin,
             &["expire".to_string(), draft_id.clone()],
@@ -360,6 +352,18 @@ pub fn open_work_with_probe(
         return Err(WorkspaceError::PolicyDenied(format!(
             "refusing to mount draft tree containing .git or empty path: {tree_path}"
         )));
+    }
+    if let Err(err) = enforce_draft_quota(
+        Path::new(&tree_path),
+        req.workspace_id,
+        ws.quotas.draft_quota_bytes,
+    ) {
+        let _ = runner.run(
+            &bins.ede_bin,
+            &["expire".to_string(), draft_id.clone()],
+            None,
+        );
+        return Err(err);
     }
 
     // Step 3: create paired CAW gVisor session with ONLY manifest-declared vars.
@@ -634,7 +638,7 @@ pub fn verify_work(
 
     // Phase 1: snapshot active session metadata under the workspace lock, then drop the lock so
     // parallel verify commands execute concurrently inside their paired CAW sandboxes.
-    let (tree_path, caw_session_id, verify_commands, time_limit_secs) = {
+    let (ws_id, draft_quota_bytes, tree_path, caw_session_id, verify_commands, time_limit_secs) = {
         let lock = lock_workspace(ledger_dir)?;
         let rec = load_record_locked(&lock, work_id)?;
         if !rec.state.is_active() {
@@ -642,8 +646,11 @@ pub fn verify_work(
                 "work session {work_id} is not active"
             )));
         }
-        let (_, lane) = resolve_ws_and_lane(&loaded, &rec.workspace_id, &rec.lane)?;
+        let (ws, lane) = resolve_ws_and_lane(&loaded, &rec.workspace_id, &rec.lane)?;
+        enforce_workspace_policies(&loaded.root, &rec.workspace_id, &ws.policies)?;
         (
+            rec.workspace_id,
+            ws.quotas.draft_quota_bytes,
             rec.tree_path,
             rec.caw_session_id,
             lane.verify_commands.clone(),
@@ -651,7 +658,8 @@ pub fn verify_work(
         )
     };
 
-    // Phase 2: compute pre-verify digest and run each declared verification command unlocked.
+    // Phase 2: enforce quota, compute pre-verify digest and run each verify command unlocked.
+    let _ = enforce_draft_quota(Path::new(&tree_path), &ws_id, draft_quota_bytes)?;
     let tree_digest = compute_tree_digest(Path::new(&tree_path))?;
     for (idx, raw_cmd) in verify_commands.iter().enumerate() {
         let argv = split_command_argv(raw_cmd)?;
@@ -698,6 +706,7 @@ pub fn verify_work(
         }
     }
 
+    let _ = enforce_draft_quota(Path::new(&tree_path), &ws_id, draft_quota_bytes)?;
     let post_digest = compute_tree_digest(Path::new(&tree_path))?;
 
     // Phase 3: reload under the single workspace lock, re-check active state and commit atomically.
@@ -765,8 +774,14 @@ pub fn promote_work(
             "work session {work_id} is not active"
         )));
     }
-    let (_, lane) = resolve_ws_and_lane(&loaded, &rec.workspace_id, &rec.lane)?;
+    let (ws, lane) = resolve_ws_and_lane(&loaded, &rec.workspace_id, &rec.lane)?;
     require_verb(&rec.workspace_id, &rec.lane, lane, "ede.promote")?;
+    enforce_workspace_policies(&loaded.root, &rec.workspace_id, &ws.policies)?;
+    let _ = enforce_draft_quota(
+        Path::new(&rec.tree_path),
+        &rec.workspace_id,
+        ws.quotas.draft_quota_bytes,
+    )?;
 
     if lane.require_clean_scan && rec.last_scan_id.is_none() {
         return Err(WorkspaceError::PolicyDenied(format!(

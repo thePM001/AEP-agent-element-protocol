@@ -1,15 +1,343 @@
 //! Static and live workspace topology validation (DENY on miss).
 
-use crate::ledger::read_and_verify_ledger;
+use crate::ident::is_safe_rel_path;
+use crate::ledger::{compute_tree_bytes, read_and_verify_ledger};
 use crate::manifest::{
     load_topology, parse_caw_allowed_profiles, parse_yaml_documents_strict, LoadedTopology,
 };
-use crate::orchestrator::ToolRunner;
-use crate::Result;
-use serde::Serialize;
+use crate::orchestrator::{ToolOutput, ToolRunner};
+use crate::{Result, WorkspaceError};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const MAX_POLICY_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_TOOL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+pub(crate) const O_NOFOLLOW_FLAG: i32 = 0o100_000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+pub(crate) const O_NOFOLLOW_FLAG: i32 = 0o400_000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+pub(crate) const O_NOFOLLOW_FLAG: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))
+))]
+pub(crate) const O_NOFOLLOW_FLAG: i32 = 0;
+
+#[cfg(target_os = "linux")]
+pub(crate) const O_NONBLOCK_FLAG: i32 = 0o4_000;
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) const O_NONBLOCK_FLAG: i32 = 0;
+
+#[cfg(unix)]
+pub(crate) fn is_eloop(err: &std::io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        err.raw_os_error() == Some(40)
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    {
+        err.raw_os_error() == Some(62)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+/// Open an existing regular file read-only without following symlinks or blocking on FIFOs.
+pub(crate) fn open_regular_readonly_nofollow(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG);
+    let file = opts.open(path).map_err(|source| {
+        #[cfg(unix)]
+        if is_eloop(&source) {
+            return WorkspaceError::PolicyDenied(format!(
+                "symlink forbidden at {}",
+                path.display()
+            ));
+        }
+        WorkspaceError::Io {
+            path: path.display().to_string(),
+            source,
+        }
+    })?;
+    let meta = file.metadata().map_err(|source| WorkspaceError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(WorkspaceError::PolicyDenied(format!(
+            "non-regular file forbidden at {}",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct WorkspaceLedgerTip {
+    ledger_bytes: u64,
+    stat_digest_hex: String,
+    last_seq: u64,
+    last_entry_hash: String,
+}
+
+fn digest_ledger_metadata(meta: &fs::Metadata) -> String {
+    let mut h = Sha256::new();
+    h.update(b"aep-workspace-ledger-tip-v1\0");
+    h.update(meta.len().to_be_bytes());
+    #[cfg(unix)]
+    {
+        h.update(meta.dev().to_be_bytes());
+        h.update(meta.ino().to_be_bytes());
+        h.update(meta.mtime().to_be_bytes());
+        h.update(meta.mtime_nsec().to_be_bytes());
+        h.update(meta.ctime().to_be_bytes());
+        h.update(meta.ctime_nsec().to_be_bytes());
+    }
+    hex::encode(h.finalize())
+}
+
+pub(crate) fn try_read_matching_tail(
+    tail_path: &Path,
+    ledger_meta: &fs::Metadata,
+) -> Option<(u64, String)> {
+    let file = open_regular_readonly_nofollow(tail_path).ok()?;
+    let mut raw = String::new();
+    file.take(1024).read_to_string(&mut raw).ok()?;
+    let tip: WorkspaceLedgerTip = serde_json::from_str(&raw).ok()?;
+    let hash_ok = tip.last_entry_hash.len() == 64
+        && tip.last_entry_hash.bytes().all(|b| b.is_ascii_hexdigit());
+    if hash_ok
+        && tip.ledger_bytes == ledger_meta.len()
+        && tip.stat_digest_hex == digest_ledger_metadata(ledger_meta)
+    {
+        tip.last_seq
+            .checked_add(1)
+            .map(|next| (next, tip.last_entry_hash))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn make_tail_index_bytes(
+    meta: &fs::Metadata,
+    seq: u64,
+    entry_hash: &str,
+) -> Result<Vec<u8>> {
+    let tip = WorkspaceLedgerTip {
+        ledger_bytes: meta.len(),
+        stat_digest_hex: digest_ledger_metadata(meta),
+        last_seq: seq,
+        last_entry_hash: entry_hash.to_string(),
+    };
+    Ok(serde_json::to_vec(&tip)?)
+}
+
+fn read_regular_yaml_under_root(
+    canon_root: &Path,
+    root: &Path,
+    rel: &str,
+    label: &str,
+) -> std::result::Result<(), String> {
+    if !is_safe_rel_path(rel) {
+        return Err(format!("{label} path is unsafe or absolute: {rel}"));
+    }
+    let full = root.join(rel);
+    let meta =
+        fs::symlink_metadata(&full).map_err(|e| format!("{label} file missing ({rel}): {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "{label} file must be a regular non-symlink file: {rel}"
+        ));
+    }
+    let canon_parent = full
+        .parent()
+        .and_then(|p| fs::canonicalize(p).ok())
+        .ok_or_else(|| format!("{label} parent cannot be resolved: {rel}"))?;
+    if !canon_parent.starts_with(canon_root) {
+        return Err(format!("{label} escapes topology root: {rel}"));
+    }
+    let file = open_regular_readonly_nofollow(&full)
+        .map_err(|e| format!("cannot open {label} {rel}: {e}"))?;
+    let mut raw = Vec::new();
+    file.take(MAX_POLICY_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("cannot read {label} {rel}: {e}"))?;
+    if raw.len() as u64 > MAX_POLICY_FILE_BYTES {
+        return Err(format!("{label} exceeds 1 MiB limit: {rel}"));
+    }
+    let text =
+        String::from_utf8(raw).map_err(|e| format!("{label} is not valid UTF-8 ({rel}): {e}"))?;
+    parse_yaml_documents_strict(&full, &text)
+        .map_err(|e| format!("{label} is invalid YAML ({rel}): {e}"))?;
+    Ok(())
+}
+
+/// Enforce that every declared workspace policy file exists as a regular non-symlink file under
+/// `root` and parses strictly without duplicate YAML keys (`DENY on miss`).
+pub fn enforce_workspace_policies(root: &Path, ws_id: &str, policies: &[String]) -> Result<()> {
+    let canon_root = fs::canonicalize(root).map_err(|e| {
+        WorkspaceError::PolicyDenied(format!(
+            "workspace {ws_id} topology root cannot be resolved: {e}"
+        ))
+    })?;
+    for pol in policies {
+        if let Err(msg) = read_regular_yaml_under_root(
+            &canon_root,
+            root,
+            pol,
+            &format!("workspace {ws_id} policy"),
+        ) {
+            return Err(WorkspaceError::PolicyDenied(msg));
+        }
+    }
+    Ok(())
+}
+
+/// Enforce `draft_quota_bytes` on `tree_root` while rejecting symlinks and non-regular files.
+pub fn enforce_draft_quota(tree_root: &Path, ws_id: &str, quota_bytes: u64) -> Result<u64> {
+    let total = compute_tree_bytes(tree_root)?;
+    if total > quota_bytes {
+        return Err(WorkspaceError::PolicyDenied(format!(
+            "workspace {ws_id} draft tree size {total} bytes exceeds draft_quota_bytes ({quota_bytes})"
+        )));
+    }
+    Ok(total)
+}
+
+/// Execute an external AEP binary with a cleared environment, piped stdout/stderr and a hard wall
+/// timeout (killing the child on expiry without `unsafe` code).
+pub fn run_command_bounded(
+    bin: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<ToolOutput> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in ["HOME", "TMPDIR", "LANG", "LC_ALL"] {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd.spawn().map_err(|source| WorkspaceError::Io {
+        path: bin.to_string(),
+        source,
+    })?;
+
+    let done = Arc::new((Mutex::new(0u8), Condvar::new()));
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let done_out = Arc::clone(&done);
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = stdout_pipe {
+            let _ = pipe.take(MAX_TOOL_OUTPUT_BYTES).read_to_end(&mut buf);
+        }
+        if let Ok(mut n) = done_out.0.lock() {
+            *n += 1;
+            done_out.1.notify_all();
+        }
+        buf
+    });
+    let done_err = Arc::clone(&done);
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = stderr_pipe {
+            let _ = pipe.take(MAX_TOOL_OUTPUT_BYTES).read_to_end(&mut buf);
+        }
+        if let Ok(mut n) = done_err.0.lock() {
+            *n += 1;
+            done_err.1.notify_all();
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|source| WorkspaceError::Io {
+            path: bin.to_string(),
+            source,
+        })? {
+            break st;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(WorkspaceError::ToolFailed {
+                tool: bin.to_string(),
+                code: 124,
+                detail: format!("command timed out after {}s", timeout.as_secs()),
+            });
+        }
+        let rem = deadline.saturating_duration_since(now);
+        let pipes_closed = done.0.lock().map(|n| *n >= 2).unwrap_or(false);
+        if pipes_closed {
+            std::thread::sleep(rem.min(Duration::from_millis(10)));
+        } else if let Ok(guard) = done.0.lock() {
+            let _ = done
+                .1
+                .wait_timeout(guard, rem.min(Duration::from_millis(50)));
+        }
+    };
+
+    let stdout_bytes = out_handle.join().unwrap_or_default();
+    let stderr_bytes = err_handle.join().unwrap_or_default();
+    Ok(ToolOutput {
+        exit_code: status.code().unwrap_or(1),
+        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
+    })
+}
 
 /// One structured check result.
 #[derive(Clone, Debug, Serialize)]
@@ -91,41 +419,36 @@ fn check_workspace_files(
     findings: &mut Vec<String>,
 ) {
     let mut missing = Vec::new();
+    let canon_root = match fs::canonicalize(&loaded.root) {
+        Ok(p) => p,
+        Err(e) => {
+            let msg = format!("cannot resolve topology root: {e}");
+            findings.push(msg.clone());
+            checks.push(CheckItem {
+                name: "workspace-files".to_string(),
+                passed: false,
+                detail: msg,
+            });
+            return;
+        }
+    };
     for (ws_id, (_, ws)) in &loaded.workspaces {
-        let wc = loaded.root.join(&ws.wrap_coverage);
-        if !wc.is_file() {
-            let msg = format!(
-                "workspace {ws_id} wrap_coverage file missing: {}",
-                ws.wrap_coverage
-            );
+        if let Err(msg) = read_regular_yaml_under_root(
+            &canon_root,
+            &loaded.root,
+            &ws.wrap_coverage,
+            &format!("workspace {ws_id} wrap_coverage"),
+        ) {
             missing.push(msg.clone());
             findings.push(msg);
-        } else {
-            match fs::read_to_string(&wc) {
-                Ok(raw) => {
-                    if let Err(e) = parse_yaml_documents_strict(&wc, &raw) {
-                        let msg = format!(
-                            "workspace {ws_id} wrap_coverage is invalid YAML ({}): {e}",
-                            ws.wrap_coverage
-                        );
-                        missing.push(msg.clone());
-                        findings.push(msg);
-                    }
-                }
-                Err(e) => {
-                    let msg = format!(
-                        "workspace {ws_id} cannot read wrap_coverage {}: {e}",
-                        ws.wrap_coverage
-                    );
-                    missing.push(msg.clone());
-                    findings.push(msg);
-                }
-            }
         }
         for pol in &ws.policies {
-            let pol_path = loaded.root.join(pol);
-            if !pol_path.is_file() {
-                let msg = format!("workspace {ws_id} policy file missing: {pol}");
+            if let Err(msg) = read_regular_yaml_under_root(
+                &canon_root,
+                &loaded.root,
+                pol,
+                &format!("workspace {ws_id} policy"),
+            ) {
                 missing.push(msg.clone());
                 findings.push(msg);
             }

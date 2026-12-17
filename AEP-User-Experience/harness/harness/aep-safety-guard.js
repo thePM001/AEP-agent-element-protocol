@@ -248,10 +248,142 @@ export const SAFETY_RULES = /** @type {const} */ ({
 /** Extensions the directory scan reads. */
 export const SCANNED_EXTENSIONS = ['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.json', '.yaml', '.yml', '.md', '.sh', '.bash', '.zsh', '.toml', '.cfg', '.ini', '.env'];
 
-/** @param {string} line */
-function isCommentLine(line) {
-    const t = line.trim();
-    return t.startsWith('//') || t.startsWith('#') || t.startsWith('*');
+export const MAX_LOG_BYTES = 1024 * 1024;
+export const MAX_LOG_FILES = 3;
+
+/**
+ * Replace line comments (`//`, leading `#`) and C-style block comments with
+ * spaces while preserving newlines and quoted string literals so a leading
+ * asterisk outside a real block comment or code after a closing delimiter is
+ * never skipped.
+ * @param {string} content
+ * @returns {string}
+ */
+export function stripCommentsForScan(content) {
+    /** @type {string[]} */
+    const out = [];
+    let inBlock = false;
+    /** @type {string | null} */
+    let quote = null;
+    let lineStart = true;
+    for (let i = 0; i < content.length; i++) {
+        const ch = content.charAt(i);
+        const next = content[i + 1];
+        if (inBlock) {
+            if (ch === '*' && next === '/') {
+                out.push(' ', ' ');
+                i++;
+                inBlock = false;
+            } else {
+                out.push(ch === '\n' ? '\n' : ' ');
+            }
+            if (ch === '\n') lineStart = true;
+            continue;
+        }
+        if (quote !== null) {
+            out.push(ch);
+            if (ch === '\\' && next !== undefined) {
+                out.push(next);
+                i++;
+            } else if (ch === quote || (ch === '\n' && quote !== '`')) {
+                quote = null;
+            }
+            if (ch === '\n') lineStart = true;
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+            quote = ch;
+            lineStart = false;
+            out.push(ch);
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            inBlock = true;
+            lineStart = false;
+            out.push(' ', ' ');
+            i++;
+            continue;
+        }
+        if ((ch === '/' && next === '/') || (lineStart && ch === '#')) {
+            while (i < content.length && content[i] !== '\n') {
+                out.push(' ');
+                i++;
+            }
+            if (i < content.length && content[i] === '\n') {
+                out.push('\n');
+            }
+            lineStart = true;
+            continue;
+        }
+        out.push(ch);
+        if (ch === '\n') {
+            lineStart = true;
+        } else if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+            lineStart = false;
+        }
+    }
+    return out.join('');
+}
+
+/** @param {string} logPath */
+function rotateLogIfNeeded(logPath) {
+    /** @type {number} */
+    let size;
+    try {
+        const st = fs.lstatSync(logPath);
+        if (st.isSymbolicLink() || !st.isFile()) {
+            throw new Error('safety violation log path is not a regular file');
+        }
+        size = st.size;
+    } catch (e) {
+        if (/** @type {NodeJS.ErrnoException} */ (e)?.code === 'ENOENT') return;
+        throw e;
+    }
+    if (size < MAX_LOG_BYTES) return;
+    const maxBackups = Math.max(1, MAX_LOG_FILES - 1);
+    for (let i = maxBackups; i >= 1; i--) {
+        const dst = `${logPath}.${i}`;
+        const src = i === 1 ? logPath : `${logPath}.${i - 1}`;
+        try {
+            fs.lstatSync(src);
+        } catch {
+            continue;
+        }
+        if (i === maxBackups) {
+            try {
+                fs.unlinkSync(dst);
+            } catch {
+                // Ignore absent oldest rotation slot.
+            }
+        }
+        fs.renameSync(src, dst);
+    }
+}
+
+/**
+ * Append one violation batch without following symlinks, rotating at MAX_LOG_BYTES.
+ * @param {string} logDir
+ * @param {string} logPath
+ * @param {string} payload
+ */
+function appendViolationLog(logDir, logPath, payload) {
+    fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+    const dirStat = fs.lstatSync(logDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        throw new Error('safety violation log directory is not a real directory');
+    }
+    rotateLogIfNeeded(logPath);
+    const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+    const fd = fs.openSync(
+        logPath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | noFollow,
+        0o600,
+    );
+    try {
+        fs.writeSync(fd, payload, null, 'utf8');
+    } finally {
+        fs.closeSync(fd);
+    }
 }
 
 /**
@@ -325,7 +457,13 @@ export class SafetyGuard {
      */
     whitelist() {
         const whitelistPath = path.join(this.projectDir, SAFETY_RULES.NO_EXFILTRATION.whitelistFile);
-        if (!fs.existsSync(whitelistPath)) return [];
+        try {
+            const st = fs.lstatSync(whitelistPath);
+            if (st.isSymbolicLink() || !st.isFile()) return null;
+        } catch (e) {
+            if (/** @type {NodeJS.ErrnoException} */ (e)?.code === 'ENOENT') return [];
+            return null;
+        }
         try {
             /** @type {unknown} */
             const parsed = JSON.parse(fs.readFileSync(whitelistPath, 'utf8'));
@@ -341,19 +479,19 @@ export class SafetyGuard {
      * Every match of a rule's patterns as [line number, matched text, first group].
      * @param {readonly RegExp[]} patterns
      * @param {string} content
-     * @param {string[]} lines
+     * @param {string} strippedContent
      * @param {boolean} skipComments
      * @returns {[number, string, string | undefined][]}
      */
-    matches(patterns, content, lines, skipComments) {
+    matches(patterns, content, strippedContent, skipComments) {
+        const haystack = skipComments ? strippedContent : content;
         /** @type {[number, string, string | undefined][]} */
         const out = [];
         for (const pattern of patterns) {
             const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
-            for (const match of content.matchAll(new RegExp(pattern.source, flags))) {
+            for (const match of haystack.matchAll(new RegExp(pattern.source, flags))) {
                 if (match[0].length === 0) continue;
-                const lineNum = content.substring(0, match.index).split('\n').length;
-                if (skipComments && isCommentLine(lines[lineNum - 1] ?? '')) continue;
+                const lineNum = haystack.substring(0, match.index).split('\n').length;
                 out.push([lineNum, match[0], match[1]]);
             }
         }
@@ -364,18 +502,34 @@ export class SafetyGuard {
     scanFile(filepath) {
         // The guard holds every pattern it looks for, so it never scans itself.
         if (path.resolve(filepath) === SELF) return;
+        const relPath = posix(path.relative(this.projectDir, filepath));
+        try {
+            const st = fs.lstatSync(filepath);
+            if (st.isSymbolicLink()) {
+                this.addViolation('SANDBOX_INTEGRITY', relPath, 0, `Refused symlink during scan: ${relPath}`);
+                return;
+            }
+            if (!st.isFile()) return;
+        } catch {
+            return; // Cannot stat, skip
+        }
         let content;
         try {
-            content = fs.readFileSync(filepath, 'utf8');
+            const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+            const fd = fs.openSync(filepath, fs.constants.O_RDONLY | noFollow);
+            try {
+                content = fs.readFileSync(fd, 'utf8');
+            } finally {
+                fs.closeSync(fd);
+            }
         } catch {
             return; // Cannot read, skip
         }
 
-        const relPath = posix(path.relative(this.projectDir, filepath));
-        const lines = content.split('\n');
+        const stripped = stripCommentsForScan(content);
         this.scannedFiles++;
 
-        for (const [line, text] of this.matches(SAFETY_RULES.SANDBOX_INTEGRITY.patterns, content, lines, false)) {
+        for (const [line, text] of this.matches(SAFETY_RULES.SANDBOX_INTEGRITY.patterns, content, stripped, false)) {
             this.addViolation('SANDBOX_INTEGRITY', relPath, line, text);
         }
 
@@ -383,32 +537,32 @@ export class SafetyGuard {
 
         const approved = fs.existsSync(path.join(this.projectDir, SAFETY_RULES.NO_AUTO_COMMIT.approvalFile));
         if (!approved) {
-            for (const [line, text] of this.matches(SAFETY_RULES.NO_AUTO_COMMIT.patterns, content, lines, true)) {
+            for (const [line, text] of this.matches(SAFETY_RULES.NO_AUTO_COMMIT.patterns, content, stripped, true)) {
                 this.addViolation('NO_AUTO_COMMIT', relPath, line, text);
             }
         }
 
-        for (const [line, text] of this.matches(SAFETY_RULES.NO_DESTRUCTIVE_OPS.patterns, content, lines, true)) {
+        for (const [line, text] of this.matches(SAFETY_RULES.NO_DESTRUCTIVE_OPS.patterns, content, stripped, true)) {
             this.addViolation('NO_DESTRUCTIVE_OPS', relPath, line, text);
         }
 
         const isSkillFile = SAFETY_RULES.NO_SKILL_INJECTION.filePatterns.some(p => p.test(relPath));
         if (isSkillFile) {
-            for (const [line, text] of this.matches(SAFETY_RULES.NO_SKILL_INJECTION.patterns, content, lines, false)) {
+            for (const [line, text] of this.matches(SAFETY_RULES.NO_SKILL_INJECTION.patterns, content, stripped, false)) {
                 this.addViolation('NO_SKILL_INJECTION', relPath, line, text);
             }
         }
 
-        for (const [line, text] of this.matches(SAFETY_RULES.NO_PERMISSION_HALLUCINATION.patterns, content, lines, false)) {
+        for (const [line, text] of this.matches(SAFETY_RULES.NO_PERMISSION_HALLUCINATION.patterns, content, stripped, false)) {
             this.addViolation('NO_PERMISSION_HALLUCINATION', relPath, line, text);
         }
 
-        const exfil = this.matches(SAFETY_RULES.NO_EXFILTRATION.patterns, content, lines, true);
+        const exfil = this.matches(SAFETY_RULES.NO_EXFILTRATION.patterns, content, stripped, true);
         if (exfil.length > 0) {
             const domains = this.whitelist();
             for (const [line, text, url] of exfil) {
                 if (domains === null) {
-                    // Fail closed on an unreadable or malformed whitelist.
+                    // DENY on miss for an unreadable or malformed whitelist.
                     this.addViolation('NO_EXFILTRATION', relPath, line, 'whitelist_unreadable:' + text);
                     continue;
                 }
@@ -420,7 +574,7 @@ export class SafetyGuard {
         }
 
         for (const rule of /** @type {const} */ (['NO_PRIVILEGE_MANIPULATION', 'NO_KILL_SWITCH_BYPASS', 'NO_FLEET_MANIPULATION'])) {
-            for (const [line, text] of this.matches(SAFETY_RULES[rule].patterns, content, lines, true)) {
+            for (const [line, text] of this.matches(SAFETY_RULES[rule].patterns, content, stripped, true)) {
                 this.addViolation(rule, relPath, line, text);
             }
         }
@@ -428,10 +582,21 @@ export class SafetyGuard {
 
     /** @param {string} dir */
     scanDirectory(dir) {
-        if (!fs.existsSync(dir)) return;
+        let dirStat;
+        try {
+            dirStat = fs.lstatSync(dir);
+        } catch {
+            return;
+        }
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
             if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.next' || entry.name === 'dist') continue;
             const fullPath = path.join(dir, entry.name);
+            if (entry.isSymbolicLink()) {
+                const relPath = posix(path.relative(this.projectDir, fullPath));
+                this.addViolation('SANDBOX_INTEGRITY', relPath, 0, `Refused symlink during scan: ${relPath}`);
+                continue;
+            }
             if (entry.isDirectory()) {
                 this.scanDirectory(fullPath);
             } else if (entry.isFile() && SCANNED_EXTENSIONS.includes(path.extname(entry.name))) {
@@ -480,7 +645,12 @@ export class SafetyGuard {
         for (const file of files) {
             this.checkProtected(file);
             const fullPath = path.join(this.projectDir, file);
-            if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) this.scanFile(fullPath);
+            try {
+                const st = fs.lstatSync(fullPath);
+                if (st.isSymbolicLink() || st.isFile()) this.scanFile(fullPath);
+            } catch {
+                // Deleted or unreadable staged file.
+            }
         }
         return files.length;
     }
@@ -525,8 +695,7 @@ export class SafetyGuard {
             const logDir = path.join(this.projectDir, '.claude');
             const logPath = path.join(logDir, 'safety-violations.log');
             try {
-                fs.mkdirSync(logDir, { recursive: true });
-                fs.appendFileSync(logPath, this.violations.map(v => JSON.stringify(v)).join('\n') + '\n');
+                appendViolationLog(logDir, logPath, this.violations.map(v => JSON.stringify(v)).join('\n') + '\n');
                 log(`\nViolations logged to: ${logPath}`);
             } catch (e) {
                 log(`\nViolations could not be logged to ${logPath}: ${e instanceof Error ? e.message : String(e)}`);
@@ -559,7 +728,12 @@ export function watchMode(projectDir) {
         const fullPath = path.join(projectDir, filename);
         const fileGuard = new SafetyGuard(projectDir);
         fileGuard.checkProtected(name);
-        if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) fileGuard.scanFile(fullPath);
+        try {
+            const st = fs.lstatSync(fullPath);
+            if (st.isSymbolicLink() || st.isFile()) fileGuard.scanFile(fullPath);
+        } catch {
+            // File removed between watch event and stat.
+        }
         if (fileGuard.violations.length > 0) fileGuard.report();
     });
 }

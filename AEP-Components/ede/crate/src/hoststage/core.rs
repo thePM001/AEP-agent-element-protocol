@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A user the manifest needs. A user that exists is left as it is.
@@ -56,10 +57,7 @@ pub fn rel_ok(s: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-#[cfg(target_arch = "aarch64")]
-const O_NOFOLLOW: i32 = 0o100000;
-#[cfg(not(target_arch = "aarch64"))]
-const O_NOFOLLOW: i32 = 0o400000;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_TIMED_OUTPUT_BYTES: u64 = 1024 * 1024;
 
@@ -677,81 +675,96 @@ pub type Held = (Vec<u8>, u32, u32, u32);
 /// A file to put in place: target, bytes, owner, group and mode.
 pub type Planned = (PathBuf, Vec<u8>, u32, u32, u32);
 
+fn split_pinned_target(p: &Path) -> Result<(&Path, &str), String> {
+    let dir = p
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", p.display()))?;
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{} has no valid file name", p.display()))?;
+    Ok((dir, name))
+}
+
 pub fn read_target(p: &Path) -> Result<Option<Held>, String> {
-    let m = match fs::symlink_metadata(p) {
-        Ok(m) => m,
+    let (dir, name) = split_pinned_target(p)?;
+    let dirfd = match dirfd::open_pinned_dir(dir) {
+        Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {}", p.display(), e)),
     };
+    let Some(mut file) = dirfd::open_file_readonly_nofollow(&dirfd, name)
+        .map_err(|e| format!("{}: {}", p.display(), e))?
+    else {
+        return Ok(None);
+    };
+    let m = file
+        .metadata()
+        .map_err(|e| format!("{}: {}", p.display(), e))?;
     if !m.file_type().is_file() {
         return Err(format!("{} is not a plain file", p.display()));
     }
-    let bytes = fs::read(p).map_err(|e| format!("{}: {}", p.display(), e))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {}", p.display(), e))?;
     Ok(Some((bytes, m.uid(), m.gid(), m.mode() & 0o7777)))
 }
 
-fn tmp_name(p: &Path) -> PathBuf {
+fn tmp_leaf(name: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("target");
-    p.with_file_name(format!(
-        ".{}.stage-{}-{}.tmp",
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!(
+        ".{}.stage-{}-{}-{}.tmp",
         name,
         std::process::id(),
-        nanos
-    ))
+        nanos,
+        seq
+    )
 }
 
-/// Put one file in place: a temporary file in the folder of the target with owner,
-/// group and mode, then a rename. The folder must exist and neither the folder nor target
-/// may be a symbolic link.
+/// Put one file in place using directory-FD-pinned `openat`/`O_NOFOLLOW`/`renameat`.
+/// The parent folder must exist and neither the folder, any ancestor nor target may be a symlink.
 pub fn put_file(p: &Path, bytes: &[u8], uid: u32, gid: u32, mode: u32) -> Result<(), String> {
-    let dir = p
-        .parent()
-        .ok_or_else(|| format!("{} has no folder", p.display()))?;
-    let dir_meta = fs::symlink_metadata(dir)
-        .map_err(|_| format!("the folder {} does not exist", dir.display()))?;
-    if !dir_meta.file_type().is_dir() {
-        return Err(format!(
-            "the folder {} is not a real directory",
-            dir.display()
-        ));
-    }
-    if let Ok(tm) = fs::symlink_metadata(p) {
-        if !tm.file_type().is_file() {
+    let (dir, name) = split_pinned_target(p)?;
+    let dirfd = dirfd::open_pinned_dir(dir)
+        .map_err(|e| format!("the folder {} cannot be pinned: {}", dir.display(), e))?;
+    if let Some(existing_mode) =
+        dirfd::stat_mode_nofollow(&dirfd, name).map_err(|e| format!("{}: {}", p.display(), e))?
+    {
+        #[allow(clippy::unnecessary_cast)]
+        if (existing_mode & libc::S_IFMT as u32) != libc::S_IFREG as u32 {
             return Err(format!("{} is not a plain file", p.display()));
         }
     }
-    let tmp = tmp_name(p);
+    let tmp = tmp_leaf(name);
     let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(O_NOFOLLOW)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("{}: {}", tmp.display(), e))?;
+        let mut f = dirfd::create_temp_file_nofollow(&dirfd, &tmp, 0o600)
+            .map_err(|e| format!("{}/{}: {}", dir.display(), tmp, e))?;
         f.write_all(bytes)
             .and_then(|_| f.sync_all())
-            .map_err(|e| format!("{}: {}", tmp.display(), e))?;
-        if privilege::effective_uid() == 0 {
-            std::os::unix::fs::chown(&tmp, Some(uid), Some(gid))
+            .map_err(|e| format!("{}/{}: {}", dir.display(), tmp, e))?;
+        let euid = privilege::effective_uid();
+        if euid == 0 {
+            dirfd::fchown_fd(&f, uid, gid)
                 .map_err(|e| format!("owner of {}: {}", p.display(), e))?;
-        } else if uid != privilege::effective_uid() {
+        } else if uid != euid {
             return Err(format!(
                 "owner of {}: cannot chown to uid {} without root",
                 p.display(),
                 uid
             ));
         }
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))
-            .map_err(|e| format!("mode of {}: {}", p.display(), e))?;
-        fs::rename(&tmp, p).map_err(|e| format!("{}: {}", p.display(), e))
+        dirfd::fchmod_fd(&f, mode).map_err(|e| format!("mode of {}: {}", p.display(), e))?;
+        drop(f);
+        dirfd::rename_in_dir(&dirfd, &tmp, name).map_err(|e| format!("{}: {}", p.display(), e))?;
+        let _ = dirfd::sync_dir(&dirfd);
+        Ok(())
     })();
     if res.is_err() {
-        let _ = fs::remove_file(&tmp);
+        let _ = dirfd::unlink_in_dir(&dirfd, &tmp);
     }
     res
 }
@@ -784,6 +797,9 @@ pub fn pick_id(passwd: &str, group: &str, avoid: &dyn Fn(u32) -> bool) -> Option
         .rev()
         .find(|id| !u.contains(id) && !g.contains(id) && !avoid(*id))
 }
+
+#[path = "dirfd.rs"]
+mod dirfd;
 
 #[path = "apply.rs"]
 mod apply;
@@ -910,5 +926,33 @@ mod tests {
         let group = "b:x:998:\n";
         assert_eq!(pick_id(passwd, group, &|_| false), Some(997));
         assert_eq!(pick_id(passwd, group, &|id| id == 997), Some(996));
+    }
+
+    #[test]
+    fn aep_sec_050_dirfd_rejects_symlink_target_and_parent() {
+        let base = std::env::temp_dir().join(format!("aep-ede-dirfd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        let outside = base.join("outside.txt");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(&outside, b"outside").unwrap();
+        let target = real.join("ok.txt");
+        let uid = privilege::effective_uid();
+        let gid = fs::metadata(&real).unwrap().gid();
+        put_file(&target, b"hello", uid, gid, 0o600).unwrap();
+        let held = read_target(&target).unwrap().unwrap();
+        assert_eq!(held.0, b"hello");
+
+        let link = real.join("link.txt");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(read_target(&link).is_err());
+        assert!(put_file(&link, b"evil", uid, gid, 0o600).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
+
+        let dir_link = base.join("alias");
+        std::os::unix::fs::symlink(&real, &dir_link).unwrap();
+        assert!(read_target(&dir_link.join("ok.txt")).is_err());
+        assert!(put_file(&dir_link.join("new.txt"), b"evil", uid, gid, 0o600).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 }

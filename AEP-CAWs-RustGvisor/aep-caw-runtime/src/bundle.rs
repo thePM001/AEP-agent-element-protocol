@@ -57,8 +57,9 @@ pub struct BundleInput<'a> {
     pub cwd: &'a str,
     /// Path of the root folder of the session on the host.
     pub root: &'a str,
-    /// Mask paths of the plan that exist as a folder on the host. A mask over a
-    /// path that does not exist has nothing to hide and gets no mount.
+    /// Mask paths of the plan that exist as a folder (or are absent) on the host.
+    /// Every `MountMode::Mask` path not in `existing_file_masks` is mounted with a
+    /// read-only empty tmpfs so guests cannot create files inside enclosing mounts.
     pub existing_masks: &'a BTreeSet<String>,
     /// Mask paths of the plan that exist as a regular file on the host.
     /// Masked with a read-only bind mount of `/dev/null`.
@@ -125,6 +126,10 @@ pub fn environment(
         if !plain {
             return Err(BundleError::EnvName(name.clone()));
         }
+        let upper = name.to_ascii_uppercase();
+        if upper.starts_with("LD_") || matches!(upper.as_str(), "BASH_ENV" | "ENV") {
+            return Err(BundleError::EnvName(name.clone()));
+        }
         if value.contains('\0') {
             return Err(BundleError::ZeroByte("a variable of the environment"));
         }
@@ -183,19 +188,19 @@ pub fn config(plan: &SandboxPlan, input: &BundleInput<'_>) -> Result<Value, Bund
     for mount in &plan.mounts {
         match mount.mode {
             MountMode::Mask => {
-                if input.existing_masks.contains(&mount.path) {
-                    mounts.push(json!({
-                        "destination": mount.path,
-                        "type": "tmpfs",
-                        "source": "tmpfs",
-                        "options": ["ro", "nosuid", "nodev", "noexec", "size=4096"],
-                    }));
-                } else if input.existing_file_masks.contains(&mount.path) {
+                if input.existing_file_masks.contains(&mount.path) {
                     mounts.push(json!({
                         "destination": mount.path,
                         "type": "bind",
                         "source": "/dev/null",
                         "options": ["bind", "ro", "nosuid", "nodev", "noexec"],
+                    }));
+                } else {
+                    mounts.push(json!({
+                        "destination": mount.path,
+                        "type": "tmpfs",
+                        "source": "tmpfs",
+                        "options": ["ro", "nosuid", "nodev", "noexec", "size=4096"],
                     }));
                 }
             }
@@ -435,7 +440,9 @@ mod tests {
         let mask = mount_at(&config, "/home/agent/project/.secrets").expect("mask");
         assert_eq!(mask["type"], "tmpfs");
         assert!(options(mask).contains(&"ro"));
-        assert!(mount_at(&config, "/home/agent/project/vendor").is_none());
+        let absent_mask = mount_at(&config, "/home/agent/project/vendor").expect("absent mask");
+        assert_eq!(absent_mask["type"], "tmpfs");
+        assert!(options(absent_mask).contains(&"ro"));
         let order: Vec<&str> = config["mounts"]
             .as_array()
             .expect("mounts")
@@ -450,6 +457,7 @@ mod tests {
                 "/tmp",
                 "/home/agent/project",
                 "/home/agent/project/.secrets",
+                "/home/agent/project/vendor",
                 "/srv/config"
             ]
         );
@@ -585,5 +593,27 @@ mod tests {
             built(&plan(false), &["/home/agent/project/vendor"], None),
             built(&plan(false), &["/home/agent/project/vendor"], None)
         );
+    }
+
+    #[test]
+    fn aep_sec_050_absent_mask_mounted_readonly() {
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        let cfg = built(&plan(false), &[], None);
+        let vendor = mount_at(&cfg, "/home/agent/project/vendor");
+        let masked_ro = vendor.is_some_and(|m| m["type"] == "tmpfs" && options(m).contains(&"ro"));
+        assert_eq!(masked_ro, !fault);
+    }
+
+    #[test]
+    fn aep_sec_050_ld_preload_env_rejected() {
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        for name in ["LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV"] {
+            let bad = vec![(name.to_string(), "/tmp/evil.so".to_string())];
+            assert_eq!(
+                environment(&bad, &[]) == Err(BundleError::EnvName(name.to_string())),
+                !fault,
+                "{name}"
+            );
+        }
     }
 }

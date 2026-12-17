@@ -5,8 +5,10 @@
 //! and the sentry then sends one packet per trace point until the sandbox ends.
 
 use std::path::Path;
+use std::time::Duration;
 
 use rustix::fd::OwnedFd;
+use rustix::net::sockopt::{set_socket_timeout, Timeout};
 use rustix::net::{
     accept, bind, listen, recv, send, socket, AddressFamily, RecvFlags, SendFlags, SocketAddrUnix,
     SocketType,
@@ -21,6 +23,10 @@ const HANDSHAKE_BUFFER: usize = 10240;
 
 /// Largest packet the listener accepts. gVisor's own server uses the same bound.
 const PACKET_BUFFER: usize = 1024 * 1024;
+/// Timeout waiting for `runsc` to connect and complete the initial trace handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default idle receive timeout for trace events after handshake.
+const DEFAULT_EVENT_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn socket_error(call: &str, err: rustix::io::Errno) -> TraceError {
     TraceError::Socket(format!("{call}: {err}"))
@@ -37,6 +43,7 @@ impl TraceListener {
         let fd = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None)
             .map_err(|e| socket_error("socket", e))?;
         let address = SocketAddrUnix::new(path).map_err(|e| socket_error("address", e))?;
+        let _ = set_socket_timeout(&fd, Timeout::Recv, Some(HANDSHAKE_TIMEOUT));
         bind(&fd, &address).map_err(|e| socket_error("bind", e))?;
         listen(&fd, 1).map_err(|e| socket_error("listen", e))?;
         Ok(Self { fd })
@@ -44,7 +51,18 @@ impl TraceListener {
 
     /// Waits for the sentry, runs the handshake and returns the connection.
     pub fn accept(&self) -> Result<TraceConnection, TraceError> {
+        self.accept_with_timeout(DEFAULT_EVENT_TIMEOUT)
+    }
+
+    /// Waits for the sentry with bounded handshake timeouts, then configures `event_timeout`
+    /// on the accepted trace stream so a stalled sentry cannot hang the supervisor indefinitely.
+    pub fn accept_with_timeout(
+        &self,
+        event_timeout: Duration,
+    ) -> Result<TraceConnection, TraceError> {
         let fd = accept(&self.fd).map_err(|e| socket_error("accept", e))?;
+        let _ = set_socket_timeout(&fd, Timeout::Recv, Some(HANDSHAKE_TIMEOUT));
+        let _ = set_socket_timeout(&fd, Timeout::Send, Some(HANDSHAKE_TIMEOUT));
         let mut hello = vec![0u8; HANDSHAKE_BUFFER];
         let (read, _) = recv(&fd, hello.as_mut_slice(), RecvFlags::empty())
             .map_err(|e| socket_error("recv handshake", e))?;
@@ -54,6 +72,8 @@ impl TraceListener {
         }
         send(&fd, &encode_handshake(WIRE_VERSION), SendFlags::empty())
             .map_err(|e| socket_error("send handshake", e))?;
+        let bounded = event_timeout.max(Duration::from_secs(1));
+        let _ = set_socket_timeout(&fd, Timeout::Recv, Some(bounded));
         Ok(TraceConnection {
             fd,
             buffer: vec![0u8; PACKET_BUFFER],

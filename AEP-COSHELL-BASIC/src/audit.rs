@@ -6,11 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::caw::{lock_file, open_regular_append_nofollow, open_regular_readonly_nofollow};
 use crate::{CoshellError, Result};
 
 /// Genesis prev_hash for the first audit record in a session chain.
@@ -63,7 +64,8 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Appends one signed-chain audit record to `audit_path` and returns the written entry.
+/// Appends one signed-chain audit record to `audit_path` under an exclusive `flock` with
+/// `O_NOFOLLOW` and `sync_all`, returning the written entry.
 pub fn append_audit_entry(
     audit_path: &Path,
     session_id: &str,
@@ -71,12 +73,17 @@ pub fn append_audit_entry(
     outcome: &str,
     detail: &str,
 ) -> Result<AuditEntry> {
-    if let Some(parent) = audit_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| CoshellError::Io {
-            path: parent.display().to_string(),
-            source,
-        })?;
-    }
+    let lock_path = match audit_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            fs::create_dir_all(parent).map_err(|source| CoshellError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
+            parent.join(".audit.lock")
+        }
+        _ => Path::new(".audit.lock").to_path_buf(),
+    };
+    let _guard = lock_file(&lock_path)?;
 
     let existing = read_audit_entries(audit_path)?;
     let (seq, prev_hash) = match existing.last() {
@@ -97,30 +104,42 @@ pub fn append_audit_entry(
     entry.entry_hash = entry.compute_hash();
 
     let line = serde_json::to_string(&entry)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(audit_path)
+    let mut file = open_regular_append_nofollow(audit_path)?;
+    writeln!(file, "{line}")
+        .and_then(|()| file.sync_all())
         .map_err(|source| CoshellError::Io {
             path: audit_path.display().to_string(),
             source,
         })?;
-    writeln!(file, "{line}").map_err(|source| CoshellError::Io {
-        path: audit_path.display().to_string(),
-        source,
-    })?;
     Ok(entry)
 }
 
-/// Reads all audit entries from `audit_path`. Returns empty vector if the file does not exist yet.
+/// Reads all audit entries from `audit_path` without following symlinks.
+/// Returns empty vector if the file does not exist yet.
 pub fn read_audit_entries(audit_path: &Path) -> Result<Vec<AuditEntry>> {
-    if !audit_path.exists() {
-        return Ok(Vec::new());
+    match fs::symlink_metadata(audit_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(CoshellError::Io {
+                path: audit_path.display().to_string(),
+                source,
+            });
+        }
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(CoshellError::AuditCorrupt(format!(
+                "audit log must be a regular non-symlink file: {}",
+                audit_path.display()
+            )));
+        }
+        Ok(_) => {}
     }
-    let raw = fs::read_to_string(audit_path).map_err(|source| CoshellError::Io {
-        path: audit_path.display().to_string(),
-        source,
-    })?;
+    let mut file = open_regular_readonly_nofollow(audit_path)?;
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .map_err(|source| CoshellError::Io {
+            path: audit_path.display().to_string(),
+            source,
+        })?;
     let mut out = Vec::new();
     for (idx, line) in raw.lines().enumerate() {
         if line.trim().is_empty() {
@@ -224,6 +243,49 @@ mod tests {
             source,
         })?;
         assert!(verify_audit_chain(&log_path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_symlink_audit_log_and_serializes_concurrent_appends() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|source| CoshellError::Io {
+            path: "tempdir".into(),
+            source,
+        })?;
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("outside.txt");
+            let link = dir.path().join("audit-link.jsonl");
+            fs::write(&target, b"keep").map_err(|source| CoshellError::Io {
+                path: "outside.txt".into(),
+                source,
+            })?;
+            std::os::unix::fs::symlink(&target, &link).map_err(|source| CoshellError::Io {
+                path: "audit-link.jsonl".into(),
+                source,
+            })?;
+            assert!(matches!(
+                append_audit_entry(&link, "c", "ev", "allow", "d"),
+                Err(CoshellError::AuditCorrupt(_))
+            ));
+            assert_eq!(fs::read(&target).unwrap_or_default(), b"keep");
+        }
+
+        let log_path = std::sync::Arc::new(dir.path().join("concurrent.jsonl"));
+        let mut handles = Vec::new();
+        for t in 0..8usize {
+            let p = std::sync::Arc::clone(&log_path);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..5usize {
+                    append_audit_entry(&p, "cell-c", "cell.exec", "allow", &format!("t{t}-i{i}"))
+                        .expect("locked append");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread join");
+        }
+        assert_eq!(verify_audit_chain(&log_path)?, 40);
         Ok(())
     }
 }

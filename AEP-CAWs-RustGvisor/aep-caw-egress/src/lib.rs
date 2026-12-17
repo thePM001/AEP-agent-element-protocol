@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(unix)]
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 #[cfg(unix)]
 use std::thread::JoinHandle;
@@ -48,8 +48,12 @@ use aep_egress_address::EgressPolicy;
 
 /// Largest request head the proxy reads.
 pub const MAX_HEAD_BYTES: usize = 16 * 1024;
+/// Largest plain-HTTP request body forwarded by the proxy (64 MiB).
+pub const MAX_HTTP_BODY_BYTES: u64 = 64 * 1024 * 1024;
 /// Default cap on concurrent connection worker threads.
 pub const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 64;
+/// Bounded capacity of the per-command egress audit event channel.
+pub const MAX_EGRESS_EVENTS: usize = 4096;
 
 /// Resolves a host name to its addresses.
 pub trait Resolver: Send + Sync {
@@ -198,6 +202,9 @@ struct Request {
     /// For plain HTTP: the head to send to the destination, in origin form.
     #[cfg_attr(not(unix), allow(dead_code))]
     forward_head: Option<Vec<u8>>,
+    /// For plain HTTP: exact validated Content-Length (None means 0 bytes; CONNECT leaves None).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    content_length: Option<u64>,
 }
 
 /// Pure policy decision over a raw HTTP proxy request head with zero socket I/O.
@@ -279,16 +286,47 @@ fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
     }
     if method == "CONNECT" {
         let (host, port) = split_authority(target, None)?;
+        for header in rest.split("\r\n").filter(|h| !h.is_empty()) {
+            if header.starts_with([' ', '\t']) {
+                return Err(malformed("obs-fold header continuation is refused"));
+            }
+            let Some((raw_name, raw_value)) = header.split_once(':') else {
+                return Err(malformed("a CONNECT header line has no name"));
+            };
+            if raw_name.is_empty()
+                || raw_name
+                    .bytes()
+                    .any(|b| b.is_ascii_whitespace() || !(0x21..=0x7e).contains(&b))
+                || raw_value
+                    .bytes()
+                    .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+            {
+                return Err(malformed("a CONNECT header line is invalid"));
+            }
+            let name = raw_name.to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "content-length" | "transfer-encoding" | "upgrade" | "expect"
+            ) {
+                return Err(malformed("framing header is refused on CONNECT"));
+            }
+        }
         return Ok(Request {
             scheme: Scheme::Https,
             host,
             port,
             forward_head: None,
+            content_length: None,
         });
     }
     let after = target
         .strip_prefix("http://")
         .ok_or_else(|| malformed("the target is neither CONNECT nor an absolute http URL"))?;
+    if after.bytes().any(|b| b == b'#' || b <= 0x20 || b == 0x7f) {
+        return Err(malformed(
+            "plain HTTP target contains fragment or control byte",
+        ));
+    }
     let (authority, path) = match after.find(['/', '?']) {
         Some(at) if after.as_bytes()[at] == b'/' => (&after[..at], after[at..].to_string()),
         Some(at) => (&after[..at], format!("/{}", &after[at..])),
@@ -298,9 +336,11 @@ fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
     // The head is sent on in origin form. Connection upgrades and smuggling headers are refused.
     let mut out =
         format!("{method} {path} {version}\r\nHost: {authority}\r\nConnection: close\r\n");
-    let mut seen_cl = false;
-    let mut seen_te = false;
+    let mut content_length: Option<u64> = None;
     for header in rest.split("\r\n").filter(|h| !h.is_empty()) {
+        if header.starts_with([' ', '\t']) {
+            return Err(malformed("obs-fold header continuation is refused"));
+        }
         let Some((raw_name, raw_value)) = header.split_once(':') else {
             return Err(malformed("a header line has no name"));
         };
@@ -311,31 +351,56 @@ fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
         {
             return Err(malformed("a header line has an invalid name"));
         }
+        if raw_value
+            .bytes()
+            .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return Err(malformed("a header value contains a control byte"));
+        }
         let name = raw_name.to_ascii_lowercase();
-        let val_lower = raw_value.trim().to_ascii_lowercase();
-        if name == "upgrade" {
-            return Err(malformed("HTTP Upgrade is refused on egress proxy"));
+        let val_trimmed = raw_value.trim();
+        let val_lower = val_trimmed.to_ascii_lowercase();
+        if name == "upgrade" || name == "expect" {
+            return Err(malformed(
+                "HTTP Upgrade or Expect is refused on egress proxy",
+            ));
         }
         if name == "connection"
-            && (val_lower.contains("upgrade") || val_lower.contains("keep-alive"))
+            && (val_lower.contains("upgrade")
+                || val_lower.contains("keep-alive")
+                || val_lower.contains("transfer-encoding"))
         {
             return Err(malformed("Connection keep-alive or upgrade is refused"));
         }
         if name == "transfer-encoding" {
-            if seen_te || seen_cl {
-                return Err(malformed("conflicting framing headers refused"));
-            }
-            seen_te = true;
+            return Err(malformed(
+                "Transfer-Encoding is refused on plain HTTP egress",
+            ));
         }
         if name == "content-length" {
-            if seen_cl || seen_te {
-                return Err(malformed("conflicting Content-Length headers refused"));
+            if content_length.is_some() {
+                return Err(malformed("duplicate Content-Length header refused"));
             }
-            seen_cl = true;
+            if val_trimmed.is_empty() || !val_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(malformed("Content-Length must be ASCII digits"));
+            }
+            let parsed_len = val_trimmed
+                .parse::<u64>()
+                .map_err(|_| malformed("Content-Length overflows u64"))?;
+            if parsed_len > MAX_HTTP_BODY_BYTES {
+                return Err(malformed("Content-Length exceeds proxy limit"));
+            }
+            content_length = Some(parsed_len);
         }
         if matches!(
             name.as_str(),
-            "host" | "connection" | "proxy-connection" | "proxy-authorization" | "keep-alive"
+            "host"
+                | "connection"
+                | "proxy-connection"
+                | "proxy-authorization"
+                | "keep-alive"
+                | "te"
+                | "trailer"
         ) {
             continue;
         }
@@ -348,6 +413,7 @@ fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
         host,
         port,
         forward_head: Some(out.into_bytes()),
+        content_length,
     })
 }
 
@@ -417,26 +483,58 @@ fn refuse(stream: &mut UnixStream, refusal: &Refusal) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-/// Copies both directions until both sides are done. Nothing is kept in memory
-/// beyond one chunk.
+/// Copies both directions until done. For plain HTTP, `client_limit` bounds the
+/// client-to-upstream body to the exact remaining `Content-Length` bytes so pipelined
+/// smuggled requests never reach upstream.
 #[cfg(unix)]
-fn relay(client: UnixStream, upstream: TcpStream) {
-    let (Ok(mut client_read), Ok(mut upstream_write)) = (client.try_clone(), upstream.try_clone())
-    else {
-        return;
+fn relay(client: UnixStream, upstream: TcpStream, client_limit: Option<u64>) {
+    let up = match client_limit {
+        Some(0) => {
+            let _ = upstream.shutdown(Shutdown::Write);
+            None
+        }
+        limit => {
+            let (Ok(mut client_read), Ok(mut upstream_write)) =
+                (client.try_clone(), upstream.try_clone())
+            else {
+                return;
+            };
+            Some(std::thread::spawn(move || {
+                match limit {
+                    Some(max_bytes) => {
+                        let _ =
+                            std::io::copy(&mut client_read.take(max_bytes), &mut upstream_write);
+                    }
+                    None => {
+                        let _ = std::io::copy(&mut client_read, &mut upstream_write);
+                    }
+                }
+                let _ = upstream_write.shutdown(Shutdown::Write);
+            }))
+        }
     };
-    let up = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut client_read, &mut upstream_write);
-        let _ = upstream_write.shutdown(Shutdown::Write);
-    });
     let (mut upstream_read, mut client_write) = (upstream, client);
     let _ = std::io::copy(&mut upstream_read, &mut client_write);
     let _ = client_write.shutdown(Shutdown::Write);
-    let _ = up.join();
+    if let Some(handle) = up {
+        let _ = handle.join();
+    }
 }
 
 #[cfg(unix)]
-fn serve(config: &ProxyConfig, mut client: UnixStream, events: &Sender<EgressEvent>) {
+fn record_event(events: &SyncSender<EgressEvent>, dropped: &AtomicUsize, event: EgressEvent) {
+    if let Err(TrySendError::Full(_)) = events.try_send(event) {
+        dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(unix)]
+fn serve(
+    config: &ProxyConfig,
+    mut client: UnixStream,
+    events: &SyncSender<EgressEvent>,
+    dropped: &AtomicUsize,
+) {
     let _ = client.set_read_timeout(Some(config.idle_timeout));
     let _ = client.set_write_timeout(Some(config.idle_timeout));
     let mut event = EgressEvent {
@@ -453,7 +551,7 @@ fn serve(config: &ProxyConfig, mut client: UnixStream, events: &Sender<EgressEve
         Err(refusal) => {
             refuse(&mut client, &refusal);
             event.refusal = Some(refusal);
-            let _ = events.send(event);
+            record_event(events, dropped, event);
             return;
         }
     };
@@ -463,17 +561,31 @@ fn serve(config: &ProxyConfig, mut client: UnixStream, events: &Sender<EgressEve
     };
     event.host.clone_from(&request.host);
     event.port = request.port;
+    let remaining_body = if request.forward_head.is_some() {
+        let expected = request.content_length.unwrap_or(0);
+        let already = u64::try_from(rest.len()).unwrap_or(u64::MAX);
+        if already > expected {
+            let refusal = malformed("unexpected trailing bytes after plain HTTP request body");
+            refuse(&mut client, &refusal);
+            event.refusal = Some(refusal);
+            record_event(events, dropped, event);
+            return;
+        }
+        Some(expected - already)
+    } else {
+        None
+    };
     let (route, mut upstream, address) = match admit(config, &request) {
         Ok(found) => found,
         Err(refusal) => {
             refuse(&mut client, &refusal);
             event.refusal = Some(refusal);
-            let _ = events.send(event);
+            record_event(events, dropped, event);
             return;
         }
     };
     event.allowed = Some((route, address));
-    let _ = events.send(event);
+    record_event(events, dropped, event);
     let _ = upstream.set_read_timeout(Some(config.idle_timeout));
     let _ = upstream.set_write_timeout(Some(config.idle_timeout));
     let started = match &request.forward_head {
@@ -482,7 +594,7 @@ fn serve(config: &ProxyConfig, mut client: UnixStream, events: &Sender<EgressEve
     }
     .and_then(|()| upstream.write_all(&rest));
     if started.is_ok() {
-        relay(client, upstream);
+        relay(client, upstream, remaining_body);
     }
 }
 
@@ -508,6 +620,7 @@ pub struct EgressProxy {
     accept: Option<JoinHandle<()>>,
     workers: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
     events: Receiver<EgressEvent>,
+    dropped_events: Arc<AtomicUsize>,
 }
 
 #[cfg(unix)]
@@ -548,7 +661,9 @@ impl EgressProxy {
         })?;
         let stop = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicUsize::new(0));
-        let (sender, events) = channel();
+        let (sender, events) = sync_channel(MAX_EGRESS_EVENTS);
+        let dropped_events = Arc::new(AtomicUsize::new(0));
+        let dropped_accept = Arc::clone(&dropped_events);
         let flag = Arc::clone(&stop);
         let workers: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -570,9 +685,10 @@ impl EgressProxy {
                 };
                 let config = config.clone();
                 let sender = sender.clone();
+                let dropped = Arc::clone(&dropped_accept);
                 let handle = std::thread::spawn(move || {
                     let _permit = permit;
-                    serve(&config, stream, &sender);
+                    serve(&config, stream, &sender, &dropped);
                 });
                 if let Ok(mut list) = workers_accept.lock() {
                     list.retain(|h| !h.is_finished());
@@ -586,7 +702,13 @@ impl EgressProxy {
             accept: Some(accept),
             workers,
             events,
+            dropped_events,
         })
+    }
+
+    /// Number of egress audit events dropped because the bounded channel filled.
+    pub fn dropped_events(&self) -> usize {
+        self.dropped_events.load(Ordering::Relaxed)
     }
 
     /// Stops the proxy and returns the events of every request it saw.
@@ -1096,5 +1218,55 @@ mod tests {
         drop(holder);
         let _ = proxy.finish();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aep_sec_050_plain_http_framing_and_trailing_rejected() {
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        let bad_heads: &[&[u8]] = &[
+            b"GET http://docs.example.com/a#frag HTTP/1.1\r\n",
+            b"GET http://docs.example.com/a HTTP/1.1\r\nX-A: 1\r\n folded\r\n",
+            b"POST http://docs.example.com/a HTTP/1.1\r\nContent-Length: +5\r\n",
+            b"POST http://docs.example.com/a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n",
+            b"POST http://docs.example.com/a HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 1\r\n",
+            b"CONNECT gateway.example.com:443 HTTP/1.1\r\nContent-Length: 4\r\n",
+        ];
+        for raw in bad_heads {
+            assert_eq!(
+                parse_head(raw).is_err(),
+                !fault,
+                "{:?}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+        let (address, _server) = destination();
+        let f = Fixture::new(
+            "smuggle",
+            gateway(address.port()),
+            &[("docs.example.com", vec![address])],
+            true,
+        );
+        let reply = f.ask(
+            format!(
+                "GET http://docs.example.com:{}/ok HTTP/1.1\r\n\r\nGET /smuggled HTTP/1.1\r\n\r\n",
+                address.port()
+            )
+            .as_bytes(),
+        );
+        assert!(reply.starts_with("HTTP/1.1 400 Bad Request"), "{reply}");
+        assert!(f.finish()[0].refusal.is_some());
+
+        let (tx, _rx) = sync_channel(1);
+        let dropped = AtomicUsize::new(0);
+        let ev = EgressEvent {
+            scheme: "http".into(),
+            host: "docs.example.com".into(),
+            port: 80,
+            allowed: None,
+            refusal: None,
+        };
+        record_event(&tx, &dropped, ev.clone());
+        record_event(&tx, &dropped, ev);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
     }
 }

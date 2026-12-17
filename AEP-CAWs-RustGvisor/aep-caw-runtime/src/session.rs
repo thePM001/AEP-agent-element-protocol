@@ -21,6 +21,7 @@
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -281,9 +282,18 @@ pub fn pinned_runsc_release() -> &'static str {
     pin_value("RUNSC_RELEASE").unwrap_or("")
 }
 
-/// Checks a runsc program against the pin.
-pub fn check_runsc(path: &Path) -> Result<(), SessionError> {
+/// Opens `path` once, verifies its SHA-512 against the pinned release and returns
+/// the open file handle so callers can execute `/proc/self/fd/<fd>` without TOCTOU.
+pub fn open_and_check_runsc(path: &Path) -> Result<fs::File, SessionError> {
     let mut file = fs::File::open(path).map_err(io("open", path))?;
+    let meta = file.metadata().map_err(io("stat", path))?;
+    if !meta.file_type().is_file() {
+        return Err(SessionError::Io {
+            what: "open",
+            path: path.to_path_buf(),
+            source: std::io::Error::other("runsc is not a regular file"),
+        });
+    }
     let mut hasher = Sha512::new();
     let mut buffer = vec![0u8; 1 << 16];
     loop {
@@ -304,7 +314,12 @@ pub fn check_runsc(path: &Path) -> Result<(), SessionError> {
             found,
         });
     }
-    Ok(())
+    Ok(file)
+}
+
+/// Checks a runsc program against the pin.
+pub fn check_runsc(path: &Path) -> Result<(), SessionError> {
+    open_and_check_runsc(path).map(|_| ())
 }
 
 /// The content of the session file.
@@ -555,7 +570,8 @@ pub fn exec(
     let dir = layout.session(session_id);
     let root = dir.join("rootfs");
     verify_root(&session.root, &root)?;
-    check_runsc(&config.runsc)?;
+    let runsc_file = open_and_check_runsc(&config.runsc)?;
+    let runsc_fd_path = PathBuf::from(format!("/proc/self/fd/{}", runsc_file.as_raw_fd()));
 
     let mut audit = AuditLog::open(&dir.join("audit.log"))?;
     let command_id = format!("c{}", audit.len() + 1);
@@ -657,7 +673,7 @@ pub fn exec(
     let result = run(
         &session.plan,
         &RunInput {
-            runsc: &config.runsc,
+            runsc: &runsc_fd_path,
             root: &root,
             work: &work,
             args: &sandbox_args,
@@ -670,6 +686,7 @@ pub fn exec(
             on_started: Some(&seal),
         },
     );
+    drop(runsc_file);
     let mut audit = audit.into_inner();
     let _ = fs::remove_dir_all(&work);
     let egress = match proxy {

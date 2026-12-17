@@ -18,10 +18,13 @@ use std::io::Write;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
-use rustix::process::{wait, WaitOptions};
+use rustix::io::Errno;
+use rustix::process::Signal;
+use rustix::process::{kill_process, wait, Pid, WaitOptions};
 
 /// Exit code when the command cannot be started.
 const EXIT_NOT_STARTED: u8 = 127;
@@ -29,6 +32,46 @@ const EXIT_NOT_STARTED: u8 = 127;
 const EXIT_USAGE: u8 = 64;
 /// Maximum concurrent relay worker connections to prevent unbounded thread spawning.
 const MAX_RELAY_CONNECTIONS: usize = 64;
+/// Bounded read/write idle timeout applied to both sides of every relay stream.
+const RELAY_IO_TIMEOUT: Duration = Duration::from_secs(300);
+
+static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn handle_termination_signal(sig: libc::c_int) {
+    PENDING_SIGNAL.store(sig, Ordering::Release);
+}
+
+#[allow(unsafe_code)]
+fn install_signal_handlers() {
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: zero-initialized sigaction populated with an async-signal-safe handler
+        // and cleared SA_RESTART so wait() wakes immediately with EINTR.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handle_termination_signal as *const () as usize;
+            action.sa_flags = 0;
+            libc::sigemptyset(&mut action.sa_mask);
+            let _ = libc::sigaction(sig, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+fn forward_pending_signal(command_pid: i32) {
+    let raw = PENDING_SIGNAL.swap(0, Ordering::AcqRel);
+    if raw == 0 || command_pid <= 0 {
+        return;
+    }
+    let signal = if raw == libc::SIGINT {
+        Signal::INT
+    } else if raw == libc::SIGTERM {
+        Signal::TERM
+    } else {
+        return;
+    };
+    if let Some(pid) = Pid::from_raw(command_pid) {
+        let _ = kill_process(pid, signal);
+    }
+}
 
 struct RelayPermit {
     active: Arc<AtomicUsize>,
@@ -88,10 +131,14 @@ fn parse(args: &[String]) -> Result<Call, String> {
 
 /// Copies both directions between one connection and the egress socket.
 fn relay(client: TcpStream, socket: &str) {
+    let _ = client.set_read_timeout(Some(RELAY_IO_TIMEOUT));
+    let _ = client.set_write_timeout(Some(RELAY_IO_TIMEOUT));
     let Ok(upstream) = UnixStream::connect(socket) else {
         let _ = client.shutdown(Shutdown::Both);
         return;
     };
+    let _ = upstream.set_read_timeout(Some(RELAY_IO_TIMEOUT));
+    let _ = upstream.set_write_timeout(Some(RELAY_IO_TIMEOUT));
     let (Ok(mut client_read), Ok(mut upstream_write)) = (client.try_clone(), upstream.try_clone())
     else {
         return;
@@ -141,6 +188,7 @@ fn main() -> ExitCode {
             }
         });
     }
+    install_signal_handlers();
     let child = match Command::new(&call.command[0])
         .args(&call.command[1..])
         .spawn()
@@ -157,8 +205,9 @@ fn main() -> ExitCode {
     };
     let command_pid = i32::try_from(child.id()).unwrap_or(0);
     // Process 1 inherits every orphan of the sandbox. Waiting for any child reaps
-    // them all. The loop ends when the command itself is done.
+    // them all. Forward SIGTERM/SIGINT and retry wait on EINTR.
     loop {
+        forward_pending_signal(command_pid);
         match wait(WaitOptions::empty()) {
             Ok(Some((pid, status))) if pid.as_raw_nonzero().get() == command_pid => {
                 let code = status
@@ -168,6 +217,9 @@ fn main() -> ExitCode {
                 return ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1));
             }
             Ok(_) => {}
+            Err(Errno::INTR) => {
+                forward_pending_signal(command_pid);
+            }
             Err(_) => return ExitCode::from(1),
         }
     }
@@ -260,5 +312,16 @@ mod tests {
         drop(p2);
         drop(p3);
         assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn aep_sec_050_signal_handler_records_and_drains_sigterm_safely() {
+        assert!(RELAY_IO_TIMEOUT.as_secs() > 0 && RELAY_IO_TIMEOUT.as_secs() <= 600);
+        PENDING_SIGNAL.store(0, Ordering::Release);
+        handle_termination_signal(libc::SIGTERM);
+        assert_eq!(PENDING_SIGNAL.load(Ordering::Acquire), libc::SIGTERM);
+        // Zero pid drains the pending signal without sending to any process.
+        forward_pending_signal(0);
+        assert_eq!(PENDING_SIGNAL.load(Ordering::Acquire), 0);
     }
 }

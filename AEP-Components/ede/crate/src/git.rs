@@ -71,8 +71,16 @@ fn base_command(env: &[(String, String)]) -> Command {
 }
 
 fn run(mut c: Command, what: &str) -> Result<Vec<u8>, String> {
-    crate::privilege::assert_lowered(what)?;
-    let o = c.output().map_err(|e| format!("{}: {}", what, e))?;
+    let child = {
+        let _lowered = crate::privilege::acquire_lowered(what)?;
+        c.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {}", what, e))?
+    };
+    let o = child
+        .wait_with_output()
+        .map_err(|e| format!("{}: {}", what, e))?;
     if o.status.success() {
         Ok(o.stdout)
     } else {
@@ -369,8 +377,14 @@ pub fn merge_onto(
         tip,
         &work,
     ]);
-    crate::privilege::assert_lowered("git merge-tree").map_err(Err)?;
-    let o = c.output().map_err(|e| Err(e.to_string()))?;
+    let child = {
+        let _lowered = crate::privilege::acquire_lowered("git merge-tree").map_err(Err)?;
+        c.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| Err(e.to_string()))?
+    };
+    let o = child.wait_with_output().map_err(|e| Err(e.to_string()))?;
     let text = String::from_utf8_lossy(&o.stdout).to_string();
     let mut lines = text.lines();
     let merged = lines.next().unwrap_or("").trim().to_string();

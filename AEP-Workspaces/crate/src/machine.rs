@@ -192,7 +192,12 @@ fn parse_meminfo_value_bytes(rest: &str) -> Option<u64> {
 
 fn run_first_available(candidates: &[&str], args: &[&std::ffi::OsStr]) -> Option<String> {
     for bin in candidates {
-        if let Ok(out) = Command::new(bin).args(args).output() {
+        if let Ok(out) = Command::new(bin)
+            .env_clear()
+            .env("LC_ALL", "C")
+            .args(args)
+            .output()
+        {
             if out.status.success() {
                 return Some(String::from_utf8_lossy(&out.stdout).to_string());
             }
@@ -218,9 +223,7 @@ fn probe_free_disk_bytes(path: &Path) -> Result<u64> {
             std::ffi::OsStr::new("--"),
             target.as_os_str(),
         ];
-        if let Some(stdout) =
-            run_first_available(&["stat", "/usr/bin/stat", "/bin/stat"], &stat_args)
-        {
+        if let Some(stdout) = run_first_available(&["/usr/bin/stat", "/bin/stat"], &stat_args) {
             if let Some(bytes) = parse_stat_fs_available_bytes(&stdout) {
                 return Ok(bytes);
             }
@@ -232,7 +235,7 @@ fn probe_free_disk_bytes(path: &Path) -> Result<u64> {
         std::ffi::OsStr::new("--"),
         target.as_os_str(),
     ];
-    if let Some(stdout) = run_first_available(&["df", "/usr/bin/df", "/bin/df"], &df_args) {
+    if let Some(stdout) = run_first_available(&["/usr/bin/df", "/bin/df"], &df_args) {
         if let Some(bytes) = parse_df_pk_available_bytes(&stdout) {
             return Ok(bytes);
         }

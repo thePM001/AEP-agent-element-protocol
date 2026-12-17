@@ -214,6 +214,7 @@ impl<'a> CoshellHibernator<'a> {
         snapshot_id: &str,
         new_cell_id: &str,
         new_workspace: &Path,
+        caw_data_dir: Option<&Path>,
     ) -> Result<BranchedCellReceipt> {
         validate_cell_id(parent_cell_id)?;
         validate_cell_id(snapshot_id)?;
@@ -247,7 +248,9 @@ impl<'a> CoshellHibernator<'a> {
             caw_profile: parent.caw_profile.clone(),
             workspace: new_workspace.to_path_buf(),
             workspace_lane: Some(format!("branch-{new_cell_id}")),
-            caw_data_dir: None,
+            caw_data_dir: caw_data_dir
+                .map(Path::to_path_buf)
+                .or_else(|| parent.caw_data_dir.clone()),
             caw_vars: Vec::new(),
         })?;
 
@@ -386,13 +389,13 @@ mod tests {
         let b3_ws = tmp.path().join("ws-branch-3");
 
         assert!(hib
-            .branch_cell("cell-origin", "snap-base", "cell-br-1", &b1_ws)
+            .branch_cell("cell-origin", "snap-base", "cell-br-1", &b1_ws, None)
             .is_ok());
         assert!(hib
-            .branch_cell("cell-origin", "snap-base", "cell-br-2", &b2_ws)
+            .branch_cell("cell-origin", "snap-base", "cell-br-2", &b2_ws, None)
             .is_ok());
         assert!(hib
-            .branch_cell("cell-origin", "snap-base", "cell-br-3", &b3_ws)
+            .branch_cell("cell-origin", "snap-base", "cell-br-3", &b3_ws, None)
             .is_ok());
 
         let _ = fs::write(b1_ws.join("plan.txt"), b"strategy-alpha\n");
@@ -405,6 +408,22 @@ mod tests {
         assert!(verified.is_ok());
         if let Ok(m) = verified {
             assert_eq!(m.workspace_tree_sha256, snap.workspace_tree_sha256);
+        }
+        let custom_caw = tmp.path().join("custom-caw");
+        let b4_ws = tmp.path().join("ws-branch-4");
+        let b4 = hib.branch_cell(
+            "cell-origin",
+            "snap-base",
+            "cell-br-4",
+            &b4_ws,
+            Some(&custom_caw),
+        );
+        assert!(b4.is_ok());
+        if let Ok(r) = b4 {
+            assert_eq!(
+                r.branch_cell.caw_data_dir.as_deref(),
+                Some(custom_caw.as_path())
+            );
         }
         assert!(mgr.verify_audit("cell-origin").is_ok());
         assert!(mgr.verify_audit("cell-br-1").is_ok());

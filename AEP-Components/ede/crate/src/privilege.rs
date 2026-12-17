@@ -28,19 +28,30 @@ extern "C" {
 }
 
 /// Send SIGKILL to an entire process group (-pgid) when a timed child expires.
+/// Refuses `pgid <= 1` (0 targets the caller's process group; 1 targets all processes via -1)
+/// and values outside `i32::MAX`.
+pub fn kill_process_group_checked(pgid: u32) -> Result<(), &'static str> {
+    if pgid <= 1 {
+        return Err("refusing to signal process group id <= 1");
+    }
+    let p = i32::try_from(pgid).map_err(|_| "process group id exceeds i32::MAX")?;
+    // SAFETY: kill(-p, SIGKILL) takes integer arguments only and p >= 2.
+    let rc = unsafe { kill(-p, 9) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err("kill(-pgid, SIGKILL) returned an error")
+    }
+}
+
+/// Send SIGKILL to an entire process group (-pgid) when a timed child expires.
 pub fn kill_process_group(pgid: u32) {
-    if pgid == 0 {
-        return;
-    }
-    if let Ok(p) = i32::try_from(pgid) {
-        // SAFETY: kill(-p, SIGKILL) takes integer arguments only.
-        let _ = unsafe { kill(-p, 9) };
-    }
+    let _ = kill_process_group_checked(pgid);
 }
 
 /// Current effective user id of this process.
 pub fn effective_uid() -> u32 {
-    resuid().1
+    resuid_or_exit().1
 }
 
 const KEEP: u32 = u32::MAX;
@@ -71,21 +82,30 @@ fn hold() -> MutexGuard<'static, Hold> {
     HOLD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn resuid() -> (u32, u32, u32) {
-    let (mut r, mut e, mut s) = (0u32, 0u32, 0u32);
+fn try_resuid() -> Result<(u32, u32, u32), i32> {
+    let (mut r, mut e, mut s) = (u32::MAX, u32::MAX, u32::MAX);
     // SAFETY: the three pointers are valid for the duration of the call.
     let rc = unsafe { getresuid(&mut r, &mut e, &mut s) };
     if rc != 0 {
-        let u = r;
-        return (u, u, u);
+        return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1));
     }
-    (r, e, s)
+    Ok((r, e, s))
+}
+
+fn resuid_or_exit() -> (u32, u32, u32) {
+    match try_resuid() {
+        Ok(ids) => ids,
+        Err(errno) => {
+            eprintln!("aep-ede: getresuid failed (errno {errno}), refusing to run");
+            std::process::exit(3);
+        }
+    }
 }
 
 /// Read the user ids once and lower to the caller. Every verb calls this first.
 pub fn init() {
     IDS.get_or_init(|| {
-        let (r, e, _) = resuid();
+        let (r, e, _) = resuid_or_exit();
         if r == e {
             return Ids {
                 caller: r,
@@ -110,7 +130,9 @@ pub fn init() {
 /// The user id of the caller.
 pub fn caller_uid() -> u32 {
     init();
-    IDS.get().map(|i| i.caller).unwrap_or_else(|| resuid().0)
+    IDS.get()
+        .map(|i| i.caller)
+        .unwrap_or_else(|| resuid_or_exit().0)
 }
 
 /// True while this binary runs with the set user id bit of the EDE user.
@@ -176,13 +198,27 @@ pub fn raise() -> Raised {
     Raised { _private: () }
 }
 
+/// Guard holding the process privilege mutex in the lowered state across child `spawn()`.
+/// Prevents another thread from raising to the EDE user between the check and `fork`/`exec`.
+pub struct LoweredGuard {
+    _guard: MutexGuard<'static, Hold>,
+}
+
+/// Acquire `HOLD` and prove no thread currently holds the EDE user.
+/// Hold the returned guard across `Command::spawn()`, then drop it before waiting.
+pub fn acquire_lowered(what: &str) -> Result<LoweredGuard, String> {
+    let split = is_split();
+    let guard = hold();
+    if split && guard.depth > 0 {
+        return Err(format!("{} would start as the EDE user", what));
+    }
+    Ok(LoweredGuard { _guard: guard })
+}
+
 /// Every child process of the crate starts through this check: no child runs as the
 /// EDE user. A split binary refuses a child while any thread holds the EDE user.
 pub fn assert_lowered(what: &str) -> Result<(), String> {
-    if is_split() && raised() {
-        return Err(format!("{} would start as the EDE user", what));
-    }
-    Ok(())
+    acquire_lowered(what).map(|_| ())
 }
 
 /// The user id of a user name from /etc/passwd.
@@ -196,4 +232,22 @@ pub fn uid_of(name: &str) -> Option<u32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privilege_resuid_and_pgid_boundaries() {
+        let (ruid, euid, suid) = try_resuid().expect("getresuid succeeds for current process");
+        assert_eq!(ruid, euid);
+        assert_eq!(euid, suid);
+        for forbidden_pgid in [0u32, 1u32, (i32::MAX as u32) + 1, u32::MAX] {
+            let err = kill_process_group_checked(forbidden_pgid).expect_err("must reject pgid");
+            assert!(!err.is_empty());
+        }
+        let guard = acquire_lowered("privilege-unit-test").expect("lowered guard acquired");
+        drop(guard);
+    }
 }

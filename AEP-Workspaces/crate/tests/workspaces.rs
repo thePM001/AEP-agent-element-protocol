@@ -448,3 +448,175 @@ fn dev_lane_denies_promote_and_close_expires_draft() -> Result<()> {
     assert_eq!(closed.state, WorkState::Closed);
     Ok(())
 }
+
+#[test]
+fn aep_sec_050_over_quota_draft_rejected() -> Result<()> {
+    let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+    let d = TempDir::new("quota")?;
+    init_topology(d.path(), InitTemplate::Default)?;
+    let ws_path = d.path().join("workspaces/default/workspace.gap");
+    let raw = fs::read_to_string(&ws_path).map_err(|source| WorkspaceError::Io {
+        path: ws_path.display().to_string(),
+        source,
+    })?;
+    fs::write(
+        &ws_path,
+        raw.replace("draft_quota_bytes: 8589934592", "draft_quota_bytes: 64"),
+    )
+    .map_err(|source| WorkspaceError::Io {
+        path: ws_path.display().to_string(),
+        source,
+    })?;
+
+    let tree = TempDir::new("quota-tree")?;
+    fs::write(tree.path().join("big.bin"), vec![b'x'; 256]).map_err(|source| {
+        WorkspaceError::Io {
+            path: "big.bin".to_string(),
+            source,
+        }
+    })?;
+    let runner = ScriptedRunner {
+        tree_path: tree.path().to_path_buf(),
+        ..Default::default()
+    };
+    let bins = RunnerBins::default();
+    let req = OpenRequest {
+        workspace_id: "default",
+        repository: "owner/example-app",
+        branch: "main",
+        lane: "dev",
+        agent_id: "coding-agent",
+        owns_paths: Vec::new(),
+    };
+
+    let over = open_work(d.path(), &req, &runner, &bins);
+    assert_eq!(matches!(over, Err(WorkspaceError::PolicyDenied(_))), !fault);
+    assert!(runner
+        .calls()
+        .iter()
+        .any(|(b, a)| b == "aep-ede" && a.first().map(String::as_str) == Some("expire")));
+
+    // Shrink below quota so open succeeds, then grow past quota before verify.
+    fs::write(tree.path().join("big.bin"), b"tiny").map_err(|source| WorkspaceError::Io {
+        path: "big.bin".to_string(),
+        source,
+    })?;
+    let rec = open_work(d.path(), &req, &runner, &bins)?;
+    fs::write(tree.path().join("big.bin"), vec![b'y'; 200]).map_err(|source| {
+        WorkspaceError::Io {
+            path: "big.bin".to_string(),
+            source,
+        }
+    })?;
+    assert!(matches!(
+        verify_work(d.path(), &rec.work_id, &runner, &bins),
+        Err(WorkspaceError::PolicyDenied(_))
+    ));
+
+    // Missing or invalid declared workspace policy must deny open and static check.
+    let pol_path = d.path().join("workspaces/default/policies/workspace.gap");
+    fs::remove_file(&pol_path).map_err(|source| WorkspaceError::Io {
+        path: pol_path.display().to_string(),
+        source,
+    })?;
+    fs::write(tree.path().join("big.bin"), b"ok").map_err(|source| WorkspaceError::Io {
+        path: "big.bin".to_string(),
+        source,
+    })?;
+    assert!(matches!(
+        open_work(d.path(), &req, &runner, &bins),
+        Err(WorkspaceError::PolicyDenied(_))
+    ));
+    let rep = check_topology(d.path(), false, &runner, "aep-caw")?;
+    assert!(!rep.passed);
+    Ok(())
+}
+
+#[test]
+fn aep_sec_050_large_ledger_tail_index_and_bounded_runner() -> Result<()> {
+    let d = TempDir::new("large-ledger")?;
+    let ledger_dir = d.path().join("ledger");
+    let pad = "p".repeat(1024);
+    for i in 0..80usize {
+        aep_workspaces::ledger::append_ledger(
+            &ledger_dir,
+            "exec",
+            "w1",
+            "default",
+            "dev",
+            "agent",
+            "d1",
+            "c1",
+            &format!("i={i}-{pad}"),
+        )?;
+    }
+    let ledger_path = ledger_dir.join(LEDGER_FILE);
+    assert!(fs::metadata(&ledger_path)
+        .map(|m| m.len() >= 64 * 1024)
+        .unwrap_or(false));
+    // Subsequent append hits the verified O(1) tail-index path and preserves chain validity.
+    let e80 = aep_workspaces::ledger::append_ledger(
+        &ledger_dir,
+        "exec",
+        "w1",
+        "default",
+        "dev",
+        "agent",
+        "d1",
+        "c1",
+        "after-threshold",
+    )?;
+    assert_eq!(e80.seq, 80);
+    assert_eq!(read_and_verify_ledger(&ledger_dir)?.len(), 81);
+
+    // Same-length tamper invalidates the stat-fingerprint tail index on the next append.
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let mut raw = fs::read_to_string(&ledger_path).map_err(|source| WorkspaceError::Io {
+        path: ledger_path.display().to_string(),
+        source,
+    })?;
+    raw = raw.replacen("i=0-p", "i=0-X", 1);
+    fs::write(&ledger_path, raw).map_err(|source| WorkspaceError::Io {
+        path: ledger_path.display().to_string(),
+        source,
+    })?;
+    assert!(matches!(
+        aep_workspaces::ledger::append_ledger(
+            &ledger_dir,
+            "exec",
+            "w1",
+            "default",
+            "dev",
+            "agent",
+            "d1",
+            "c1",
+            "post-tamper",
+        ),
+        Err(WorkspaceError::LedgerCorrupt(_))
+    ));
+
+    // Bounded runner strips caller environment variables and enforces hard timeouts.
+    #[cfg(unix)]
+    {
+        let out = aep_workspaces::check::run_command_bounded(
+            "/usr/bin/env",
+            &[],
+            None,
+            std::time::Duration::from_secs(5),
+        )?;
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("PATH=/usr/local/bin:/usr/bin:/bin"));
+        assert!(!out.stdout.contains("CARGO_PKG_NAME="));
+        let timed = aep_workspaces::check::run_command_bounded(
+            "/bin/sleep",
+            &["5".to_string()],
+            None,
+            std::time::Duration::from_millis(120),
+        );
+        assert!(matches!(
+            timed,
+            Err(WorkspaceError::ToolFailed { code: 124, .. })
+        ));
+    }
+    Ok(())
+}

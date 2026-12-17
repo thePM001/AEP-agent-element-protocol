@@ -11,13 +11,20 @@ pub struct UserTools {
 
 impl UserTools {
     fn run(&self, tool: &str, args: &[&str]) -> Result<(), String> {
-        privilege::assert_lowered(tool)?;
-        let o = Command::new(self.dir.join(tool))
-            .args(args)
-            .env_clear()
-            .env("PATH", &self.path)
-            .stdin(Stdio::null())
-            .output()
+        let child = {
+            let _lowered = privilege::acquire_lowered(tool)?;
+            Command::new(self.dir.join(tool))
+                .args(args)
+                .env_clear()
+                .env("PATH", &self.path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("{}: {}", tool, e))?
+        };
+        let o = child
+            .wait_with_output()
             .map_err(|e| format!("{}: {}", tool, e))?;
         if o.status.success() {
             Ok(())
@@ -217,7 +224,10 @@ pub fn run_timed(mut c: Command, secs: u64) -> Result<(i32, String), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let mut child = c.spawn().map_err(|e| format!("start: {}", e))?;
+    let mut child = {
+        let _lowered = privilege::acquire_lowered("a stage command")?;
+        c.spawn().map_err(|e| format!("start: {}", e))?
+    };
     let pgid = child.id();
     let mut so = child.stdout.take();
     let mut se = child.stderr.take();

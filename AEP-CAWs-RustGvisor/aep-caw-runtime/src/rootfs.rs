@@ -205,7 +205,55 @@ fn read_file(path: &Path) -> Result<Vec<u8>, RootError> {
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(io("read", path))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(RootError::TooLarge(format!(
+            "{} exceeds {MAX_FILE_BYTES} bytes",
+            path.display()
+        )));
+    }
     Ok(bytes)
+}
+
+/// Streams a regular file through SHA-256 in 64 KiB chunks without loading it into RAM.
+fn hash_file_streaming(path: &Path) -> Result<String, RootError> {
+    let mut file = fs::File::open(path).map_err(io("open", path))?;
+    let meta = file.metadata().map_err(io("stat", path))?;
+    if !meta.is_file() {
+        return Err(RootError::Io {
+            what: "read",
+            path: path.to_path_buf(),
+            source: std::io::Error::other("not a regular file"),
+        });
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(RootError::TooLarge(format!(
+            "{} has {} bytes",
+            path.display(),
+            meta.len()
+        )));
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 1 << 16];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buf).map_err(io("read", path))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > MAX_FILE_BYTES {
+            return Err(RootError::TooLarge(format!(
+                "{} exceeds {MAX_FILE_BYTES} bytes",
+                path.display()
+            )));
+        }
+        hasher.update(&buf[..read]);
+    }
+    let mut out = String::from("sha256:");
+    for byte in hasher.finalize() {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    Ok(out)
 }
 
 /// A file that waits for its needs to be read.
@@ -557,7 +605,7 @@ pub fn build_root(image: &RootImage, mount_paths: &[&str], root: &Path) -> Resul
 pub fn verify_root(image: &RootImage, root: &Path) -> Result<(), RootError> {
     for file in &image.files {
         let target = inside(root, &file.path);
-        if hex_digest(&read_file(&target)?) != file.sha256 {
+        if hash_file_streaming(&target)? != file.sha256 {
             return Err(RootError::Changed(target));
         }
     }

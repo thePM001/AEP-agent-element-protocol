@@ -11,8 +11,10 @@ aep-base-node = { path = "../../AEP-Base-Node/AEP-Crate" }
 aep-caw-runtime = { path = "../aep-caw-runtime" }
 aep-lattice-channel = { path = "../../AEP-Components/lattice-channels/crate" }
 hex.workspace = true
+libc = "0.2"
 serde_json.workspace = true
 sha2.workspace = true
+zeroize = "1"
 
 [lints]
 workspace = true

@@ -7,7 +7,9 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "[coshell-e2e] building aep-coshell..."
 cargo build --offline --manifest-path "$ROOT_DIR/Cargo.toml" -p aep-coshell --quiet
-if [ -x "$ROOT_DIR/rust/target/debug/aep-coshell" ]; then
+if [ -n "${CARGO_TARGET_DIR:-}" ] && [ -x "$CARGO_TARGET_DIR/debug/aep-coshell" ]; then
+  BIN="$CARGO_TARGET_DIR/debug/aep-coshell"
+elif [ -x "$ROOT_DIR/rust/target/debug/aep-coshell" ]; then
   BIN="$ROOT_DIR/rust/target/debug/aep-coshell"
 else
   BIN="$ROOT_DIR/target/debug/aep-coshell"
@@ -44,6 +46,6 @@ echo "[coshell-e2e] 6. terminate cell cleanly..."
 "$BIN" terminate --state "$STATE_DIR" --cell cell-e2e | grep -q '"phase": "terminated"'
 
 echo "[coshell-e2e] 7. verify SHA-256 hash-chained audit log..."
-"$BIN" audit-verify --state "$STATE_DIR" --cell cell-e2e | grep -q '"verified_entries": 3'
+"$BIN" audit-verify --state "$STATE_DIR" --cell cell-e2e | grep -Eq '"verified_entries":[[:space:]]*3'
 
 echo "[coshell-e2e] PASS: all COSHELL Basic e2e checks succeeded"

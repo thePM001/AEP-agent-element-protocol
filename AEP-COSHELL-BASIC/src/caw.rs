@@ -4,7 +4,7 @@
 //! and `aep-scanners` so every command runs inside an isolated gVisor sandbox
 //! only after Base Node dock admission succeeds (`DENY on miss`).
 
-use aep_caw_dock::DockClient;
+use aep_caw_dock::{verify_mldsa65_detached_hex, DockClient};
 use aep_caw_policy::plan::Variables;
 use aep_caw_runtime::session::{
     check_runsc, create, exec, list_profiles, parse_config, pinned_runsc_release, CawConfig,
@@ -13,10 +13,309 @@ use aep_caw_runtime::session::{
 use aep_egress_address::EgressPolicy;
 use aep_scanners::{ScanPolicy, ScannerPipeline};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::{CoshellError, Result};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Default pinned approver ML-DSA-65 verifying key filename inside `state_root`.
+pub const APPROVER_PUBKEY_FILE: &str = "approver.pub.hex";
+/// Default pinned Base Node OCap issuer ML-DSA-65 verifying key filename inside `state_root`.
+pub const OCAP_ISSUER_PUBKEY_FILE: &str = "ocap-issuer.pub.hex";
+
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW_FLAG: i32 = 0o100_000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const O_NOFOLLOW_FLAG: i32 = 0o400_000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+const O_NOFOLLOW_FLAG: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))
+))]
+const O_NOFOLLOW_FLAG: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const O_NONBLOCK_FLAG: i32 = 0o4_000;
+#[cfg(all(unix, not(target_os = "linux")))]
+const O_NONBLOCK_FLAG: i32 = 0;
+
+#[cfg(unix)]
+fn is_eloop(err: &std::io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        err.raw_os_error() == Some(40)
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    {
+        err.raw_os_error() == Some(62)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+/// Opens an existing regular file read-only without following symlinks or blocking on FIFOs.
+pub(crate) fn open_regular_readonly_nofollow(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG);
+    let file = opts.open(path).map_err(|source| {
+        #[cfg(unix)]
+        if is_eloop(&source) {
+            return CoshellError::WorkspaceViolation(format!(
+                "symlink forbidden at {}",
+                path.display()
+            ));
+        }
+        CoshellError::Io {
+            path: path.display().to_string(),
+            source,
+        }
+    })?;
+    let meta = file.metadata().map_err(|source| CoshellError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(CoshellError::WorkspaceViolation(format!(
+            "non-regular file forbidden at {}",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+/// Writes `bytes` to `destination` without following symlinks or opening FIFOs/devices.
+pub(crate) fn write_file_nofollow(destination: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = destination.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| CoshellError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(destination) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(CoshellError::WorkspaceViolation(format!(
+                "refusing to write delivered artifact to symlink or non-regular file: {}",
+                destination.display()
+            )));
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o600)
+        .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG);
+    let mut file = opts.open(destination).map_err(|source| {
+        #[cfg(unix)]
+        if is_eloop(&source) {
+            return CoshellError::WorkspaceViolation(format!(
+                "refusing to write delivered artifact to symlink: {}",
+                destination.display()
+            ));
+        }
+        CoshellError::Io {
+            path: destination.display().to_string(),
+            source,
+        }
+    })?;
+    let meta = file.metadata().map_err(|source| CoshellError::Io {
+        path: destination.display().to_string(),
+        source,
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(CoshellError::WorkspaceViolation(format!(
+            "destination is not a regular file: {}",
+            destination.display()
+        )));
+    }
+    file.set_len(0)
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all())
+        .map_err(|source| CoshellError::Io {
+            path: destination.display().to_string(),
+            source,
+        })?;
+    Ok(())
+}
+
+/// Acquires an exclusive POSIX `flock` on `path` (`mode 0o600`, `O_NOFOLLOW`).
+pub(crate) fn lock_file(path: &Path) -> Result<File> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| CoshellError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG);
+    let file = opts.open(path).map_err(|source| CoshellError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    file.lock().map_err(|source| CoshellError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    Ok(file)
+}
+
+/// Atomically persists `bytes` to `dir/file_name` under an exclusive `dir/lock_name` `flock`.
+pub(crate) fn write_atomic_locked(
+    dir: &Path,
+    file_name: &str,
+    lock_name: &str,
+    bytes: &[u8],
+) -> Result<()> {
+    fs::create_dir_all(dir).map_err(|source| CoshellError::Io {
+        path: dir.display().to_string(),
+        source,
+    })?;
+    let _guard = lock_file(&dir.join(lock_name))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG);
+    let res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(source) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(CoshellError::Io {
+            path: tmp.display().to_string(),
+            source,
+        });
+    }
+    let target = dir.join(file_name);
+    if let Err(source) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(CoshellError::Io {
+            path: target.display().to_string(),
+            source,
+        });
+    }
+    Ok(())
+}
+
+/// Opens `audit_path` in append mode with `O_NOFOLLOW | O_NONBLOCK` and verifies `is_file()`.
+pub(crate) fn open_regular_append_nofollow(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    opts.mode(0o600)
+        .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG);
+    let file = opts.open(path).map_err(|source| {
+        #[cfg(unix)]
+        if is_eloop(&source) {
+            return CoshellError::AuditCorrupt(format!(
+                "audit log symlink forbidden: {}",
+                path.display()
+            ));
+        }
+        CoshellError::Io {
+            path: path.display().to_string(),
+            source,
+        }
+    })?;
+    let meta = file.metadata().map_err(|source| CoshellError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(CoshellError::AuditCorrupt(format!(
+            "audit log must be a regular file: {}",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+/// Validates a CAW `--var` binding name, blocking loader and shell-injection variables.
+pub fn validate_var_name(name: &str) -> Result<()> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return Err(CoshellError::InvalidInput(format!(
+            "invalid CAW variable name length: '{name}'"
+        )));
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_alphabetic() || first == b'_')
+        || !bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return Err(CoshellError::InvalidInput(format!(
+            "invalid CAW variable name '{name}' (ASCII identifier required)"
+        )));
+    }
+    let upper = name.to_ascii_uppercase();
+    if upper.starts_with("LD_")
+        || matches!(
+            upper.as_str(),
+            "BASH_ENV"
+                | "ENV"
+                | "IFS"
+                | "CDPATH"
+                | "PROMPT_COMMAND"
+                | "GCONV_PATH"
+                | "LOCPATH"
+                | "HOSTALIASES"
+        )
+    {
+        return Err(CoshellError::PolicyDenied(format!(
+            "forbidden CAW variable name '{name}'"
+        )));
+    }
+    Ok(())
+}
 
 /// Summary of the local Rust and gVisor CAW plus Base Node dock readiness.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +427,7 @@ pub fn create_caw_session(
     })?;
     let mut vars = Variables::new();
     for (k, v) in extra_vars {
+        validate_var_name(k)?;
         vars = vars.with(k, v);
     }
     let created = create(&layout, &config, profile_id, workspace, &vars)
@@ -313,18 +613,203 @@ pub fn validate_ocap_lease_handle(lease_id: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-/// Resolves an open-protocol `EscalationVerdict` for execution.
-/// Unresolved, expired, denied or diff-mismatched `Escalate` NEVER falls through to `Allow`.
+/// Signed single-call opaque OCap lease minted by the pinned Base Node issuer key.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedOcapLease {
+    /// Opaque lease handle identifier (zero raw secret bytes).
+    pub lease_id: String,
+    /// Detached FIPS 204 ML-DSA-65 signature hex over [`ocap_lease_transcript`].
+    pub signature_hex: String,
+    /// Unix epoch seconds after which this lease is invalid.
+    pub expires_at_unix: u64,
+}
+
+fn push_len_prefixed(out: &mut Vec<u8>, field: &str) {
+    out.extend_from_slice(&u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
+    out.extend_from_slice(field.as_bytes());
+}
+
+/// Canonical domain-separated transcript signed by a human approver to resume a frozen cell.
+pub fn approval_transcript(
+    cell_id: &str,
+    checkpoint_id: &str,
+    dry_run_diff_sha256: &str,
+    expires_at_unix: u64,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(128);
+    out.extend_from_slice(b"aep-coshell-approval-v1\0");
+    push_len_prefixed(&mut out, cell_id);
+    push_len_prefixed(&mut out, checkpoint_id);
+    push_len_prefixed(&mut out, dry_run_diff_sha256);
+    out.extend_from_slice(&expires_at_unix.to_be_bytes());
+    out
+}
+
+/// Canonical domain-separated transcript signed by the Base Node to mint a scoped OCap lease.
+pub fn ocap_lease_transcript(
+    cell_id: &str,
+    checkpoint_id: &str,
+    lease_id: &str,
+    expires_at_unix: u64,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(128);
+    out.extend_from_slice(b"aep-coshell-ocap-lease-v1\0");
+    push_len_prefixed(&mut out, cell_id);
+    push_len_prefixed(&mut out, checkpoint_id);
+    push_len_prefixed(&mut out, lease_id);
+    out.extend_from_slice(&expires_at_unix.to_be_bytes());
+    out
+}
+
+/// Resolves a pinned ML-DSA-65 verifying key from an explicit value or `<state_root>/<file_name>`.
+pub(crate) fn load_pinned_pubkey_hex(
+    state_root: &Path,
+    explicit: Option<&str>,
+    file_name: &str,
+    role: &str,
+) -> Result<String> {
+    if let Some(pk) = explicit {
+        let trimmed = pk.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let path = state_root.join(file_name);
+    let file = open_regular_readonly_nofollow(&path).map_err(|_| {
+        CoshellError::PolicyDenied(format!(
+            "missing pinned {role} ML-DSA-65 verifying key at {} (DENY on miss)",
+            path.display()
+        ))
+    })?;
+    let mut raw = String::new();
+    file.take(16 * 1024)
+        .read_to_string(&mut raw)
+        .map_err(|source| CoshellError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoshellError::PolicyDenied(format!(
+            "empty pinned {role} ML-DSA-65 verifying key (DENY on miss)"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Verifies a detached FIPS 204 ML-DSA-65 approval signature over [`approval_transcript`] against
+/// `pinned_approver_pk_hex` and returns the lowercase SHA-256 digest of the raw signature bytes.
+pub fn verify_signed_approval(
+    pinned_approver_pk_hex: &str,
+    cell_id: &str,
+    checkpoint_id: &str,
+    dry_run_diff_sha256: &str,
+    expires_at_unix: u64,
+    signature_hex: &str,
+) -> Result<String> {
+    let pk = pinned_approver_pk_hex.trim();
+    let sig = signature_hex.trim();
+    if pk.is_empty() || sig.len() <= 64 {
+        return Err(CoshellError::PolicyDenied(
+            "missing or bare-digest approval rejected; ML-DSA-65 signature required (DENY on miss)"
+                .to_string(),
+        ));
+    }
+    let transcript =
+        approval_transcript(cell_id, checkpoint_id, dry_run_diff_sha256, expires_at_unix);
+    verify_mldsa65_detached_hex(pk, &transcript, sig).map_err(|e| {
+        CoshellError::PolicyDenied(format!(
+            "approval ML-DSA-65 signature verification failed: {e} (DENY on miss)"
+        ))
+    })?;
+    let sig_bytes = hex::decode(sig).map_err(|_| {
+        CoshellError::PolicyDenied("malformed approval signature hex (DENY on miss)".to_string())
+    })?;
+    Ok(hex::encode(Sha256::digest(&sig_bytes)))
+}
+
+/// Verifies a detached FIPS 204 ML-DSA-65 Base Node OCap lease over [`ocap_lease_transcript`].
+pub fn verify_signed_ocap_lease(
+    pinned_issuer_pk_hex: &str,
+    cell_id: &str,
+    checkpoint_id: &str,
+    lease: &SignedOcapLease,
+    now_unix: u64,
+) -> Result<String> {
+    let clean_lease = validate_ocap_lease_handle(&lease.lease_id)?;
+    if now_unix >= lease.expires_at_unix {
+        return Err(CoshellError::PolicyDenied(
+            "expired OCap lease rejected (DENY on miss)".to_string(),
+        ));
+    }
+    let pk = pinned_issuer_pk_hex.trim();
+    let sig = lease.signature_hex.trim();
+    if pk.is_empty() || sig.len() <= 64 {
+        return Err(CoshellError::PolicyDenied(
+            "missing or unsigned OCap lease rejected (DENY on miss)".to_string(),
+        ));
+    }
+    let transcript =
+        ocap_lease_transcript(cell_id, checkpoint_id, &clean_lease, lease.expires_at_unix);
+    verify_mldsa65_detached_hex(pk, &transcript, sig).map_err(|e| {
+        CoshellError::PolicyDenied(format!(
+            "OCap lease ML-DSA-65 signature verification failed: {e} (DENY on miss)"
+        ))
+    })?;
+    Ok(clean_lease)
+}
+
+/// Checks whether a verified single-call checkpoint `approved_action_path` authorizes `pattern`.
+pub(crate) fn action_path_authorizes_pattern(approved_action_path: &str, pattern: &str) -> bool {
+    let trimmed = approved_action_path.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed.contains("..") {
+        return false;
+    }
+    let approved_tokens: Vec<String> = trimmed
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    let pat_tokens: Vec<String> = pattern
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if pat_tokens.is_empty() || approved_tokens.len() < pat_tokens.len() {
+        return false;
+    }
+    approved_tokens
+        .windows(pat_tokens.len())
+        .any(|w| w == pat_tokens.as_slice())
+}
+
+/// Returns the first default high-risk escalation pattern matched by `command`, if any.
+pub(crate) fn matched_high_risk_pattern(command: &[String]) -> Option<&'static str> {
+    let lower = command.join(" ").to_ascii_lowercase();
+    DEFAULT_HIGH_RISK_ESCALATE_TOKENS
+        .iter()
+        .copied()
+        .find(|pat| lower.contains(&pat.to_ascii_lowercase()))
+}
+
+/// Resolves an open-protocol `EscalationVerdict` using a pinned ML-DSA-65 approver verifying key.
+/// Bare 64-hex digests, unresolved, expired or diff-mismatched `Escalate` verdicts collapse to `Deny`.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_escalation_verdict(
     verdict: EscalationVerdict,
-    approval_digest: Option<&str>,
+    pinned_approver_pk_hex: Option<&str>,
+    cell_id: &str,
+    checkpoint_id: &str,
+    approval_signature_hex: Option<&str>,
     expected_diff_sha256: &str,
     presented_diff_sha256: Option<&str>,
     expires_at_unix: u64,
     now_unix: u64,
-) -> Result<()> {
+) -> Result<Option<String>> {
     match verdict {
-        EscalationVerdict::Allow => Ok(()),
+        EscalationVerdict::Allow => Ok(None),
         EscalationVerdict::Deny => Err(CoshellError::PolicyDenied(
             "action denied by policy gate (DENY on miss)".to_string(),
         )),
@@ -334,17 +819,17 @@ pub fn resolve_escalation_verdict(
                     "expired ESCALATE checkpoint collapsed to Deny (DENY on miss)".to_string(),
                 ));
             }
-            let Some(approval) = approval_digest else {
+            let Some(pk) = pinned_approver_pk_hex else {
+                return Err(CoshellError::PolicyDenied(
+                    "missing pinned approver public key collapsed ESCALATE to Deny (DENY on miss)"
+                        .to_string(),
+                ));
+            };
+            let Some(sig) = approval_signature_hex else {
                 return Err(CoshellError::PolicyDenied(
                     "unresolved ESCALATE verdict collapsed to Deny (DENY on miss)".to_string(),
                 ));
             };
-            let _ = normalize_sha256_hex_64("approval_digest", approval).map_err(|_| {
-                CoshellError::PolicyDenied(
-                    "malformed approval digest collapsed ESCALATE to Deny (DENY on miss)"
-                        .to_string(),
-                )
-            })?;
             let expected = normalize_sha256_hex_64("expected_diff_sha256", expected_diff_sha256)?;
             let presented_raw = presented_diff_sha256.ok_or_else(|| {
                 CoshellError::PolicyDenied(
@@ -359,7 +844,49 @@ pub fn resolve_escalation_verdict(
                         .to_string(),
                 ));
             }
-            Ok(())
+            let sig_digest = verify_signed_approval(
+                pk,
+                cell_id,
+                checkpoint_id,
+                &expected,
+                expires_at_unix,
+                sig,
+            )?;
+            Ok(Some(sig_digest))
+        }
+    }
+}
+
+/// Evaluates the escalation gate for `CellManager::exec` and returns `true` when a single-call
+/// scoped OCap lease authorizes a high-risk command and must be consumed.
+pub(crate) fn authorize_exec_escalation(
+    decision: &EscalationGateDecision,
+    command: &[String],
+    active_lease: Option<&str>,
+    lease_expires_at: Option<u64>,
+    approved_action_path: Option<&str>,
+    now_unix: u64,
+) -> Result<bool> {
+    match decision.verdict {
+        EscalationVerdict::Allow => Ok(false),
+        EscalationVerdict::Deny => Err(CoshellError::PolicyDenied(format!(
+            "escalation gate denied command ({}): {}",
+            decision.wall_id, decision.reason
+        ))),
+        EscalationVerdict::Escalate => {
+            let pattern = matched_high_risk_pattern(command).unwrap_or("");
+            let lease_valid = active_lease.is_some()
+                && lease_expires_at.is_some_and(|exp| now_unix < exp)
+                && approved_action_path
+                    .is_some_and(|ap| action_path_authorizes_pattern(ap, pattern));
+            if lease_valid {
+                Ok(true)
+            } else {
+                Err(CoshellError::PolicyDenied(format!(
+                    "command requires signed ESCALATE approval and active OCap lease ({}): {}",
+                    decision.wall_id, decision.reason
+                )))
+            }
         }
     }
 }
@@ -465,6 +992,9 @@ mod tests {
 
     #[test]
     fn escalation_gate_and_unresolved_collapse_to_deny() -> Result<()> {
+        use aep_caw_dock::MlDsa65CheckpointSigner;
+        use aep_caw_runtime::checkpoint::CheckpointSigner;
+
         let low = evaluate_escalation_gate(&["cargo".into(), "test".into()], &[]);
         assert_eq!(low.verdict, EscalationVerdict::Allow);
 
@@ -472,45 +1002,81 @@ mod tests {
             evaluate_escalation_gate(&["kubectl".into(), "delete".into(), "pod".into()], &[]);
         assert_eq!(high.verdict, EscalationVerdict::Escalate);
 
+        let signer = MlDsa65CheckpointSigner::generate();
+        let pk = signer.public_key_hex();
         let diff = "2".repeat(64);
-        let approval = "a".repeat(64);
-        // Unresolved, mismatched diff and expired ESCALATE all collapse to Deny.
+        let bare_digest = "a".repeat(64);
+        let exp = 1_796_200_300u64;
+        let transcript = approval_transcript("cell-1", "chk-1", &diff, exp);
+        let sig = signer
+            .sign(&transcript)
+            .map_err(|e| CoshellError::AuditCorrupt(e.to_string()))?;
+
+        // Unresolved, bare 64-hex digest, mismatched diff and expired ESCALATE collapse to Deny.
         assert!(resolve_escalation_verdict(
             EscalationVerdict::Escalate,
+            Some(pk),
+            "cell-1",
+            "chk-1",
             None,
             &diff,
             Some(&diff),
-            1_796_200_300,
+            exp,
             1_796_200_010
         )
         .is_err());
         assert!(resolve_escalation_verdict(
             EscalationVerdict::Escalate,
-            Some(&approval),
+            Some(pk),
+            "cell-1",
+            "chk-1",
+            Some(&bare_digest),
+            &diff,
+            Some(&diff),
+            exp,
+            1_796_200_010
+        )
+        .is_err());
+        assert!(resolve_escalation_verdict(
+            EscalationVerdict::Escalate,
+            Some(pk),
+            "cell-1",
+            "chk-1",
+            Some(&sig),
             &diff,
             Some(&"3".repeat(64)),
-            1_796_200_300,
+            exp,
             1_796_200_010
         )
         .is_err());
         assert!(resolve_escalation_verdict(
             EscalationVerdict::Escalate,
-            Some(&approval),
+            Some(pk),
+            "cell-1",
+            "chk-1",
+            Some(&sig),
             &diff,
             Some(&diff),
-            1_796_200_300,
-            1_796_200_300
+            exp,
+            exp
         )
         .is_err());
-        // Valid approval with matching diff before expiry succeeds.
-        resolve_escalation_verdict(
+        // Valid ML-DSA-65 approval signature with matching diff before expiry succeeds.
+        let digest = resolve_escalation_verdict(
             EscalationVerdict::Escalate,
-            Some(&approval),
+            Some(pk),
+            "cell-1",
+            "chk-1",
+            Some(&sig),
             &diff,
             Some(&diff),
-            1_796_200_300,
+            exp,
             1_796_200_010,
         )?;
+        assert_eq!(digest.as_deref().map(str::len), Some(64));
+        assert!(validate_var_name("SAFE_VAR_1").is_ok());
+        assert!(validate_var_name("LD_PRELOAD").is_err());
+        assert!(validate_var_name("BASH_ENV").is_err());
         Ok(())
     }
 

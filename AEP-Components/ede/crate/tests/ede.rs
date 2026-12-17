@@ -1141,3 +1141,15 @@ fn aep_sec_010_promote_without_verify_receipt_is_refused_and_token_never_enters_
     );
     fs::set_permissions(&conf_path, fs::Permissions::from_mode(0o600)).unwrap();
 }
+
+#[test]
+fn aep_sec_050_pgid_one_kill_rejected() {
+    let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+    assert!(aep_ede::privilege::kill_process_group_checked(0).is_err());
+    assert_eq!(
+        aep_ede::privilege::kill_process_group_checked(1).is_err(),
+        !fault
+    );
+    assert!(aep_ede::privilege::kill_process_group_checked(u32::MAX).is_err());
+    assert!(aep_ede::privilege::acquire_lowered("integration-test").is_ok());
+}

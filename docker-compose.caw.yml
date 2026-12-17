@@ -8,10 +8,10 @@
 #       --var HOME=/data/aep --var AEP_MODEL_GATEWAY_HOST=<host of the model gateway>
 #   docker compose exec aep aep-caw exec --data /data/aep --session <id> --run ls /workspace
 #
-# runsc creates a user namespace and mounts inside it, which the default seccomp and
-# AppArmor profiles of Docker refuse. The container therefore runs without them and
-# gVisor filters the system calls of every sandbox itself. Every capability is
-# dropped and no process in the container may gain one.
+# runsc creates a user namespace and mounts inside it, so the container applies
+# the minimal allowlist profile ./docker/caw-seccomp.json (default SCMP_ACT_ERRNO)
+# instead of disabling seccomp. Every capability is dropped and no process in the
+# container may gain one.
 #
 # The gVisor pin covers amd64. On another platform the image builds without gVisor
 # and the container stops with CAW=1.
@@ -27,7 +27,7 @@ services:
       COSHELL: "1"
       CAW_PROFILES: "${CAW_PROFILES:-restricted coding-agent compiled-runtime agent-sandbox dev-multi-repo}"
     security_opt:
-      - seccomp=unconfined
+      - seccomp=./docker/caw-seccomp.json
       - apparmor=unconfined
       - no-new-privileges
     cap_drop:

@@ -238,8 +238,10 @@ dependencies = [
  "aep-caw-runtime",
  "aep-lattice-channel",
  "hex",
+ "libc",
  "serde_json",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -255,6 +257,7 @@ dependencies = [
 name = "aep-caw-init"
 version = "2.9.0"
 dependencies = [
+ "libc",
  "rustix",
 ]
 
@@ -450,6 +453,7 @@ dependencies = [
  "gap-schema-profile-v13",
  "hex",
  "hmac",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

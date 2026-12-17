@@ -6,7 +6,7 @@
 //! aep-coshell deliver      --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
 //! aep-coshell freeze       --state <dir> --cell <id> --checkpoint <id> --action <path> --diff-sha256 <hex> [--reason <text>] [--ttl <sec>]
 //! aep-coshell checkpoint   --state <dir> --cell <id> [--checkpoint <id>]
-//! aep-coshell resume       --state <dir> --cell <id> --checkpoint <id> --approval <hex> --diff-sha256 <hex> --ocap-lease <id>
+//! aep-coshell resume       --state <dir> --cell <id> --checkpoint <id> --approval <sig-hex> --diff-sha256 <hex> --ocap-lease <id> --ocap-sig <sig-hex> --ocap-expires <unix>
 //! aep-coshell rollback     --state <dir> --cell <id> --checkpoint <id> [--reason <text>] [--timeout <true|false>]
 //! aep-coshell status       --state <dir> --cell <id>
 //! aep-coshell terminate    --state <dir> --cell <id>
@@ -14,7 +14,9 @@
 //! aep-coshell doctor       --state <dir> [--caw-data <dir>] [--base-node <dir>]
 //! ```
 
-use aep_coshell::caw::{resolve_base_node_dir, resolve_caw_data_dir, run_doctor};
+use aep_coshell::caw::{
+    resolve_base_node_dir, resolve_caw_data_dir, run_doctor, validate_var_name, SignedOcapLease,
+};
 use aep_coshell::cell::{CellManager, SpawnOptions};
 use aep_coshell::hibernate::CoshellHibernator;
 use aep_coshell::{CoshellError, Result};
@@ -28,12 +30,12 @@ const USAGE: &str = "usage:
   aep-coshell deliver          --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
   aep-coshell freeze           --state <dir> --cell <id> --checkpoint <id> --action <path> --diff-sha256 <hex> [--reason <text>] [--ttl <sec>]
   aep-coshell checkpoint       --state <dir> --cell <id> [--checkpoint <id>]
-  aep-coshell resume           --state <dir> --cell <id> --checkpoint <id> --approval <hex> --diff-sha256 <hex> --ocap-lease <id>
+  aep-coshell resume           --state <dir> --cell <id> --checkpoint <id> --approval <sig-hex> --diff-sha256 <hex> --ocap-lease <id> --ocap-sig <sig-hex> --ocap-expires <unix>
   aep-coshell rollback         --state <dir> --cell <id> --checkpoint <id> [--reason <text>] [--timeout <true|false>]
   aep-coshell pause            --state <dir> --cell <id> --checkpoint <id>
   aep-coshell resume-bundle    --state <dir> --cell <id> --checkpoint <id>
   aep-coshell snapshot         --state <dir> --cell <id> --snapshot <id>
-  aep-coshell branch           --state <dir> --cell <id> --snapshot <id> --branch <new-cell-id> --workspace <dir>
+  aep-coshell branch           --state <dir> --cell <id> --snapshot <id> --branch <new-cell-id> --workspace <dir> [--caw-data <dir>]
   aep-coshell status           --state <dir> --cell <id>
   aep-coshell terminate        --state <dir> --cell <id>
   aep-coshell audit-verify     --state <dir> --cell <id>
@@ -68,6 +70,7 @@ impl ParsedArgs {
                 let (k, v) = val.split_once('=').ok_or_else(|| {
                     CoshellError::InvalidInput("--var requires NAME=VALUE".into())
                 })?;
+                validate_var_name(k)?;
                 out.vars.push((k.to_string(), v.to_string()));
             } else {
                 out.values.push((key.to_string(), val.clone()));
@@ -176,12 +179,21 @@ fn run(args: &[String]) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         "resume" => {
+            let expires_raw = parsed.require("--ocap-expires")?;
+            let expires_at_unix: u64 = expires_raw.parse().map_err(|_| {
+                CoshellError::InvalidInput(format!("invalid --ocap-expires value: {expires_raw}"))
+            })?;
+            let lease = SignedOcapLease {
+                lease_id: parsed.require("--ocap-lease")?.to_string(),
+                signature_hex: parsed.require("--ocap-sig")?.to_string(),
+                expires_at_unix,
+            };
             let record = mgr.resume(
                 parsed.require("--cell")?,
                 parsed.require("--checkpoint")?,
                 parsed.require("--approval")?,
                 parsed.require("--diff-sha256")?,
-                parsed.require("--ocap-lease")?,
+                &lease,
                 None,
             )?;
             println!("{}", serde_json::to_string_pretty(&record)?);
@@ -229,6 +241,7 @@ fn run(args: &[String]) -> Result<ExitCode> {
                 parsed.require("--snapshot")?,
                 parsed.require("--branch")?,
                 &PathBuf::from(parsed.require("--workspace")?),
+                parsed.get("--caw-data").map(std::path::Path::new),
             )?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
             Ok(ExitCode::SUCCESS)

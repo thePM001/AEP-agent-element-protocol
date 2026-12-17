@@ -50,11 +50,12 @@ if [ -z "$PROOF_IMAGE" ]; then
 fi
 
 # The run options of a container that runs gVisor. runsc creates a user namespace
-# and mounts inside it, which the default seccomp and AppArmor profiles of Docker
-# refuse. gVisor filters the system calls of the sandbox itself. Every capability
-# is dropped and no process may gain one.
+# and mounts inside it; the minimal allowlist profile docker/caw-seccomp.json
+# permits only the userns and mount syscalls required while denying ptrace, bpf,
+# io_uring, kexec and module loading. Every capability is dropped and no process
+# may gain one.
 RUN_OPTS=(
-  --security-opt seccomp=unconfined
+  --security-opt "seccomp=$ROOT/docker/caw-seccomp.json"
   --security-opt apparmor=unconfined
   --security-opt no-new-privileges
   --cap-drop ALL

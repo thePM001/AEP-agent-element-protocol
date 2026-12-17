@@ -40,7 +40,7 @@ services:
       DATA_DOCK_HOST: "${DATA_DOCK_HOST:-127.0.0.1}"
       DATA_DOCK_API_KEY: "${DATA_DOCK_API_KEY:-}"
       AEP_LATTICE_TRANSPORT: "${AEP_LATTICE_TRANSPORT:-tls}"
-      AEP_LATTICE_TLS_BIND: "${AEP_LATTICE_TLS_BIND:-0.0.0.0}"
+      AEP_LATTICE_TLS_BIND: "${AEP_LATTICE_TLS_BIND:-127.0.0.1}"
       UCB_API_KEY: "${UCB_API_KEY:-}"
       # Universal Computation Module. Off unless UCM=1. Loopback inside the container by
       # default; set UCM_HOST=0.0.0.0 and UCM_API_KEY to reach it on the published 8414.

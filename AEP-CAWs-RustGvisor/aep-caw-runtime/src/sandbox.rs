@@ -13,8 +13,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use aep_caw_policy::classify::{Classifier, DenyEvent, Observation};
 use aep_caw_policy::plan::{MountMode, SandboxPlan};
@@ -125,9 +127,76 @@ pub enum RunError {
     },
 }
 
+static CONTAINER_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const RUNSC_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Single host-process constructor for `runsc` (`one_gate` invariant).
 fn runsc_command(runsc: &Path) -> Command {
     Command::new(runsc)
+}
+
+/// Single host-process launcher for `runsc` (`one_gate` invariant).
+fn spawn_runsc(mut cmd: Command) -> std::io::Result<Child> {
+    cmd.spawn()
+}
+
+fn next_container_id() -> String {
+    let seq = CONTAINER_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("caw-{}-{seq}", std::process::id())
+}
+
+/// Waits for `child` using blocking `wait()` plus an optional timeout watcher thread
+/// (zero busy polling). Invokes `on_timeout(pid)` before `SIGKILL` if the deadline elapses.
+fn wait_child_bounded(
+    mut child: Child,
+    time_limit: Option<Duration>,
+    on_timeout: impl FnOnce(u32) + Send + 'static,
+) -> (Option<ExitStatus>, bool) {
+    let Some(limit) = time_limit else {
+        return (child.wait().ok(), false);
+    };
+    let pid = child.id();
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let done_w = Arc::clone(&done);
+    let timed_out_w = Arc::clone(&timed_out);
+    let watcher = std::thread::spawn(move || {
+        let (lock, cvar) = &*done_w;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (finished, _) = cvar
+            .wait_timeout_while(guard, limit, |&mut f| !f)
+            .unwrap_or_else(|e| e.into_inner());
+        if !*finished {
+            timed_out_w.store(true, Ordering::Release);
+            on_timeout(pid);
+            if let Ok(raw) = i32::try_from(pid) {
+                if let Some(p) = rustix::process::Pid::from_raw(raw) {
+                    let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
+                }
+            }
+        }
+    });
+    let status = child.wait().ok();
+    {
+        let (lock, cvar) = &*done;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = true;
+        cvar.notify_all();
+    }
+    let _ = watcher.join();
+    (status, timed_out.load(Ordering::Acquire))
+}
+
+fn run_runsc_cleanup_bounded(mut cmd: Command) {
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(child) = spawn_runsc(cmd) {
+        let _ = wait_child_bounded(child, Some(RUNSC_CLEANUP_TIMEOUT), |_| {});
+    }
 }
 
 /// Captures a live rootless gVisor sandbox into `image_path` via `runsc checkpoint`
@@ -272,7 +341,21 @@ pub fn check_mount_sources_classified(plan: &SandboxPlan) -> Result<ExistingMask
                 Ok(_) => {
                     return Err(RunError::MountSource(mount.path.clone()));
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let mut ancestor = Path::new(&mount.path).parent();
+                    while let Some(cur) = ancestor {
+                        if let Ok(meta) = fs::symlink_metadata(cur) {
+                            if meta.file_type().is_symlink()
+                                || (meta.is_dir() && !cur.to_str().is_some_and(is_real_dir))
+                            {
+                                return Err(RunError::MountSource(mount.path.clone()));
+                            }
+                            break;
+                        }
+                        ancestor = cur.parent();
+                    }
+                    existing.dirs.insert(mount.path.clone());
+                }
                 Err(_) => return Err(RunError::MountSource(mount.path.clone())),
             },
             MountMode::ReadOnly | MountMode::ReadWrite => {
@@ -451,6 +534,9 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
     let init_path = input.work.join("pod-init.json");
     fs::write(&init_path, session.to_string()).map_err(io("write", &init_path))?;
 
+    let trace_event_timeout = input.time_limit.map_or(Duration::from_secs(300), |t| {
+        t.saturating_add(Duration::from_secs(30))
+    });
     let listener = match TraceListener::bind(&trace_socket) {
         Ok(listener) => listener,
         Err(err) => {
@@ -464,7 +550,7 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
             dropped: 0,
             complete: false,
         };
-        let Ok(mut connection) = listener.accept() else {
+        let Ok(mut connection) = listener.accept_with_timeout(trace_event_timeout) else {
             return result;
         };
         loop {
@@ -486,7 +572,7 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
         }
     });
 
-    let id = format!("caw-{}", std::process::id());
+    let id = next_container_id();
     let mut command = runsc_command(input.runsc);
     command
         .arg("--rootless")
@@ -508,7 +594,7 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match command.spawn() {
+    let mut child = match spawn_runsc(command) {
         Ok(child) => child,
         Err(source) => {
             let _ = fs::remove_dir_all(&socket_dir);
@@ -541,47 +627,31 @@ pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunEr
         })
     });
 
-    let started = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(_) => break None,
-        }
-        if input
-            .time_limit
-            .is_some_and(|limit| started.elapsed() >= limit)
-        {
-            timed_out = true;
-            let _ = runsc_command(input.runsc)
-                .arg("--rootless")
-                .arg("--ignore-cgroups")
-                .arg(format!("--root={}", state.display()))
-                .arg("kill")
-                .arg(&id)
-                .arg("SIGKILL")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = child.kill();
-            let waited = child.wait().ok();
-            let _ = runsc_command(input.runsc)
-                .arg("--rootless")
-                .arg("--ignore-cgroups")
-                .arg(format!("--root={}", state.display()))
-                .arg("delete")
-                .arg("--force")
-                .arg(&id)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            break waited;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let kill_runsc = input.runsc.to_path_buf();
+    let kill_state = state.clone();
+    let kill_id = id.clone();
+    let (status, timed_out) = wait_child_bounded(child, input.time_limit, move |_| {
+        let mut kill_cmd = runsc_command(&kill_runsc);
+        kill_cmd
+            .arg("--rootless")
+            .arg("--ignore-cgroups")
+            .arg(format!("--root={}", kill_state.display()))
+            .arg("kill")
+            .arg(&kill_id)
+            .arg("SIGKILL");
+        run_runsc_cleanup_bounded(kill_cmd);
+    });
+    if timed_out {
+        let mut del_cmd = runsc_command(input.runsc);
+        del_cmd
+            .arg("--rootless")
+            .arg("--ignore-cgroups")
+            .arg(format!("--root={}", state.display()))
+            .arg("delete")
+            .arg("--force")
+            .arg(&id);
+        run_runsc_cleanup_bounded(del_cmd);
+    }
 
     for relay in [relay_out, relay_err].into_iter().flatten() {
         let _ = relay.join();

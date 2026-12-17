@@ -1,13 +1,17 @@
 //! Atomic pairing store, POSIX flock serialization, fsync durability, deterministic tree digest
 //! and SHA-256 hash-chained workspace ledger.
 
+use crate::check::{
+    is_eloop, make_tail_index_bytes, open_regular_readonly_nofollow, try_read_matching_tail,
+    O_NOFOLLOW_FLAG, O_NONBLOCK_FLAG,
+};
 use crate::ident::{is_valid_work_id, unix_now};
 use crate::{Result, WorkspaceError};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -23,6 +27,12 @@ pub use crate::control::{
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Ledger filename inside `ledger_dir`.
 pub const LEDGER_FILE: &str = "workspace-ledger.jsonl";
+/// Cached ledger tail index filename inside `ledger_dir` for O(1) append on large logs.
+pub const LEDGER_TAIL_FILE: &str = ".workspace-ledger.tail";
+/// Minimum ledger byte size before reusing the verified tail index instead of rescanning.
+const LEDGER_TAIL_MIN_BYTES: u64 = 64 * 1024;
+/// Streaming buffer size used when hashing draft tree files.
+const STREAM_HASH_BUF_BYTES: usize = 64 * 1024;
 /// Exclusive workspace POSIX `flock` filename inside `ledger_dir`.
 pub const LOCK_FILE: &str = ".workspace.lock";
 /// Active path-glob reservations index filename inside `ledger_dir`.
@@ -61,7 +71,7 @@ pub fn lock_workspace(ledger_dir: &Path) -> Result<WorkspaceLock> {
     let mut opts = OpenOptions::new();
     opts.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
-    opts.mode(0o600);
+    opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG);
     let file = opts.open(&lock_path).map_err(|source| WorkspaceError::Io {
         path: lock_path.display().to_string(),
         source,
@@ -393,19 +403,51 @@ pub fn read_and_verify_ledger_locked(lock: &WorkspaceLock) -> Result<Vec<LedgerE
 /// Load all entries from `workspace-ledger.jsonl` and verify chain integrity.
 pub fn read_and_verify_ledger(ledger_dir: &Path) -> Result<Vec<LedgerEntry>> {
     let path = ledger_dir.join(LEDGER_FILE);
-    if !path.is_file() {
-        return Ok(Vec::new());
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(WorkspaceError::Io {
+                path: path.display().to_string(),
+                source,
+            });
+        }
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(WorkspaceError::PolicyDenied(format!(
+                "workspace ledger must be a regular non-symlink file: {}",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
     }
-    let raw = fs::read_to_string(&path).map_err(|source| WorkspaceError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let mut file = open_regular_readonly_nofollow(&path)?;
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .map_err(|source| WorkspaceError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
     verify_ledger_str(&raw)
 }
 
-/// Append one new chained entry to `workspace-ledger.jsonl` after verifying the existing chain,
-/// persisting atomically via temp file + file `sync_all` + rename + parent-directory `sync_all`.
-/// Caller must already hold [`WorkspaceLock`]; acquires zero nested locks.
+fn scan_ledger_tip(path: &Path) -> Result<(u64, String, bool)> {
+    let mut file = open_regular_readonly_nofollow(path)?;
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .map_err(|source| WorkspaceError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+    let existing = verify_ledger_str(&raw)?;
+    let (next_seq, prev) = match existing.last() {
+        Some(last) => (last.seq + 1, last.entry_hash.clone()),
+        None => (0, GENESIS_HASH.to_string()),
+    };
+    Ok((next_seq, prev, !raw.is_empty() && !raw.ends_with('\n')))
+}
+
+/// Append one new chained entry to `workspace-ledger.jsonl` via `O_APPEND` plus an atomically
+/// persisted tail index so large ledgers avoid O(N^2) rewrites while keeping full-chain tamper
+/// detection on small logs and stat mismatches. Caller must already hold [`WorkspaceLock`].
 #[allow(clippy::too_many_arguments)]
 pub fn append_ledger_locked(
     lock: &WorkspaceLock,
@@ -419,19 +461,36 @@ pub fn append_ledger_locked(
     detail: &str,
 ) -> Result<LedgerEntry> {
     let path = lock.ledger_dir().join(LEDGER_FILE);
-    let raw = if path.is_file() {
-        fs::read_to_string(&path).map_err(|source| WorkspaceError::Io {
-            path: path.display().to_string(),
-            source,
-        })?
-    } else {
-        String::new()
+    let tail_path = lock.ledger_dir().join(LEDGER_TAIL_FILE);
+    let (existed, seq, prev_hash, needs_leading_newline) = match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (false, 0u64, GENESIS_HASH.to_string(), false)
+        }
+        Err(source) => {
+            return Err(WorkspaceError::Io {
+                path: path.display().to_string(),
+                source,
+            });
+        }
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(WorkspaceError::PolicyDenied(format!(
+                    "workspace ledger must be a regular non-symlink file: {}",
+                    path.display()
+                )));
+            }
+            if let Some((next_seq, prev)) = (meta.len() >= LEDGER_TAIL_MIN_BYTES)
+                .then(|| try_read_matching_tail(&tail_path, &meta))
+                .flatten()
+            {
+                (true, next_seq, prev, false)
+            } else {
+                let (next_seq, prev, lead) = scan_ledger_tip(&path)?;
+                (true, next_seq, prev, lead)
+            }
+        }
     };
-    let existing = verify_ledger_str(&raw)?;
-    let (seq, prev_hash) = match existing.last() {
-        Some(last) => (last.seq + 1, last.entry_hash.clone()),
-        None => (0, GENESIS_HASH.to_string()),
-    };
+
     let mut entry = LedgerEntry {
         seq,
         utc: unix_now(),
@@ -449,15 +508,56 @@ pub fn append_ledger_locked(
     entry.entry_hash = compute_entry_hash(&entry);
     let line = serde_json::to_string(&entry)?;
 
-    let mut updated = String::with_capacity(raw.len() + line.len() + 2);
-    updated.push_str(&raw);
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
+    let mut chunk = String::with_capacity(line.len() + 2);
+    if needs_leading_newline {
+        chunk.push('\n');
     }
-    updated.push_str(&line);
-    updated.push('\n');
+    chunk.push_str(&line);
+    chunk.push('\n');
 
-    write_atomic_fsync(&path, updated.as_bytes())?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    opts.mode(0o600)
+        .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG);
+    let mut file = opts.open(&path).map_err(|source| {
+        #[cfg(unix)]
+        if is_eloop(&source) {
+            return WorkspaceError::PolicyDenied(format!(
+                "workspace ledger symlink forbidden: {}",
+                path.display()
+            ));
+        }
+        WorkspaceError::Io {
+            path: path.display().to_string(),
+            source,
+        }
+    })?;
+    let pre_meta = file.metadata().map_err(|source| WorkspaceError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    if !pre_meta.file_type().is_file() {
+        return Err(WorkspaceError::PolicyDenied(format!(
+            "workspace ledger must be a regular file: {}",
+            path.display()
+        )));
+    }
+    file.write_all(chunk.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|source| WorkspaceError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+    if !existed {
+        sync_dir(lock.ledger_dir())?;
+    }
+    let post_meta = file.metadata().map_err(|source| WorkspaceError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let tail_bytes = make_tail_index_bytes(&post_meta, entry.seq, &entry.entry_hash)?;
+    write_atomic_fsync(&tail_path, &tail_bytes)?;
     Ok(entry)
 }
 
@@ -489,23 +589,91 @@ pub fn append_ledger(
     )
 }
 
-/// Deterministically hash every regular file in a draft working tree (skipping `.git`, `target` and `node_modules`).
+fn ensure_real_tree_dir(tree_root: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(tree_root).map_err(|source| WorkspaceError::Io {
+        path: tree_root.display().to_string(),
+        source,
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(WorkspaceError::PolicyDenied(format!(
+            "draft tree root must be a real non-symlink directory: {}",
+            tree_root.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Sum total regular-file bytes inside a draft working tree (rejecting symlinks and special files,
+/// skipping `.git`, `target` and `node_modules`).
+pub fn compute_tree_bytes(tree_root: &Path) -> Result<u64> {
+    ensure_real_tree_dir(tree_root)?;
+    let mut files = Vec::new();
+    collect_files(tree_root, tree_root, &mut files)?;
+    let mut total = 0u64;
+    for rel in files {
+        let full = tree_root.join(&rel);
+        let meta = fs::symlink_metadata(&full).map_err(|source| WorkspaceError::Io {
+            path: full.display().to_string(),
+            source,
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(WorkspaceError::PolicyDenied(format!(
+                "symlink or non-regular file forbidden in draft tree: {}",
+                full.display()
+            )));
+        }
+        total = total.saturating_add(meta.len());
+    }
+    Ok(total)
+}
+
+/// Deterministically stream-hash every regular file in a draft working tree (rejecting symlinks
+/// and special files, skipping `.git`, `target` and `node_modules`).
 pub fn compute_tree_digest(tree_root: &Path) -> Result<String> {
+    ensure_real_tree_dir(tree_root)?;
     let mut files = Vec::new();
     collect_files(tree_root, tree_root, &mut files)?;
     files.sort();
     let mut h = Sha256::new();
     push_field(&mut h, "aep-workspace-tree-v1");
+    let mut buf = vec![0u8; STREAM_HASH_BUF_BYTES];
     for rel in files {
         let full = tree_root.join(&rel);
-        let bytes = fs::read(&full).map_err(|source| WorkspaceError::Io {
-            path: full.display().to_string(),
-            source,
-        })?;
+        let mut file = open_regular_readonly_nofollow(&full)?;
+        let expected_len = file
+            .metadata()
+            .map_err(|source| WorkspaceError::Io {
+                path: full.display().to_string(),
+                source,
+            })?
+            .len();
         push_field(&mut h, &rel);
-        h.update(bytes.len().to_string().as_bytes());
+        h.update(expected_len.to_string().as_bytes());
         h.update(b":");
-        h.update(&bytes);
+        let mut read_total = 0u64;
+        loop {
+            let n = file.read(&mut buf).map_err(|source| WorkspaceError::Io {
+                path: full.display().to_string(),
+                source,
+            })?;
+            if n == 0 {
+                break;
+            }
+            read_total = read_total.saturating_add(n as u64);
+            if read_total > expected_len {
+                return Err(WorkspaceError::PolicyDenied(format!(
+                    "draft tree file grew while hashing: {}",
+                    full.display()
+                )));
+            }
+            h.update(&buf[..n]);
+        }
+        if read_total != expected_len {
+            return Err(WorkspaceError::PolicyDenied(format!(
+                "draft tree file shrank while hashing: {}",
+                full.display()
+            )));
+        }
     }
     Ok(hex::encode(h.finalize()))
 }
@@ -530,12 +698,23 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
             path: path.display().to_string(),
             source,
         })?;
+        if ftype.is_symlink() {
+            return Err(WorkspaceError::PolicyDenied(format!(
+                "symlink forbidden in draft tree: {}",
+                path.display()
+            )));
+        }
         if ftype.is_dir() {
             collect_files(root, &path, out)?;
         } else if ftype.is_file() {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
+        } else {
+            return Err(WorkspaceError::PolicyDenied(format!(
+                "non-regular file forbidden in draft tree: {}",
+                path.display()
+            )));
         }
     }
     Ok(())
@@ -824,5 +1003,87 @@ mod tests {
         assert!(!globs_overlap("src/**/login.rs", "src/auth/logout.rs"));
         assert!(!globs_overlap("src/**/*.rs", "src/auth/**/*.md"));
         assert!(!globs_overlap("Cargo.toml", "Cargo.lock"));
+    }
+
+    #[test]
+    fn aep_sec_050_draft_tree_symlink_rejected() -> Result<()> {
+        struct Cleanup(PathBuf, PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+                let _ = fs::remove_file(&self.1);
+            }
+        }
+        let fault = std::env::var("AEP_SEC050_FAULT").as_deref() == Ok("1");
+        let id = crate::ident::new_work_id(unix_now());
+        let dir = std::env::temp_dir().join(format!("aepsec050-wks-sym-{id}"));
+        let outside = std::env::temp_dir().join(format!("aepsec050-wks-out-{id}.txt"));
+        let _guard = Cleanup(dir.clone(), outside.clone());
+        fs::create_dir_all(&dir).map_err(|source| WorkspaceError::Io {
+            path: dir.display().to_string(),
+            source,
+        })?;
+        fs::write(&outside, b"secret-outside").map_err(|source| WorkspaceError::Io {
+            path: outside.display().to_string(),
+            source,
+        })?;
+        fs::write(dir.join("ok.txt"), b"hello").map_err(|source| WorkspaceError::Io {
+            path: "ok.txt".to_string(),
+            source,
+        })?;
+
+        let clean_digest = compute_tree_digest(&dir)?;
+        assert_eq!(clean_digest.len(), 64);
+        assert_eq!(compute_tree_bytes(&dir)?, 5);
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, dir.join("escape.txt")).map_err(|source| {
+                WorkspaceError::Io {
+                    path: "escape.txt".to_string(),
+                    source,
+                }
+            })?;
+            let digest_res = compute_tree_digest(&dir);
+            let bytes_res = compute_tree_bytes(&dir);
+            assert_eq!(
+                matches!(digest_res, Err(WorkspaceError::PolicyDenied(_))),
+                !fault
+            );
+            assert!(matches!(bytes_res, Err(WorkspaceError::PolicyDenied(_))));
+        }
+
+        // Also confirm O_APPEND ledger creates the tail index and verifies cleanly.
+        let ledger_dir = dir.join("ledger");
+        let e0 = append_ledger(
+            &ledger_dir,
+            "open",
+            "w1",
+            "default",
+            "dev",
+            "a",
+            "d",
+            "c",
+            "ok",
+        )?;
+        let e1 = append_ledger(
+            &ledger_dir,
+            "scan",
+            "w1",
+            "default",
+            "dev",
+            "a",
+            "d",
+            "c",
+            "ok",
+        )?;
+        assert_eq!(e0.seq, 0);
+        assert_eq!(e1.seq, 1);
+        assert!(ledger_dir.join(LEDGER_TAIL_FILE).is_file());
+        assert_eq!(read_and_verify_ledger(&ledger_dir)?.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&outside);
+        Ok(())
     }
 }
