@@ -7,7 +7,9 @@
 
 use crate::redact::{redact_match, RedactionPolicy};
 use crate::rules::{compiled_table, Severity};
-use crate::static_rules::{static_packs_loaded, static_registry, CompiledStaticRule, StaticPack};
+use crate::static_rules::{
+    static_packs_loaded, static_registry, CompiledStaticPack, CompiledStaticRule, StaticPack,
+};
 use crate::static_taint::scan_llmio_taint_flow;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -143,6 +145,17 @@ fn sensitive_rule_indices() -> &'static [usize] {
     })
 }
 
+fn non_regex_rule_set() -> &'static BTreeSet<usize> {
+    static SET: OnceLock<BTreeSet<usize>> = OnceLock::new();
+    SET.get_or_init(|| {
+        compiled_table()
+            .non_regex_rule_indices
+            .iter()
+            .copied()
+            .collect()
+    })
+}
+
 /// Scrub any secret or PII token present inside a matched substring or source snippet
 /// using a cached sensitive-rule index list and RegexSet prefilter for low overhead.
 pub fn scrub_sensitive_text(input: &str) -> (String, bool) {
@@ -156,7 +169,7 @@ pub fn scrub_sensitive_text(input: &str) -> (String, bool) {
             .filter_map(|pat_idx| table.regex_rule_indices.get(pat_idx).copied())
             .collect()
     });
-    let non_regex_set: BTreeSet<usize> = table.non_regex_rule_indices.iter().copied().collect();
+    let non_regex_set = non_regex_rule_set();
 
     for &idx in sensitive_rule_indices() {
         if let Some(ref hit_set) = candidate_regex_rules {
@@ -247,6 +260,9 @@ fn is_comment_only_line(trimmed: &str) -> bool {
 fn is_suppressed_by_safeguard(rule_id: &str, matched: &str, full_line: &str) -> bool {
     match rule_id {
         "model_torch_load_unconstrained" => {
+            if !full_line.contains("weights_only") {
+                return false;
+            }
             let compact: String = full_line
                 .chars()
                 .filter(|c| !c.is_ascii_whitespace())
@@ -470,6 +486,13 @@ pub fn scan_text_static(
     config: &StaticScanConfig,
 ) -> Vec<StaticFinding> {
     let reg = static_registry();
+    let eligible_packs: Vec<(StaticPack, &CompiledStaticPack)> = config
+        .packs
+        .iter()
+        .copied()
+        .filter(|&pack| file_eligible_for_pack(rel_path, pack))
+        .filter_map(|pack| reg.packs.get(&pack).map(|compiled| (pack, compiled)))
+        .collect();
     let mut findings = Vec::new();
 
     for (line_idx, raw_line) in content.lines().enumerate() {
@@ -479,13 +502,7 @@ pub fn scan_text_static(
             continue;
         }
 
-        for &pack in &config.packs {
-            if !file_eligible_for_pack(rel_path, pack) {
-                continue;
-            }
-            let Some(compiled_pack) = reg.packs.get(&pack) else {
-                continue;
-            };
+        for &(pack, compiled_pack) in &eligible_packs {
             let matched_indices: Vec<usize> = if let Some(ref rset) = compiled_pack.regex_set {
                 rset.matches(raw_line.as_bytes()).into_iter().collect()
             } else {
@@ -514,7 +531,7 @@ pub fn scan_text_static(
                     } else {
                         (base_matched, false)
                     };
-                    let snippet_raw = if trimmed.chars().count() > 180 {
+                    let snippet_raw = if trimmed.chars().take(181).count() > 180 {
                         let prefix: String = trimmed.chars().take(177).collect();
                         format!("{prefix}...")
                     } else {
@@ -549,8 +566,7 @@ pub fn scan_text_static(
         }
     }
 
-    if config.packs.contains(&StaticPack::LlmIo)
-        && file_eligible_for_pack(rel_path, StaticPack::LlmIo)
+    if eligible_packs.iter().any(|(p, _)| *p == StaticPack::LlmIo)
         && findings.len() < config.max_findings
     {
         let existing_keys: BTreeSet<(usize, String)> = findings

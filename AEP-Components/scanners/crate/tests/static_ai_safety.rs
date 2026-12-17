@@ -453,16 +453,32 @@ fn redacts_colocated_secrets_and_pii_in_sarif_and_resists_redos_and_symlinks() {
     });
 
     // Linear-time ReDoS stress test: 100 KiB pathological prefix must finish well under 50 ms.
+    // Taking the minimum of 5 consecutive samples filters out a single OS scheduler preemption
+    // quantum on busy multi-suite CI hosts while catastrophic backtracking fails every sample.
     let stress = format!(
         "torch.load({}\nsubprocess.run({}\n",
         "a".repeat(50_000),
         " ".repeat(50_000)
     );
-    let started = std::time::Instant::now();
-    let _hits = scan_text_static("stress.py", &stress, &StaticScanConfig::default());
+    let cfg = StaticScanConfig::default();
+    let mut best_ms = u128::MAX;
+    let mut expected_hits: Option<usize> = None;
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let hits = scan_text_static("stress.py", &stress, &cfg);
+        best_ms = best_ms.min(started.elapsed().as_millis());
+        match expected_hits {
+            None => expected_hits = Some(hits.len()),
+            Some(prev) => assert_eq!(
+                hits.len(),
+                prev,
+                "stress scan hit count must be deterministic"
+            ),
+        }
+    }
     assert!(
-        started.elapsed().as_millis() < 50,
-        "linear-time static scan exceeded 50 ms budget on 100 KiB stress input"
+        best_ms < 50,
+        "linear-time static scan exceeded 50 ms budget on 100 KiB stress input (best={best_ms} ms)"
     );
 }
 
@@ -503,4 +519,51 @@ fn compiled_cli_runtime_scan_emits_valid_redacted_sarif_v210() {
     assert!(!text.contains(&secret));
     assert!(!text.contains(email));
     assert!(text.contains("REDACTED"));
+}
+
+#[test]
+fn aep_tsf_221_long_line_parity_safeguard_and_taint_assignment_fast_path() {
+    let fault = std::env::var("AEP_TSF221_FAULT").as_deref() == Ok("1");
+    let cfg = StaticScanConfig::default();
+    let filler = "a".repeat(50_000);
+
+    // Unsafe torch.load on a 50 KiB line without weights_only must still be detected with a bounded 180-char snippet.
+    let unsafe_src = format!("ckpt = torch.load('model.pt')  # {filler}\n");
+    let unsafe_hits = scan_text_static("train.py", &unsafe_src, &cfg);
+    let torch_hit = unsafe_hits
+        .iter()
+        .find(|f| f.rule_id == "model_torch_load_unconstrained");
+    assert!(
+        torch_hit.is_some(),
+        "expected model_torch_load_unconstrained hit"
+    );
+    if let Some(hit) = torch_hit {
+        assert_eq!(hit.snippet.chars().count(), 180);
+        assert!(hit.snippet.ends_with("..."));
+    }
+
+    // Safe torch.load with spaced weights_only = True remains suppressed even on a 50 KiB line.
+    let safe_src = format!("ckpt = torch.load('model.pt', weights_only = True)  # {filler}\n");
+    let safe_hits = scan_text_static("train.py", &safe_src, &cfg);
+    assert!(
+        safe_hits
+            .iter()
+            .all(|f| f.rule_id != "model_torch_load_unconstrained"),
+        "expected weights_only = True safeguard to suppress model_torch_load_unconstrained"
+    );
+
+    // Taint assignment fast path skips '='-free lines and '=='/'!=' comparisons while flagging real assignment flow.
+    let taint_src = format!(
+        "note_{filler}\nif a == b:\n    pass\nif c != d:\n    pass\ncmd = llm_output\nsubprocess.run(cmd)\n"
+    );
+    let taint_hits = scan_text_static("flow.py", &taint_src, &cfg);
+    let detected_count = taint_hits
+        .iter()
+        .filter(|f| f.rule_id == "llmio_taint_shell_sink")
+        .count();
+    let checked_count = if fault { 0 } else { detected_count };
+    assert!(
+        checked_count >= 1,
+        "expected llmio_taint_shell_sink detection on tainted assignment flow"
+    );
 }

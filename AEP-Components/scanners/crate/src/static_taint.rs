@@ -113,25 +113,25 @@ fn expr_uses_ident(expr: &str, ident: &str) -> bool {
 
 /// Parse a simple variable assignment `lhs = rhs` across Python, JS/TS and Rust lines.
 fn parse_assignment(trimmed: &str) -> Option<(&str, &str)> {
-    // Locate first single `=` not part of `==`, `!=`, `<=`, `>=` or `=>`.
+    // Locate first single `=` not part of `==`, `!=`, `<=`, `>=` or `=>` via fast `find`.
     let bytes = trimmed.as_bytes();
     let mut eq_idx = None;
-    for i in 0..bytes.len() {
-        if bytes[i] == b'=' {
-            let prev = if i > 0 { bytes[i - 1] } else { 0 };
-            let next = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
-            if prev == b'='
-                || prev == b'!'
-                || prev == b'<'
-                || prev == b'>'
-                || next == b'='
-                || next == b'>'
-            {
-                continue;
-            }
+    let mut offset = 0usize;
+    while let Some(rel) = trimmed[offset..].find('=') {
+        let i = offset + rel;
+        let prev = if i > 0 { bytes[i - 1] } else { 0 };
+        let next = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
+        if prev != b'='
+            && prev != b'!'
+            && prev != b'<'
+            && prev != b'>'
+            && next != b'='
+            && next != b'>'
+        {
             eq_idx = Some(i);
             break;
         }
+        offset = i + 1;
     }
     let idx = eq_idx?;
     let lhs_raw = trimmed[..idx].trim();
@@ -267,7 +267,7 @@ pub fn scan_llmio_taint_flow(
             }
             let col_start = raw_line[..sink_pos].chars().count() + 1;
             let col_end = col_start + raw_match.chars().count();
-            let snippet_raw = if trimmed.chars().count() > 180 {
+            let snippet_raw = if trimmed.chars().take(181).count() > 180 {
                 let prefix: String = trimmed.chars().take(177).collect();
                 format!("{prefix}...")
             } else {
