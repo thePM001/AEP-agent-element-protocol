@@ -7,15 +7,24 @@
 #![forbid(unsafe_code)]
 
 use aep_nodelet_ext::{
-    meta_router_tools_json, parse_strict_json, sanitize_json_value, sha256_hex, verify_handshake,
-    AirlockRequest, EchoVerbHandler, JsonValue, ReferenceHost, SidewaysAirlock, ToolDefinition,
-    CANONICAL_WIT_CONTRACT, NODELET_ID,
+    meta_router_tools_json, parse_strict_json, read_bounded_line, read_bounded_to_string,
+    sanitize_json_value, sha256_hex, verify_handshake, AirlockRequest, EchoVerbHandler, JsonValue,
+    ReferenceHost, SidewaysAirlock, ToolDefinition, CANONICAL_WIT_CONTRACT, MAX_JSON_BYTES,
+    NODELET_ID,
 };
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
 
 fn build_default_airlock(host: &ReferenceHost) -> SidewaysAirlock<EchoVerbHandler> {
-    let mut airlock = SidewaysAirlock::new(EchoVerbHandler);
+    let mut airlock = SidewaysAirlock::new_without_lease_for_local_demo(EchoVerbHandler);
     let mut schema = BTreeMap::new();
     schema.insert("type".to_string(), JsonValue::Str("object".to_string()));
     schema.insert("additionalProperties".to_string(), JsonValue::Bool(false));
@@ -77,10 +86,10 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--sanitize") {
-        let mut buf = String::new();
-        if io::stdin().read_to_string(&mut buf).is_err() {
+        let Ok(buf) = read_bounded_to_string(&mut io::stdin(), MAX_JSON_BYTES) else {
+            eprintln!("invalid or oversized JSON input (DENY on miss)");
             std::process::exit(2);
-        }
+        };
         let Ok(raw) = parse_strict_json(&buf) else {
             eprintln!("invalid JSON input (DENY on miss)");
             std::process::exit(2);
@@ -107,25 +116,34 @@ fn main() {
     if args.iter().any(|a| a == "--stdio") {
         let mut airlock = build_default_airlock(&host);
         let stdin = io::stdin();
+        let mut lock = stdin.lock();
         let mut stdout = io::stdout();
-        let mut step: u64 = 0;
-        for line_res in stdin.lock().lines() {
-            let Ok(line) = line_res else {
-                break;
+        let state_hash = sha256_hex(b"stdio-state-ready");
+        loop {
+            let line = match read_bounded_line(&mut lock, MAX_JSON_BYTES) {
+                Ok(Some(l)) => l,
+                Ok(None) => break,
+                Err(err) => {
+                    let msg = JsonValue::Str(err.message).to_canonical_string();
+                    let _ = writeln!(
+                        stdout,
+                        "{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32700,\"message\":{msg}}}}}"
+                    );
+                    let _ = stdout.flush();
+                    continue;
+                }
             };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            step = step.saturating_add(1);
-            let state_hash = sha256_hex(format!("stdio-state-{step}").as_bytes());
             let resp = airlock.handle_stdio_line(
                 "stdio-session",
                 "did:aep:stdio-caller",
                 "default",
                 "ready",
                 &state_hash,
-                step.saturating_mul(1000),
+                current_epoch_ms(),
                 trimmed,
                 &host,
             );
@@ -136,10 +154,10 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--frame") {
-        let mut buf = String::new();
-        if io::stdin().read_to_string(&mut buf).is_err() {
+        let Ok(buf) = read_bounded_to_string(&mut io::stdin(), MAX_JSON_BYTES) else {
+            eprintln!("invalid or oversized frame input (DENY on miss)");
             std::process::exit(2);
-        }
+        };
         let mut airlock = build_default_airlock(&host);
         let req = AirlockRequest::new(
             "http",
@@ -147,8 +165,8 @@ fn main() {
             "did:aep:http-caller",
             "default",
             "ready",
-            sha256_hex(b"frame-state-1"),
-            1000,
+            sha256_hex(b"frame-state-ready"),
+            current_epoch_ms(),
             buf,
         );
         let resp = airlock.handle_airlock_frame(&req, &host);

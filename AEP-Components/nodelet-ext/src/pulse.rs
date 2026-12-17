@@ -4,7 +4,7 @@
 
 use crate::host::{BiscuitLeaseClaims, HostBiscuit, HostCrypto};
 use crate::sha256::Sha256Hex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 /// Fixed kernel pulse duration in milliseconds (1000 ms).
@@ -15,6 +15,12 @@ pub const DEFAULT_MAX_CALLS_PER_PULSE: u32 = 16;
 
 /// Default maximum turn TTL allowed on any packet.
 pub const DEFAULT_MAX_TURN_TTL: u32 = 32;
+
+/// Maximum tracked `(caller_did, pulse_slot)` counters retained concurrently.
+pub const MAX_CALLER_PULSE_ENTRIES: usize = 4_096;
+
+/// Maximum `(caller, verb, args_hash, state_hash)` anti-loop entries retained concurrently.
+pub const MAX_SEEN_STATE_CALLS: usize = 8_192;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PulseError {
@@ -142,6 +148,7 @@ pub struct PulseAdmitter {
     expected_gap_policy_root_hex: Option<String>,
     caller_pulse_counts: BTreeMap<(String, u64), u32>,
     seen_state_calls: BTreeSet<String>,
+    seen_state_order: VecDeque<String>,
 }
 
 impl Default for PulseAdmitter {
@@ -165,7 +172,18 @@ impl PulseAdmitter {
             expected_gap_policy_root_hex: None,
             caller_pulse_counts: BTreeMap::new(),
             seen_state_calls: BTreeSet::new(),
+            seen_state_order: VecDeque::new(),
         }
+    }
+
+    #[must_use]
+    pub fn caller_pulse_entry_count(&self) -> usize {
+        self.caller_pulse_counts.len()
+    }
+
+    #[must_use]
+    pub fn seen_state_call_count(&self) -> usize {
+        self.seen_state_calls.len()
     }
 
     pub fn bind_parent_base_node(
@@ -285,13 +303,17 @@ impl PulseAdmitter {
         }
 
         let slot = self.pulse_slot(proposal.timestamp_ms);
+        self.caller_pulse_counts.retain(|(_, s), _| *s >= slot);
         let limit = override_pulse_limit
             .unwrap_or(self.default_max_calls_per_pulse)
             .max(1);
-        let count_entry = self
-            .caller_pulse_counts
-            .entry((proposal.caller_did.to_string(), slot))
-            .or_insert(0);
+        let count_key = (proposal.caller_did.to_string(), slot);
+        if !self.caller_pulse_counts.contains_key(&count_key) {
+            while self.caller_pulse_counts.len() >= MAX_CALLER_PULSE_ENTRIES {
+                let _ = self.caller_pulse_counts.pop_first();
+            }
+        }
+        let count_entry = self.caller_pulse_counts.entry(count_key).or_insert(0);
         if *count_entry >= limit {
             return Err(PulseError::PulseQuotaExceeded {
                 caller: proposal.caller_did.to_string(),
@@ -302,7 +324,17 @@ impl PulseAdmitter {
 
         *count_entry = count_entry.saturating_add(1);
         let caller_pulse_count = *count_entry;
-        self.seen_state_calls.insert(loop_key);
+        if !self.seen_state_calls.contains(&loop_key) {
+            while self.seen_state_calls.len() >= MAX_SEEN_STATE_CALLS {
+                if let Some(oldest) = self.seen_state_order.pop_front() {
+                    self.seen_state_calls.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            self.seen_state_order.push_back(loop_key.clone());
+            self.seen_state_calls.insert(loop_key);
+        }
 
         let (element_id, element_binding_sha256_hex) = mint_element_id(
             proposal.caller_did,

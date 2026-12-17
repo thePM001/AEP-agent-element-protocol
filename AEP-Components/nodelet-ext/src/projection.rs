@@ -277,6 +277,8 @@ pub fn meta_router_tools_json() -> JsonValue {
 #[derive(Clone, Debug, Default)]
 pub struct CapabilityProjector {
     tools: BTreeMap<String, ToolDefinition>,
+    tool_byte_lens: BTreeMap<String, usize>,
+    entry_bytes_sum: usize,
 }
 
 impl CapabilityProjector {
@@ -286,7 +288,24 @@ impl CapabilityProjector {
     }
 
     pub fn register_tool(&mut self, def: ToolDefinition) {
+        let entry_len = def.to_mcp_tool_json().to_canonical_string().len();
+        if let Some(prev_len) = self
+            .tool_byte_lens
+            .insert(def.canonical_verb.clone(), entry_len)
+        {
+            self.entry_bytes_sum = self.entry_bytes_sum.saturating_sub(prev_len);
+        }
+        self.entry_bytes_sum = self.entry_bytes_sum.saturating_add(entry_len);
         self.tools.insert(def.canonical_verb.clone(), def);
+    }
+
+    #[must_use]
+    pub fn full_catalog_bytes(&self) -> usize {
+        if self.tools.is_empty() {
+            2
+        } else {
+            2 + self.entry_bytes_sum + self.tools.len() - 1
+        }
     }
 
     #[must_use]
@@ -341,7 +360,7 @@ impl CapabilityProjector {
         cache_mode: ClientCacheMode,
         lease_admitted_verbs: Option<&[String]>,
     ) -> (ProjectionView, JsonValue) {
-        let full_bytes = self.full_catalog_json().to_canonical_string().len();
+        let full_bytes = self.full_catalog_bytes();
         let admissible = self.admissible_definitions(
             caller_did,
             tenant_id,

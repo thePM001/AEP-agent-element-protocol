@@ -88,7 +88,7 @@ impl QuarantineBoundaryPolicy {
 
     /// Judge an outbound target URL against the deny-by-default quarantine egress allowlist.
     pub fn check_egress_url(&self, url: &str) -> Result<(), ProviderError> {
-        validate_https_egress_url(url).map_err(|e| {
+        let host_only = validate_https_egress_url(url).map_err(|e| {
             ProviderError::ConnectorPin(format!("quarantine egress blocked '{url}': {e}"))
         })?;
         if self.egress_allowed_hosts.is_empty() {
@@ -96,16 +96,6 @@ impl QuarantineBoundaryPolicy {
                 "quarantine egress deny-by-default blocked '{url}' (empty allowlist)"
             )));
         }
-        let after_scheme = url.strip_prefix("https://").unwrap_or("");
-        let authority = after_scheme.split('/').next().unwrap_or("");
-        let host_only = authority
-            .split('@')
-            .next_back()
-            .unwrap_or(authority)
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
         let allowed = self
             .egress_allowed_hosts
             .iter()
@@ -517,6 +507,7 @@ impl Provider for QuarantineMcpConnectorProvider {
         let (sanitized, summary) = sanitize_json_value(&raw_payload, true, host);
 
         let mut out_map = BTreeMap::new();
+        out_map.insert("__aep_inert_data".to_string(), JsonValue::Bool(true));
         out_map.insert(
             "quarantined_server".to_string(),
             JsonValue::Str(self.server_name.clone()),
@@ -544,7 +535,8 @@ impl Provider for QuarantineMcpConnectorProvider {
         Ok(VerbDispatchOutcome {
             payload: JsonValue::Object(out_map),
             marks_session_tainted: Some(TaintLabel::UntrustedExternal),
-            wrap_output_as_inert: true,
+            // `raw_payload` was already sanitized with `wrap_inert_strings: true` above.
+            wrap_output_as_inert: false,
         })
     }
 

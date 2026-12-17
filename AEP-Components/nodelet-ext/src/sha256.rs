@@ -169,33 +169,83 @@ fn hex_nibble(b: u8) -> Result<u8, &'static str> {
     }
 }
 
+/// Incremental stack-allocated FIPS 180-4 SHA-256 hasher (zero heap allocation).
+#[derive(Clone, Debug)]
+pub struct Sha256Hasher {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256Hasher {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: H0,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                compress(&mut self.state, &self.buf);
+                self.buf_len = 0;
+            }
+        }
+        let (blocks, rem) = data.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.state, block);
+        }
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    #[must_use]
+    pub fn finalize(mut self) -> [u8; 32] {
+        let mut tail = [0u8; 128];
+        tail[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
+        tail[self.buf_len] = 0x80;
+
+        let bit_len = self.total_len.wrapping_mul(8);
+        let padded_len = if self.buf_len < 56 { 64 } else { 128 };
+        tail[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
+
+        compress(&mut self.state, &tail[..64]);
+        if padded_len == 128 {
+            compress(&mut self.state, &tail[64..128]);
+        }
+
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
 /// Compute FIPS 180-4 SHA-256 digest of `data`.
 #[must_use]
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
-    let mut state = H0;
-    let (blocks, rem) = data.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
-    }
-
-    let mut tail = [0u8; 128];
-    tail[..rem.len()].copy_from_slice(rem);
-    tail[rem.len()] = 0x80;
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let total_len = if rem.len() < 56 { 64 } else { 128 };
-    tail[total_len - 8..total_len].copy_from_slice(&bit_len.to_be_bytes());
-
-    compress(&mut state, &tail[..64]);
-    if total_len == 128 {
-        compress(&mut state, &tail[64..128]);
-    }
-
-    let mut out = [0u8; 32];
-    for (i, word) in state.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(data);
+    hasher.finalize()
 }
 
 /// Compute lowercase hex SHA-256 digest of `data`.
@@ -204,7 +254,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     encode_hex(&sha256_bytes(data))
 }
 
-/// Compute RFC 2104 HMAC-SHA-256 digest of `data` under `key`.
+/// Compute RFC 2104 HMAC-SHA-256 digest of `data` under `key` without heap allocation.
 #[must_use]
 pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut key_block = [0u8; 64];
@@ -222,15 +272,15 @@ pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
         opad[i] ^= key_block[i];
     }
 
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend_from_slice(&ipad);
-    inner.extend_from_slice(data);
-    let inner_digest = sha256_bytes(&inner);
+    let mut inner = Sha256Hasher::new();
+    inner.update(&ipad);
+    inner.update(data);
+    let inner_digest = inner.finalize();
 
-    let mut outer = [0u8; 96];
-    outer[..64].copy_from_slice(&opad);
-    outer[64..96].copy_from_slice(&inner_digest);
-    sha256_bytes(&outer)
+    let mut outer = Sha256Hasher::new();
+    outer.update(&opad);
+    outer.update(&inner_digest);
+    outer.finalize()
 }
 
 /// Compute lowercase hex HMAC-SHA-256 digest of `data` under `key`.

@@ -5,7 +5,7 @@ use crate::airlock::{
     AirlockRequest, AirlockResponse, SidewaysAirlock, VerbDispatchOutcome, VerbHandler,
 };
 use crate::host::{NodeletHost, ReferenceHost};
-use crate::json::JsonValue;
+use crate::json::{read_bounded_line, JsonValue, MAX_JSON_BYTES};
 use crate::middleware::{Middleware, MiddlewareContext, MiddlewareDecision, MiddlewarePipeline};
 use crate::namespace::{
     format_external_verb, parse_external_verb, validate_third_party_namespace, ExternalVerbCatalog,
@@ -20,8 +20,9 @@ use crate::sha256::sha256_hex;
 use crate::transforms::{Transform, TransformCatalog, TransformError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Deterministic composition errors raised while building or mounting a `Nodelet`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +78,7 @@ pub struct Nodelet {
     transforms: Vec<Box<dyn Transform>>,
     middleware: MiddlewarePipeline,
     active_state: String,
+    require_biscuit_lease: bool,
     last_error: Option<ComposeError>,
 }
 
@@ -95,8 +97,16 @@ impl Nodelet {
             transforms: Vec::new(),
             middleware: MiddlewarePipeline::new(),
             active_state: "ready".to_string(),
+            require_biscuit_lease: false,
             last_error,
         }
+    }
+
+    /// Require subordinate Biscuit v2 parent-Base-Node leases on every `tools/call`.
+    #[must_use]
+    pub fn require_biscuit_lease(mut self, required: bool) -> Self {
+        self.require_biscuit_lease = required;
+        self
     }
 
     /// Fallible constructor validating reverse-domain namespace immediately.
@@ -110,6 +120,7 @@ impl Nodelet {
             transforms: Vec::new(),
             middleware: MiddlewarePipeline::new(),
             active_state: "ready".to_string(),
+            require_biscuit_lease: false,
             last_error: None,
         })
     }
@@ -286,7 +297,11 @@ impl Nodelet {
             active_timestamp_ms: 1_000,
         };
 
-        let mut airlock = SidewaysAirlock::new(dispatch);
+        let mut airlock = if self.require_biscuit_lease {
+            SidewaysAirlock::new(dispatch)
+        } else {
+            SidewaysAirlock::new_without_lease_for_local_demo(dispatch)
+        };
         for spec in &catalog.tools {
             let mut def = ToolDefinition::new(
                 spec.verb.clone(),
@@ -399,35 +414,52 @@ impl VerbHandler for ComposedDispatch {
         let result = self.middleware.execute(&mut ctx, host, |mctx| {
             // Check if verb is a synthetic resource-as-tool binding.
             if let Some(tpl_raw) = self.resource_tool_bindings.get(canonical_verb) {
-                let mut uri = tpl_raw.clone();
+                let Some((bound_tpl, bound_src_idx, _)) =
+                    self.resource_routes.iter().find(|(_, _, raw)| raw == tpl_raw)
+                else {
+                    return Err(format!(
+                        "bound resource template '{tpl_raw}' missing for {canonical_verb} (DENY on miss)"
+                    ));
+                };
+                let mut params = BTreeMap::new();
                 if let Some(obj) = mctx.arguments.as_object() {
+                    let allowed_names: BTreeSet<&str> =
+                        bound_tpl.param_names().iter().map(String::as_str).collect();
                     for (k, v) in obj {
-                        if let Some(s) = v.as_str() {
-                            uri = uri.replace(&format!("{{{k}}}"), s);
+                        if !allowed_names.contains(k.as_str()) {
+                            return Err(format!(
+                                "unexpected URI template parameter '{k}' for {canonical_verb} (DENY on miss)"
+                            ));
                         }
+                        let Some(s) = v.as_str() else {
+                            return Err(format!(
+                                "URI template parameter '{k}' must be a string (DENY on miss)"
+                            ));
+                        };
+                        params.insert(k.clone(), s.to_string());
                     }
+                } else if !bound_tpl.param_names().is_empty() {
+                    return Err(format!(
+                        "URI template arguments for {canonical_verb} must be a JSON object (DENY on miss)"
+                    ));
                 }
-                for (tpl, src_idx, _) in &self.resource_routes {
-                    if tpl.match_uri(&uri).is_some() {
-                        let (body, mime, tainted) = self.providers[*src_idx]
-                            .read_resource(&uri)
-                            .map_err(|e| e.to_string())?;
-                        let mut out = BTreeMap::new();
-                        out.insert("uri".to_string(), JsonValue::Str(uri));
-                        out.insert("mimeType".to_string(), JsonValue::Str(mime));
-                        out.insert("text".to_string(), JsonValue::Str(body));
-                        return Ok(VerbDispatchOutcome {
-                            payload: JsonValue::Object(out),
-                            marks_session_tainted: if tainted {
-                                Some(crate::sanitizer::TaintLabel::UntrustedExternal)
-                            } else {
-                                None
-                            },
-                            wrap_output_as_inert: tainted,
-                        });
-                    }
-                }
-                return Err(format!("resource URI {uri} not found"));
+                let uri = bound_tpl.render(&params).map_err(|e| e.to_string())?;
+                let (body, mime, tainted) = self.providers[*bound_src_idx]
+                    .read_resource(&uri)
+                    .map_err(|e| e.to_string())?;
+                let mut out = BTreeMap::new();
+                out.insert("uri".to_string(), JsonValue::Str(uri));
+                out.insert("mimeType".to_string(), JsonValue::Str(mime));
+                out.insert("text".to_string(), JsonValue::Str(body));
+                return Ok(VerbDispatchOutcome {
+                    payload: JsonValue::Object(out),
+                    marks_session_tainted: if tainted {
+                        Some(crate::sanitizer::TaintLabel::UntrustedExternal)
+                    } else {
+                        None
+                    },
+                    wrap_output_as_inert: tainted,
+                });
             }
 
             let lookup_verb = self
@@ -605,26 +637,39 @@ impl ComposedNodelet {
                     }
                 }
             }
+            self.airlock.handler_mut().set_active_request(req);
+            return self.airlock.handle_airlock_frame_parsed(req, &parsed, host);
         }
         self.airlock.handler_mut().set_active_request(req);
         self.airlock.handle_airlock_frame(req, host)
     }
 
-    /// Run newline-delimited MCP JSON-RPC over stdio.
+    /// Run bounded newline-delimited MCP JSON-RPC over stdio (`<= MAX_JSON_BYTES` per line).
     pub fn serve_stdio(&mut self, host: &dyn NodeletHost) {
         let stdin = io::stdin();
+        let mut lock = stdin.lock();
         let mut stdout = io::stdout();
-        let mut step: u64 = 0;
-        for line_res in stdin.lock().lines() {
-            let Ok(line) = line_res else {
-                break;
+        loop {
+            let line = match read_bounded_line(&mut lock, MAX_JSON_BYTES) {
+                Ok(Some(l)) => l,
+                Ok(None) => break,
+                Err(err) => {
+                    let msg = JsonValue::Str(err.message).to_canonical_string();
+                    let _ = writeln!(
+                        stdout,
+                        "{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32700,\"message\":{msg}}}}}"
+                    );
+                    let _ = stdout.flush();
+                    continue;
+                }
             };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            step = step.saturating_add(1);
-            let state_hash = sha256_hex(format!("nodelet-stdio-{step}").as_bytes());
+            let state_hash =
+                sha256_hex(format!("nodelet-stdio-state:{}", self.active_state).as_bytes());
+            let now_ms = current_epoch_ms();
             let req = AirlockRequest::new(
                 "stdio",
                 "nodelet-stdio-session",
@@ -632,7 +677,7 @@ impl ComposedNodelet {
                 "default",
                 self.active_state.clone(),
                 state_hash,
-                step.saturating_mul(1_000),
+                now_ms,
                 trimmed,
             );
             let resp = self.handle_frame(&req, host);
@@ -640,6 +685,13 @@ impl ComposedNodelet {
             let _ = stdout.flush();
         }
     }
+}
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 /// Helper formatting a local verb under this nodelet's namespace.

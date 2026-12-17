@@ -116,7 +116,8 @@ impl VerbHandler for UpstreamChildVerbHandler {
         Ok(VerbDispatchOutcome {
             payload: JsonValue::Object(payload),
             marks_session_tainted: None,
-            wrap_output_as_inert: true,
+            // `nodelet_val` was already sanitized with `wrap_inert_strings: true` above.
+            wrap_output_as_inert: false,
         })
     }
 }
@@ -240,7 +241,7 @@ pub fn run_live_wrap_proxy_io<R: BufRead, W: Write>(
         forwarded_calls: Arc::clone(&forwarded_arc),
     };
 
-    let mut airlock = SidewaysAirlock::new(handler);
+    let mut airlock = SidewaysAirlock::new_without_lease_for_local_demo(handler);
     let session_id = format!("wrap-proxy-{}", opts.name);
     airlock.set_session_cache_mode(&session_id, ClientCacheMode::ListChangedAware);
     for spec in &initial_specs {

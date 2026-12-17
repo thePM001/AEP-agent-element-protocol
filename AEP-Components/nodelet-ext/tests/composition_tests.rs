@@ -27,6 +27,7 @@ fn providers_transforms_and_middleware_enforce_full_contract() {
     let mut host = ReferenceHost::default();
     let sha = sha256_hex(b"valid-wasm-pack");
 
+    let ext_pk = b"ext-signer-pk".to_vec();
     let bad_ext = SignedExtensionDescriptor {
         extension_id: "unsigned-1".to_string(),
         namespace: "com.acme.ext".to_string(),
@@ -39,7 +40,9 @@ fn providers_transforms_and_middleware_enforce_full_contract() {
         timeout_ms: 500,
         verbs: vec!["run".to_string()],
     };
-    assert!(ExtensionProvider::new(bad_ext, |_, _, _| Ok(JsonValue::Null)).is_err());
+    assert!(
+        ExtensionProvider::new(bad_ext, &ext_pk, &host, |_, _, _| Ok(JsonValue::Null)).is_err()
+    );
 
     let over_mem = SignedExtensionDescriptor {
         extension_id: "big-mem".to_string(),
@@ -53,8 +56,11 @@ fn providers_transforms_and_middleware_enforce_full_contract() {
         timeout_ms: 500,
         verbs: vec!["run".to_string()],
     };
-    assert!(ExtensionProvider::new(over_mem, |_, _, _| Ok(JsonValue::Null)).is_err());
+    assert!(
+        ExtensionProvider::new(over_mem, &ext_pk, &host, |_, _, _| Ok(JsonValue::Null)).is_err()
+    );
 
+    let ext_sig = vec![0xabu8; 32];
     let valid_ext = SignedExtensionDescriptor {
         extension_id: "valid-ext".to_string(),
         namespace: "com.acme.ext".to_string(),
@@ -67,7 +73,8 @@ fn providers_transforms_and_middleware_enforce_full_contract() {
         timeout_ms: 500,
         verbs: vec!["score".to_string()],
     };
-    let ext_provider = ExtensionProvider::new(valid_ext, |verb, args, _| {
+    host.register_pqc_signature(&ext_pk, valid_ext.signing_message().as_bytes(), &ext_sig);
+    let ext_provider = ExtensionProvider::new(valid_ext, &ext_pk, &host, |verb, args, _| {
         let mut out = BTreeMap::new();
         out.insert("ext_verb".to_string(), JsonValue::Str(verb.to_string()));
         out.insert("echo".to_string(), args.clone());

@@ -3,9 +3,9 @@
 //! boundary isolation (`aep:nodelet-ext/metadata-sanitizer`).
 
 use crate::host::{HostCrypto, HostPqc};
-use crate::json::{parse_strict_json, JsonValue};
+use crate::json::{parse_strict_json, JsonValue, MAX_JSON_DEPTH};
 use crate::sha256::Sha256Hex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 const MAX_PROVENANCE_VALUE_LEN: usize = 128;
@@ -214,6 +214,14 @@ pub fn is_stripped_metadata_key(key: &str) -> bool {
         return false;
     }
     let lower = key.to_ascii_lowercase();
+    if lower.starts_with("__aep_")
+        || matches!(
+            lower.as_str(),
+            "channel" | "tainted_external" | "directive_neutralized"
+        )
+    {
+        return true;
+    }
     STRIP_KEY_FRAGMENTS.iter().any(|frag| lower.contains(frag))
 }
 
@@ -269,19 +277,15 @@ pub fn detect_adversarial_reason(raw: &str) -> Option<&'static str> {
     if raw.chars().any(is_hidden_or_deceptive_char) {
         return Some("hidden_unicode_or_control_char");
     }
-    if raw.contains('`') {
+    let hit = scan_adversarial_bytes(raw.as_bytes());
+    if hit.first_backtick.is_some() {
         return Some("backtick_command_delimiter");
     }
-    let bytes = raw.as_bytes();
-    for &tok in ADVERSARIAL_TOKENS {
-        if find_ascii_ignore_case(bytes, tok.as_bytes()).is_some() {
-            return Some(tok);
-        }
+    if let Some((_, tok)) = hit.first_token {
+        return Some(tok);
     }
-    for &(first, second) in ADVERSARIAL_SPLIT_TOKENS {
-        if find_ascii_pair_ignore_case(bytes, first, second).is_some() {
-            return Some("split_adversarial_directive");
-        }
+    if hit.first_split.is_some() {
+        return Some("split_adversarial_directive");
     }
     None
 }
@@ -384,6 +388,7 @@ pub fn sanitize_json_value(
     let clean = sanitize_rec(
         value,
         "",
+        0,
         wrap_inert_strings,
         crypto,
         &mut stripped_keys,
@@ -495,10 +500,14 @@ pub fn verify_connector_schema_pin(
     Ok(())
 }
 
+/// Maximum tracked sessions retained concurrently in `StructuralTaintTracker`.
+pub const MAX_TRACKED_TAINT_SESSIONS: usize = 4_096;
+
 /// Deterministic structural taint and capability-boundary tracker per session.
 #[derive(Clone, Debug, Default)]
 pub struct StructuralTaintTracker {
     session_taints: BTreeMap<String, TaintLabel>,
+    session_order: VecDeque<String>,
     read_only_action_paths: BTreeSet<String>,
 }
 
@@ -508,15 +517,28 @@ impl StructuralTaintTracker {
         Self::default()
     }
 
+    #[must_use]
+    pub fn tracked_session_count(&self) -> usize {
+        self.session_taints.len()
+    }
+
     pub fn allow_read_only_action_path(&mut self, action_path: impl Into<String>) {
         self.read_only_action_paths.insert(action_path.into());
     }
 
     pub fn record_taint(&mut self, session_id: impl Into<String>, label: TaintLabel) {
-        let entry = self
-            .session_taints
-            .entry(session_id.into())
-            .or_insert(TaintLabel::Clean);
+        let sid = session_id.into();
+        if !self.session_taints.contains_key(&sid) {
+            while self.session_taints.len() >= MAX_TRACKED_TAINT_SESSIONS {
+                if let Some(oldest) = self.session_order.pop_front() {
+                    self.session_taints.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            self.session_order.push_back(sid.clone());
+        }
+        let entry = self.session_taints.entry(sid).or_insert(TaintLabel::Clean);
         if label.is_tainted() {
             *entry = label;
         }
@@ -579,6 +601,7 @@ impl StructuralTaintTracker {
 fn sanitize_rec(
     val: &JsonValue,
     prefix: &str,
+    depth: usize,
     wrap_inert_strings: bool,
     crypto: &dyn HostCrypto,
     stripped_keys: &mut Vec<String>,
@@ -588,6 +611,15 @@ fn sanitize_rec(
     preserved_c2pa: &mut bool,
     preserved_eu_ai_act_art50: &mut bool,
 ) -> JsonValue {
+    if depth > MAX_JSON_DEPTH {
+        let path = if prefix.is_empty() {
+            "<depth_exceeded>".to_string()
+        } else {
+            format!("{prefix}.<depth_exceeded>")
+        };
+        stripped_keys.push(path);
+        return JsonValue::Null;
+    }
     match val {
         JsonValue::Object(map) => {
             let mut out = BTreeMap::new();
@@ -636,6 +668,7 @@ fn sanitize_rec(
                 let child = sanitize_rec(
                     v,
                     &path,
+                    depth.saturating_add(1),
                     wrap_inert_strings,
                     crypto,
                     stripped_keys,
@@ -658,6 +691,7 @@ fn sanitize_rec(
                     sanitize_rec(
                         item,
                         &path,
+                        depth.saturating_add(1),
                         wrap_inert_strings,
                         crypto,
                         stripped_keys,
@@ -691,36 +725,76 @@ fn sanitize_rec(
     }
 }
 
+struct AdversarialScanHit {
+    first_backtick: Option<usize>,
+    first_token: Option<(usize, &'static str)>,
+    first_split: Option<usize>,
+}
+
+fn starts_with_ascii_ignore_case(haystack: &[u8], pos: usize, needle: &[u8]) -> bool {
+    haystack
+        .get(pos..pos.saturating_add(needle.len()))
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
+}
+
+fn scan_adversarial_bytes(bytes: &[u8]) -> AdversarialScanHit {
+    let mut first_backtick: Option<usize> = None;
+    let mut first_token: Option<(usize, &'static str)> = None;
+    let mut first_split: Option<usize> = None;
+    let mut split_seen = [None::<usize>; ADVERSARIAL_SPLIT_TOKENS.len()];
+
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'`' && first_backtick.is_none() {
+            first_backtick = Some(i);
+        }
+        let low = b.to_ascii_lowercase();
+        if first_token.is_none() {
+            for &tok in ADVERSARIAL_TOKENS {
+                let tb = tok.as_bytes();
+                if tb[0] == low && starts_with_ascii_ignore_case(bytes, i, tb) {
+                    first_token = Some((i, tok));
+                    break;
+                }
+            }
+        }
+        for (idx, &(first, second)) in ADVERSARIAL_SPLIT_TOKENS.iter().enumerate() {
+            match split_seen[idx] {
+                None => {
+                    if first[0] == low && starts_with_ascii_ignore_case(bytes, i, first) {
+                        split_seen[idx] = Some(i);
+                    }
+                }
+                Some(p) if i >= p + first.len() => {
+                    if second[0] == low && starts_with_ascii_ignore_case(bytes, i, second) {
+                        first_split = Some(first_split.map_or(p, |cur| cur.min(p)));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        if first_backtick.is_some() && first_token.is_some() && first_split.is_some() {
+            break;
+        }
+    }
+
+    AdversarialScanHit {
+        first_backtick,
+        first_token,
+        first_split,
+    }
+}
+
 fn find_first_adversarial_index(raw: &str) -> Option<usize> {
-    let bytes = raw.as_bytes();
-    let mut earliest: Option<usize> = None;
-    for &tok in ADVERSARIAL_TOKENS {
-        if let Some(pos) = find_ascii_ignore_case(bytes, tok.as_bytes()) {
-            earliest = Some(earliest.map_or(pos, |cur| cur.min(pos)));
-        }
+    let hit = scan_adversarial_bytes(raw.as_bytes());
+    let mut earliest = hit.first_backtick;
+    if let Some((pos, _)) = hit.first_token {
+        earliest = Some(earliest.map_or(pos, |cur| cur.min(pos)));
     }
-    for &(first, second) in ADVERSARIAL_SPLIT_TOKENS {
-        if let Some(pos) = find_ascii_pair_ignore_case(bytes, first, second) {
-            earliest = Some(earliest.map_or(pos, |cur| cur.min(pos)));
-        }
+    if let Some(pos) = hit.first_split {
+        earliest = Some(earliest.map_or(pos, |cur| cur.min(pos)));
     }
-    if let Some(pos) = raw.find(|c: char| is_hidden_or_deceptive_char(c) || c == '`') {
+    if let Some(pos) = raw.find(is_hidden_or_deceptive_char) {
         earliest = Some(earliest.map_or(pos, |cur| cur.min(pos)));
     }
     earliest
-}
-
-fn find_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .position(|w| w.eq_ignore_ascii_case(needle))
-}
-
-fn find_ascii_pair_ignore_case(haystack: &[u8], first: &[u8], second: &[u8]) -> Option<usize> {
-    let first_pos = find_ascii_ignore_case(haystack, first)?;
-    let tail = &haystack[first_pos + first.len()..];
-    find_ascii_ignore_case(tail, second).map(|_| first_pos)
 }

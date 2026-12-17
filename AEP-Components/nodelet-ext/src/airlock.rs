@@ -22,9 +22,12 @@ use crate::sanitizer::{
     assert_clean_control_field, sanitize_json_value, DeclDeclassification, StructuralTaintTracker,
     TaintLabel,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Maximum tracked session cache-mode entries retained concurrently by `SidewaysAirlock`.
+pub const MAX_TRACKED_SESSIONS: usize = 4_096;
 
 /// Inbound framed request for Streamable-HTTP or stdio transport.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,13 +159,25 @@ pub struct SidewaysAirlock<H: VerbHandler> {
     resources: BTreeMap<String, ResourceDescriptor>,
     prompts: BTreeMap<String, PromptDescriptor>,
     session_cache_modes: BTreeMap<String, ClientCacheMode>,
+    session_cache_order: VecDeque<String>,
     require_biscuit_lease: bool,
     handler: H,
 }
 
 impl<H: VerbHandler> SidewaysAirlock<H> {
+    /// Construct a `SidewaysAirlock` enforcing subordinate Biscuit v2 leases by default (DENY on miss).
     #[must_use]
     pub fn new(handler: H) -> Self {
+        Self::with_lease_requirement(handler, true)
+    }
+
+    /// Construct a `SidewaysAirlock` without mandatory Biscuit v2 leases for local/offline demos.
+    #[must_use]
+    pub fn new_without_lease_for_local_demo(handler: H) -> Self {
+        Self::with_lease_requirement(handler, false)
+    }
+
+    fn with_lease_requirement(handler: H, require_biscuit_lease: bool) -> Self {
         Self {
             projector: CapabilityProjector::new(),
             pulse: PulseAdmitter::default(),
@@ -171,9 +186,15 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
             resources: BTreeMap::new(),
             prompts: BTreeMap::new(),
             session_cache_modes: BTreeMap::new(),
-            require_biscuit_lease: false,
+            session_cache_order: VecDeque::new(),
+            require_biscuit_lease,
             handler,
         }
+    }
+
+    #[must_use]
+    pub fn tracked_session_count(&self) -> usize {
+        self.session_cache_modes.len()
     }
 
     pub fn set_require_biscuit_lease(&mut self, required: bool) {
@@ -238,7 +259,18 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
     }
 
     pub fn set_session_cache_mode(&mut self, session_id: impl Into<String>, mode: ClientCacheMode) {
-        self.session_cache_modes.insert(session_id.into(), mode);
+        let sid = session_id.into();
+        if !self.session_cache_modes.contains_key(&sid) {
+            while self.session_cache_modes.len() >= MAX_TRACKED_SESSIONS {
+                if let Some(oldest) = self.session_cache_order.pop_front() {
+                    self.session_cache_modes.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            self.session_cache_order.push_back(sid.clone());
+        }
+        self.session_cache_modes.insert(sid, mode);
     }
 
     /// Process one newline-delimited stdio MCP JSON-RPC line.
@@ -273,15 +305,8 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
         req: &AirlockRequest,
         host: &dyn NodeletHost,
     ) -> AirlockResponse {
-        if req.transport != "http" && req.transport != "stdio" && req.transport != "streamable-http"
-        {
-            return error_response(
-                400,
-                JsonValue::Null,
-                -32600,
-                "unsupported airlock transport (expected http, streamable-http or stdio)",
-                None,
-            );
+        if let Some(err_resp) = check_airlock_transport(&req.transport) {
+            return err_resp;
         }
 
         let parsed = match parse_strict_json(&req.raw_frame) {
@@ -296,6 +321,20 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
                 );
             }
         };
+
+        self.handle_airlock_frame_parsed(req, &parsed, host)
+    }
+
+    /// Process a pre-parsed MCP JSON-RPC frame without re-parsing `req.raw_frame`.
+    pub fn handle_airlock_frame_parsed(
+        &mut self,
+        req: &AirlockRequest,
+        parsed: &JsonValue,
+        host: &dyn NodeletHost,
+    ) -> AirlockResponse {
+        if let Some(err_resp) = check_airlock_transport(&req.transport) {
+            return err_resp;
+        }
 
         let id = parsed.get("id").cloned().unwrap_or(JsonValue::Null);
         let version_ok = parsed
@@ -355,8 +394,7 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
         } else {
             ClientCacheMode::CachingMetaRouter
         };
-        self.session_cache_modes
-            .insert(req.session_id.clone(), cache_mode);
+        self.set_session_cache_mode(req.session_id.clone(), cache_mode);
 
         let docked = host.query_docked_capabilities();
         let challenge = params
@@ -803,6 +841,20 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
             JsonValue::Array(vec![JsonValue::Object(msg)]),
         );
         ok_response(200, id, JsonValue::Object(res), None, None)
+    }
+}
+
+fn check_airlock_transport(transport: &str) -> Option<AirlockResponse> {
+    if transport != "http" && transport != "stdio" && transport != "streamable-http" {
+        Some(error_response(
+            400,
+            JsonValue::Null,
+            -32600,
+            "unsupported airlock transport (expected http, streamable-http or stdio)",
+            None,
+        ))
+    } else {
+        None
     }
 }
 

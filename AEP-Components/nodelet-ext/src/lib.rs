@@ -32,6 +32,7 @@ pub mod transforms;
 pub use middleware::{
     AdmitWallMiddleware, AuthMiddleware, EgressFilterMiddleware, Middleware, MiddlewareContext,
     MiddlewareDecision, MiddlewarePipeline, RateLimitMiddleware, SanitizeMiddleware,
+    MAX_RATE_LIMIT_ENTRIES,
 };
 pub use nodelet::{canonical_verb_for, ComposeError, ComposedDispatch, ComposedNodelet, Nodelet};
 pub use providers::{
@@ -71,7 +72,7 @@ pub mod prelude {
 
 pub use airlock::{
     AirlockRequest, AirlockResponse, EchoVerbHandler, PromptDescriptor, ResourceDescriptor,
-    SidewaysAirlock, VerbDispatchOutcome, VerbHandler, MCP_PROTOCOL_VERSION,
+    SidewaysAirlock, VerbDispatchOutcome, VerbHandler, MAX_TRACKED_SESSIONS, MCP_PROTOCOL_VERSION,
 };
 pub use attestation::{
     inspect_wasm_bytes, validate_wit_contract_surface, verify_handshake, AttestationError,
@@ -88,7 +89,10 @@ pub use host::{
     NodeletHost, ReferenceHost, SeccompSpawnRequest, SeccompSpawnResult, TlsFetchRequest,
     TlsFetchResponse, TlsPeerIdentity,
 };
-pub use json::{parse_strict_json, JsonError, JsonValue, MAX_JSON_BYTES, MAX_JSON_DEPTH};
+pub use json::{
+    parse_strict_json, read_bounded_line, read_bounded_to_string, JsonError, JsonValue,
+    MAX_JSON_BYTES, MAX_JSON_DEPTH,
+};
 pub use ledger::{
     assemble_and_verify_receipt, compute_chain_hash_hex, compute_checkpoint_hash_hex,
     rfc6962_leaf_hash_hex, rfc6962_node_hash_hex, verify_checkpoint, verify_checkpoint_chain,
@@ -108,7 +112,8 @@ pub use projection::{
 };
 pub use pulse::{
     mint_element_id, PulseAdmission, PulseAdmitter, PulseError, PulseProposal,
-    DEFAULT_MAX_CALLS_PER_PULSE, DEFAULT_MAX_TURN_TTL, DEFAULT_PULSE_MS,
+    DEFAULT_MAX_CALLS_PER_PULSE, DEFAULT_MAX_TURN_TTL, DEFAULT_PULSE_MS, MAX_CALLER_PULSE_ENTRIES,
+    MAX_SEEN_STATE_CALLS,
 };
 pub use sanitizer::{
     assert_clean_control_field, detect_adversarial_reason, is_hidden_or_deceptive_char,
@@ -116,10 +121,11 @@ pub use sanitizer::{
     sanitize_json_value, sanitize_metadata_map, scrub_provenance_token, strip_hidden_unicode,
     verify_connector_schema_pin, wrap_inert_free_text, ConnectorSchemaPin, DeclDeclassification,
     SanitizationSummary, SanitizerError, StructuralTaintTracker, TaintLabel,
+    MAX_TRACKED_TAINT_SESSIONS,
 };
 pub use sha256::{
     ct_eq, decode_hex, encode_hex, hmac_sha256_bytes, hmac_sha256_hex, sha256_bytes, sha256_hex,
-    Sha256Hex,
+    Sha256Hasher, Sha256Hex,
 };
 
 #[cfg(test)]
@@ -148,7 +154,7 @@ mod tests {
     }
 
     fn build_multi_state_airlock(host: &ReferenceHost) -> SidewaysAirlock<EchoVerbHandler> {
-        let mut airlock = SidewaysAirlock::new(EchoVerbHandler);
+        let mut airlock = SidewaysAirlock::new_without_lease_for_local_demo(EchoVerbHandler);
         // Register 12 tools across 6 workflow states (2 tools per state => >= 80 pct reduction).
         let states = [
             "intake", "triage", "analyze", "approve", "dispatch", "archive",

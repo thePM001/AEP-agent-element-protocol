@@ -2,7 +2,7 @@
 //! and deterministic URI template routing (`config://{key}`) for `aep-nodelet-ext`.
 
 use crate::airlock::{PromptDescriptor, ResourceDescriptor, VerbDispatchOutcome};
-use crate::host::{HostCrypto, NodeletHost};
+use crate::host::{HostCrypto, HostPqc, NodeletHost};
 use crate::json::JsonValue;
 use crate::namespace::{
     format_external_verb, validate_third_party_namespace, validate_verb, NamespaceError,
@@ -11,6 +11,7 @@ use crate::projection::ToolDefinition;
 use crate::sanitizer::{
     sanitize_json_value, verify_connector_schema_pin, ConnectorSchemaPin, TaintLabel,
 };
+use crate::sha256::decode_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -136,6 +137,56 @@ impl UriTemplate {
     #[must_use]
     pub fn param_names(&self) -> &[String] {
         &self.param_names
+    }
+
+    /// Render a concrete URI in a single pass over template segments, rejecting parameter
+    /// values that could inject delimiters, placeholders or traversal segments.
+    pub fn render(&self, params: &BTreeMap<String, String>) -> Result<String, ProviderError> {
+        let mut out = String::with_capacity(self.raw.len());
+        for seg in &self.segments {
+            match seg {
+                TemplateSegment::Literal(lit) => out.push_str(lit),
+                TemplateSegment::Param(name) => {
+                    let Some(val) = params.get(name) else {
+                        return Err(ProviderError::InvalidTemplate(format!(
+                            "missing required URI template parameter '{name}' (DENY on miss)"
+                        )));
+                    };
+                    if val.is_empty()
+                        || val.contains('/')
+                        || val.contains('\\')
+                        || val.contains('{')
+                        || val.contains('}')
+                        || val.contains("..")
+                        || val.contains('?')
+                        || val.contains('#')
+                        || val.bytes().any(|b| b <= 0x20 || b == 0x7f)
+                    {
+                        return Err(ProviderError::InvalidTemplate(format!(
+                            "invalid URI template parameter '{name}' (DENY on miss)"
+                        )));
+                    }
+                    out.push_str(val);
+                }
+            }
+        }
+        let Some(extracted) = self.match_uri(&out) else {
+            return Err(ProviderError::InvalidTemplate(format!(
+                "rendered URI '{out}' failed template match for '{}' (DENY on miss)",
+                self.raw
+            )));
+        };
+        if self
+            .param_names
+            .iter()
+            .any(|name| extracted.get(name) != params.get(name))
+        {
+            return Err(ProviderError::InvalidTemplate(format!(
+                "rendered URI '{out}' altered parameter boundaries for '{}' (DENY on miss)",
+                self.raw
+            )));
+        }
+        Ok(out)
     }
 
     /// Match an incoming URI against this template and extract all named parameters.
@@ -581,6 +632,12 @@ impl SignedExtensionDescriptor {
                 self.extension_id
             )));
         }
+        if decode_hex(&self.signature_hex).is_err() {
+            return Err(ProviderError::UnsignedExtension(format!(
+                "extension {} signature_hex is not valid hex (DENY on miss)",
+                self.extension_id
+            )));
+        }
         if self.max_memory_pages == 0 || self.max_memory_pages > EXT_MAX_MEMORY_PAGES {
             return Err(ProviderError::BudgetExceeded(format!(
                 "max_memory_pages {} exceeds {} (4 MiB ceiling)",
@@ -609,6 +666,22 @@ impl SignedExtensionDescriptor {
         }
         Ok(())
     }
+
+    /// Canonical ML-DSA-65 signing payload binding all security-relevant descriptor fields.
+    #[must_use]
+    pub fn signing_message(&self) -> String {
+        format!(
+            "extension-descriptor.v1|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.extension_id,
+            self.namespace,
+            self.wasm_sha256,
+            self.signer_id,
+            self.max_memory_pages,
+            self.max_fuel,
+            self.timeout_ms,
+            self.verbs.join(",")
+        )
+    }
 }
 
 /// Callback executing a verified 3rd-party WASM extension verb inside `aep-wasm-sandbox`.
@@ -623,7 +696,12 @@ pub struct ExtensionProvider {
 }
 
 impl ExtensionProvider {
-    pub fn new<F>(descriptor: SignedExtensionDescriptor, executor: F) -> Result<Self, ProviderError>
+    pub fn new<F>(
+        descriptor: SignedExtensionDescriptor,
+        signer_public_key: &[u8],
+        pqc: &dyn HostPqc,
+        executor: F,
+    ) -> Result<Self, ProviderError>
     where
         F: Fn(&str, &JsonValue, &SignedExtensionDescriptor) -> Result<JsonValue, String>
             + Send
@@ -631,6 +709,33 @@ impl ExtensionProvider {
             + 'static,
     {
         descriptor.validate()?;
+        if signer_public_key.is_empty() {
+            return Err(ProviderError::UnsignedExtension(format!(
+                "extension {} missing signer public key (DENY on miss)",
+                descriptor.extension_id
+            )));
+        }
+        let signature = decode_hex(&descriptor.signature_hex).map_err(|e| {
+            ProviderError::UnsignedExtension(format!(
+                "extension {} invalid signature_hex: {e} (DENY on miss)",
+                descriptor.extension_id
+            ))
+        })?;
+        let message = descriptor.signing_message();
+        let verified = pqc
+            .ml_dsa_65_verify(signer_public_key, message.as_bytes(), &signature)
+            .map_err(|e| {
+                ProviderError::UnsignedExtension(format!(
+                    "extension {} ML-DSA-65 verification failed: {e} (DENY on miss)",
+                    descriptor.extension_id
+                ))
+            })?;
+        if !verified {
+            return Err(ProviderError::UnsignedExtension(format!(
+                "extension {} ML-DSA-65 signature rejected (DENY on miss)",
+                descriptor.extension_id
+            )));
+        }
         Ok(Self {
             descriptor,
             executor: Box::new(executor),

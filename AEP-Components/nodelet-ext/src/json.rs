@@ -10,9 +10,100 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{BufRead, Read};
 
 pub const MAX_JSON_BYTES: usize = 1024 * 1024;
 pub const MAX_JSON_DEPTH: usize = 32;
+
+/// Read a single UTF-8 line from `reader` without allocating more than `max_bytes` bytes.
+/// If a line exceeds `max_bytes`, the remainder of that line up to `\n` is discarded without
+/// growing memory and `Err` is returned so callers stay aligned on the next frame.
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, JsonError> {
+    let mut buf = Vec::new();
+    let mut exceeded = false;
+    loop {
+        let avail = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Err(JsonError {
+                    position: buf.len(),
+                    message: format!("failed reading line from stream: {err}"),
+                });
+            }
+        };
+        if avail.is_empty() {
+            if exceeded {
+                return Err(JsonError {
+                    position: max_bytes,
+                    message: format!("line exceeds maximum {max_bytes} bytes (DENY on miss)"),
+                });
+            }
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let (chunk, found_nl, consume_len) = match avail.iter().position(|&b| b == b'\n') {
+            Some(nl) => (&avail[..nl], true, nl + 1),
+            None => (avail, false, avail.len()),
+        };
+        if !exceeded {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                exceeded = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(chunk);
+            }
+        }
+        reader.consume(consume_len);
+        if found_nl {
+            if exceeded {
+                return Err(JsonError {
+                    position: max_bytes,
+                    message: format!("line exceeds maximum {max_bytes} bytes (DENY on miss)"),
+                });
+            }
+            break;
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    String::from_utf8(buf).map(Some).map_err(|_| JsonError {
+        position: 0,
+        message: "stream line is not valid UTF-8 (DENY on miss)".to_string(),
+    })
+}
+
+/// Read UTF-8 input from `reader` strictly capped at `max_bytes` bytes.
+pub fn read_bounded_to_string<R: Read>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<String, JsonError> {
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|err| JsonError {
+            position: buf.len(),
+            message: format!("failed reading input stream: {err}"),
+        })?;
+    if buf.len() > max_bytes {
+        return Err(JsonError {
+            position: max_bytes,
+            message: format!("input exceeds maximum {max_bytes} bytes (DENY on miss)"),
+        });
+    }
+    String::from_utf8(buf).map_err(|_| JsonError {
+        position: 0,
+        message: "input is not valid UTF-8 (DENY on miss)".to_string(),
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JsonValue {
@@ -385,13 +476,17 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.err("invalid JSON escape sequence")),
                 }
             } else {
-                let tail = std::str::from_utf8(&self.bytes[self.pos..])
+                let start = self.pos;
+                while self.pos < self.bytes.len() {
+                    let cur = self.bytes[self.pos];
+                    if cur == b'"' || cur == b'\\' || cur < 0x20 {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                let chunk = std::str::from_utf8(&self.bytes[start..self.pos])
                     .map_err(|_| self.err("invalid UTF-8 inside JSON string"))?;
-                let Some(ch) = tail.chars().next() else {
-                    return Err(self.err("unexpected end of JSON string"));
-                };
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                out.push_str(chunk);
             }
         }
         Err(self.err("unterminated JSON string"))

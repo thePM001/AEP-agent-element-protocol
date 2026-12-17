@@ -187,6 +187,16 @@ impl Middleware for AuthMiddleware {
         ctx: &mut MiddlewareContext,
         _host: &dyn NodeletHost,
     ) -> MiddlewareDecision {
+        if self.allowed_callers.is_empty() && self.allowed_tenants.is_empty() {
+            return MiddlewareDecision::Deny {
+                status_code: 403,
+                error_code: -32010,
+                tag: "aep.middleware.auth_empty_allowlist".to_string(),
+                reason:
+                    "AuthMiddleware requires at least one allowed caller or tenant (DENY on miss)"
+                        .to_string(),
+            };
+        }
         if !self.allowed_callers.is_empty() && !self.allowed_callers.contains(&ctx.caller_did) {
             return MiddlewareDecision::Deny {
                 status_code: 403,
@@ -213,6 +223,9 @@ impl Middleware for AuthMiddleware {
     }
 }
 
+/// Maximum tracked `(caller_did, pulse_slot)` counters retained in `RateLimitMiddleware`.
+pub const MAX_RATE_LIMIT_ENTRIES: usize = 4_096;
+
 /// Built-in deterministic per-caller pulse rate-limit middleware.
 pub struct RateLimitMiddleware {
     max_calls_per_pulse: u32,
@@ -228,6 +241,11 @@ impl RateLimitMiddleware {
             pulse_window_ms: pulse_window_ms.max(1),
             counters: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    #[must_use]
+    pub fn tracked_entry_count(&self) -> usize {
+        self.counters.lock().map(|m| m.len()).unwrap_or(0)
     }
 }
 
@@ -250,7 +268,14 @@ impl Middleware for RateLimitMiddleware {
                 reason: "rate limiter state unavailable (DENY on miss)".to_string(),
             };
         };
-        let entry = map.entry((ctx.caller_did.clone(), slot)).or_insert(0);
+        map.retain(|(_, s), _| *s >= slot);
+        let key = (ctx.caller_did.clone(), slot);
+        if !map.contains_key(&key) {
+            while map.len() >= MAX_RATE_LIMIT_ENTRIES {
+                let _ = map.pop_first();
+            }
+        }
+        let entry = map.entry(key).or_insert(0);
         if *entry >= self.max_calls_per_pulse {
             return MiddlewareDecision::Deny {
                 status_code: 429,

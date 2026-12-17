@@ -196,39 +196,67 @@ impl<T> NodeletHost for T where
 {
 }
 
-/// Validate an outbound HTTPS URL strictly (TLS mandatory, zero private-IP SSRF literals).
+/// Validate an outbound HTTPS URL strictly (TLS port 443 mandatory, zero private/SSRF literals).
 pub fn validate_https_egress_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
+    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(
+            "egress URL must not contain whitespace or control bytes (DENY on miss)".to_string(),
+        );
+    }
     if !trimmed.starts_with("https://") {
         return Err("egress URL must use https:// scheme (DENY on miss)".to_string());
     }
     let after_scheme = &trimmed["https://".len()..];
-    if after_scheme.is_empty() || after_scheme.contains('@') {
+    if after_scheme.is_empty() {
+        return Err("egress URL must not contain empty host (DENY on miss)".to_string());
+    }
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
         return Err(
-            "egress URL must not contain userinfo or empty host (DENY on miss)".to_string(),
+            "egress URL must not contain userinfo, backslash or empty host (DENY on miss)"
+                .to_string(),
         );
     }
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim();
-    if authority.is_empty() {
-        return Err("egress URL missing host authority (DENY on miss)".to_string());
-    }
-    let host_only = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed
-            .split(']')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
+    let (host_only, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some(close_idx) = rest.find(']') else {
+            return Err("egress URL has unclosed IPv6 bracket (DENY on miss)".to_string());
+        };
+        let host_part = &rest[..close_idx];
+        let trailing = &rest[close_idx + 1..];
+        let port = if trailing.is_empty() {
+            None
+        } else if let Some(p) = trailing.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err(
+                "egress URL has malformed IPv6 authority suffix (DENY on miss)".to_string(),
+            );
+        };
+        if host_part.contains('%') || host_part.is_empty() {
+            return Err("egress URL contains invalid IPv6 host literal (DENY on miss)".to_string());
+        }
+        if host_part.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err("egress URL bracketed host is not valid IPv6 (DENY on miss)".to_string());
+        }
+        (host_part.to_ascii_lowercase(), port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        if p.contains(':') {
+            return Err(
+                "egress URL has unbracketed IPv6 or extra colon (DENY on miss)".to_string(),
+            );
+        }
+        (h.to_ascii_lowercase(), Some(p))
     } else {
-        authority
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
+        (authority.to_ascii_lowercase(), None)
     };
+    if let Some(port_str) = port_opt {
+        if port_str != "443" {
+            return Err(format!(
+                "egress URL port '{port_str}' denied; only port 443 allowed (DENY on miss)"
+            ));
+        }
+    }
     if is_forbidden_ssrf_host(&host_only) {
         return Err(format!(
             "egress host '{host_only}' blocked by SSRF boundary (DENY on miss)"
@@ -237,48 +265,102 @@ pub fn validate_https_egress_url(url: &str) -> Result<String, String> {
     Ok(host_only)
 }
 
-fn is_forbidden_ssrf_host(host: &str) -> bool {
-    if host.is_empty()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host == "::1"
-        || host == "::"
-        || host.starts_with("fc")
-        || host.starts_with("fd")
-        || host.starts_with("fe80")
+fn is_forbidden_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _] = v4.octets();
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (18..=19).contains(&b))
+        || a >= 240
+}
+
+fn is_forbidden_ipv6(v6: std::net::Ipv6Addr) -> bool {
+    let segs = v6.segments();
+    let s0 = segs[0];
+    if v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || (s0 & 0xfe00) == 0xfc00
+        || (s0 & 0xffc0) == 0xfe80
+        || (s0 & 0xffc0) == 0xfec0
+        || (s0 == 0x2001 && segs[1] == 0x0db8)
     {
         return true;
     }
-    if let Some(octets) = parse_ipv4(host) {
-        let [a, b, _, _] = octets;
-        return a == 0
-            || a == 10
-            || a == 127
-            || (a == 100 && (64..=127).contains(&b))
-            || (a == 169 && b == 254)
-            || (a == 172 && (16..=31).contains(&b))
-            || (a == 192 && b == 168);
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_forbidden_ipv4(v4);
+    }
+    if let Some(v4) = v6.to_ipv4() {
+        return is_forbidden_ipv4(v4);
+    }
+    // NAT64 well-known prefix 64:ff9b::/96 embedding an IPv4 address in segments 6..8.
+    if s0 == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+        let [a, b] = segs[6].to_be_bytes();
+        let [c, d] = segs[7].to_be_bytes();
+        return is_forbidden_ipv4(std::net::Ipv4Addr::new(a, b, c, d));
     }
     false
 }
 
-fn parse_ipv4(host: &str) -> Option<[u8; 4]> {
-    let mut parts = host.split('.');
-    let mut out = [0u8; 4];
-    for slot in &mut out {
-        let seg = parts.next()?;
-        *slot = seg.parse::<u8>().ok()?;
+fn is_numeric_ipv4_label(label: &str) -> bool {
+    if label.is_empty() {
+        return false;
     }
-    if parts.next().is_some() {
-        return None;
+    if let Some(hex) = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
+        return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
     }
-    Some(out)
+    label.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Deterministic in-memory reference host implementing all six WIT host imports for
-/// standalone WASI execution, offline integration tests and consumer embedding.
+fn is_forbidden_ssrf_host(host: &str) -> bool {
+    if host.is_empty() {
+        return true;
+    }
+    let normalized = host.strip_suffix('.').unwrap_or(host);
+    if normalized.is_empty()
+        || normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".internal")
+        || normalized.ends_with(".home.arpa")
+    {
+        return true;
+    }
+    if let Ok(ip) = normalized.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => is_forbidden_ipv4(v4),
+            std::net::IpAddr::V6(v6) => is_forbidden_ipv6(v6),
+        };
+    }
+    // Reject alternate numeric IPv4 notations (decimal, hex, octal, shorthand) and numeric TLDs.
+    let labels: Vec<&str> = normalized.split('.').collect();
+    if labels.iter().any(|l| l.is_empty()) {
+        return true;
+    }
+    if labels.iter().all(|l| is_numeric_ipv4_label(l)) {
+        return true;
+    }
+    if labels.last().is_some_and(|l| is_numeric_ipv4_label(l)) {
+        return true;
+    }
+    false
+}
+
+/// Deterministic in-memory reference host implementing all six WIT host imports.
+///
+/// WARNING: Strictly for offline integration tests, standalone WASI demos and reference
+/// harness embedding. Do NOT use `ReferenceHost` in production; production embeddings MUST
+/// bind a real host implementing TLS/mTLS, ML-DSA-65, Biscuit v2 and OS seccomp isolation.
 #[derive(Clone, Debug)]
 pub struct ReferenceHost {
     hmac_keys: BTreeMap<String, Vec<u8>>,
@@ -416,7 +498,12 @@ impl HostTls for ReferenceHost {
                 }
                 true
             }
-            None => false,
+            None => {
+                return Err(
+                    "mTLS peer certificate SHA-256 pin is required in ReferenceHost (DENY on miss)"
+                        .to_string(),
+                );
+            }
         };
         Ok(TlsPeerIdentity {
             subject_dn: format!("CN=pinned-{}", &digest[..12]),

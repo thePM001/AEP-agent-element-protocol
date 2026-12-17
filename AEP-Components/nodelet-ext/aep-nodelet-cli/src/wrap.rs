@@ -511,7 +511,8 @@ pub fn execute_wrap(opts: &WrapOptions) -> Result<WrapSummary, CliError> {
     // Mount all quarantined tool specs into SidewaysAirlock for live CapabilityProjection + RFC 6962 receipt.
     let provider_specs = provider.tool_specs();
     let wrapped_tool_count = provider_specs.len();
-    let mut airlock = SidewaysAirlock::new(aep_nodelet_ext::EchoVerbHandler);
+    let mut airlock =
+        SidewaysAirlock::new_without_lease_for_local_demo(aep_nodelet_ext::EchoVerbHandler);
     for spec in &provider_specs {
         let mut def = ToolDefinition::new(
             spec.verb.clone(),
@@ -560,7 +561,12 @@ pub fn execute_wrap(opts: &WrapOptions) -> Result<WrapSummary, CliError> {
         .map_err(|e| CliError::Validation(e.to_string()))?;
 
     let payload_str = outcome.payload.to_canonical_string();
-    let inert_data_wrapped = outcome.wrap_output_as_inert;
+    let inert_data_wrapped = outcome.wrap_output_as_inert
+        || outcome
+            .payload
+            .get("__aep_inert_data")
+            .and_then(JsonValue::as_bool)
+            == Some(true);
     let pam_single_call_injected = payload_str.contains("ocap-pam-");
 
     let mut ledger = aep_nodelet_ext::EvidenceLedger::new();
