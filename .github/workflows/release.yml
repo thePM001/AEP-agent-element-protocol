@@ -67,7 +67,13 @@ jobs:
             -p aep-ucm \
             -p aep-caw \
             -p aep-caw-init \
+            -p aep-scanners \
             -p aep-tla-verify
+          cargo build --release \
+            --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml \
+            --target-dir rust/target \
+            --bin aep-nodelet
+          rm -f AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.lock
 
       - name: package release tarball
         env:
@@ -75,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/bin
-          for bin in aep-base-node aep-lattice-log aep-lattice-memory aep-ucb aep-ucb-validate aep-ucm aep-caw aep-caw-init aep-tla-verify; do
+          for bin in aep-base-node aep-lattice-log aep-lattice-memory aep-ucb aep-ucb-validate aep-ucm aep-caw aep-caw-init aep-scanners aep-nodelet aep-tla-verify; do
             cp "rust/target/release/${bin}" "dist/bin/${bin}"
           done
           cp LICENSE NOTICE SECURITY.md THREAT_MODEL.md PUBLIC_CLAIMS.md CHANGELOG.md dist/

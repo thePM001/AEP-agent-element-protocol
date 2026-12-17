@@ -98,6 +98,9 @@ pub enum Command {
         lang: LangArg,
         #[arg(long, default_value = ".")]
         out: PathBuf,
+        /// Optional path to a local AEP checkout for offline path/file dependency wiring.
+        #[arg(long)]
+        aep_repo: Option<PathBuf>,
     },
     /// Validate a nodelet project and optionally watch/reload on source changes.
     Dev {
@@ -360,18 +363,26 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             namespace,
             lang,
             out,
+            aep_repo,
         } => {
             let sl = match lang {
                 LangArg::Rust => scaffold::ScaffoldLang::Rust,
                 LangArg::Ts => scaffold::ScaffoldLang::TypeScript,
             };
-            let rep = scaffold::scaffold_project(&name, &namespace, sl, &out)?;
+            let rep = scaffold::scaffold_project_with_repo(
+                &name,
+                &namespace,
+                sl,
+                &out,
+                aep_repo.as_deref(),
+            )?;
             Ok(serde_json::to_string_pretty(&serde_json::json!({
                 "ok": true,
                 "project_dir": rep.project_dir,
                 "namespace": rep.namespace,
                 "extension_id": rep.extension_id,
                 "files_written": rep.files_written,
+                "aep_repo_resolved": rep.aep_repo_resolved,
             }))?)
         }
         Command::Dev {

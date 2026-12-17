@@ -4,7 +4,7 @@
 //! Read-state verb: `query_readonly` (strictly SELECT-only, zero DML/DDL, zero multi-statement `;`).
 //! Approval-state verb: `execute_parameterized` (requires explicit `approve` state and `$1` binding).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use aep_starter_sdk::{
     dispatch_starter_call, evaluate_action_code, StarterCallOutcome, StarterCallRequest,
@@ -84,7 +84,9 @@ pub fn dispatch_postgres(req: &StarterCallRequest<'_>) -> StarterCallOutcome {
     })
 }
 
-pub fn evaluate(code: i32) -> i32 {
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn evaluate(code: i32) -> i32 {
     evaluate_action_code(&POSTGRES_SPEC, code)
 }
 

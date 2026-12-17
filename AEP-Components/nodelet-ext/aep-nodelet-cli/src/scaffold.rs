@@ -22,6 +22,72 @@ pub struct ScaffoldReport {
     pub namespace: String,
     pub extension_id: String,
     pub files_written: Vec<PathBuf>,
+    pub aep_repo_resolved: Option<PathBuf>,
+}
+
+fn is_aep_repo_root(dir: &Path) -> bool {
+    dir.join("AEP-Components/nodelet-ext/Cargo.toml").is_file()
+        && dir
+            .join("AEP-Components/nodelet-ext/aep-nodelet-macros/Cargo.toml")
+            .is_file()
+}
+
+fn find_aep_repo_ancestor(start: &Path) -> Option<PathBuf> {
+    for ancestor in start.ancestors() {
+        if is_aep_repo_root(ancestor) {
+            return Some(
+                ancestor
+                    .canonicalize()
+                    .unwrap_or_else(|_| ancestor.to_path_buf()),
+            );
+        }
+    }
+    None
+}
+
+fn resolve_aep_repo(explicit: Option<&Path>, out_dir: &Path) -> Result<Option<PathBuf>, CliError> {
+    if let Some(raw) = explicit {
+        let candidate = fs::canonicalize(raw).unwrap_or_else(|_| raw.to_path_buf());
+        if !is_aep_repo_root(&candidate) {
+            return Err(CliError::Validation(format!(
+                "--aep-repo '{}' does not contain AEP-Components/nodelet-ext/Cargo.toml and aep-nodelet-macros/Cargo.toml (DENY on miss)",
+                raw.display()
+            )));
+        }
+        return Ok(Some(candidate));
+    }
+    let cwd = std::env::current_dir().ok();
+    let abs_out = if out_dir.is_absolute() {
+        Some(fs::canonicalize(out_dir).unwrap_or_else(|_| out_dir.to_path_buf()))
+    } else {
+        cwd.as_ref().map(|c| {
+            let joined = c.join(out_dir);
+            fs::canonicalize(&joined).unwrap_or(joined)
+        })
+    };
+    if let Some(ref start) = abs_out {
+        if let Some(found) = find_aep_repo_ancestor(start) {
+            return Ok(Some(found));
+        }
+    }
+    if let Some(ref start) = cwd {
+        if let Some(found) = find_aep_repo_ancestor(start) {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+fn escape_toml_basic(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Scaffold a fresh <= 15-line governed Base Nodelet project under `out_dir/<name>`.
@@ -30,6 +96,19 @@ pub fn scaffold_project(
     namespace: &str,
     lang: ScaffoldLang,
     out_dir: &Path,
+) -> Result<ScaffoldReport, CliError> {
+    scaffold_project_with_repo(name, namespace, lang, out_dir, None)
+}
+
+/// Scaffold a fresh <= 15-line governed Base Nodelet project under `out_dir/<name>`,
+/// binding local `path` (Rust) or `file:` (TypeScript) dependencies when an AEP checkout
+/// is supplied via `aep_repo` or auto-detected from an enclosing directory.
+pub fn scaffold_project_with_repo(
+    name: &str,
+    namespace: &str,
+    lang: ScaffoldLang,
+    out_dir: &Path,
+    aep_repo: Option<&Path>,
 ) -> Result<ScaffoldReport, CliError> {
     validate_third_party_namespace(namespace).map_err(|e| CliError::Validation(e.to_string()))?;
     if name.len() < 3
@@ -42,6 +121,7 @@ pub fn scaffold_project(
             "project name '{name}' must be 3..=64 lowercase ASCII letters, digits or hyphens"
         )));
     }
+    let aep_repo_resolved = resolve_aep_repo(aep_repo, out_dir)?;
 
     let project_dir = out_dir.join(name);
     fs::create_dir_all(project_dir.join("src"))?;
@@ -73,16 +153,33 @@ pub fn scaffold_project(
     match lang {
         ScaffoldLang::Rust => {
             let cargo_path = project_dir.join("Cargo.toml");
+            let deps_block = match aep_repo_resolved.as_deref() {
+                Some(root) => {
+                    let ext_path = escape_toml_basic(
+                        &root.join("AEP-Components/nodelet-ext").to_string_lossy(),
+                    );
+                    let macros_path = escape_toml_basic(
+                        &root
+                            .join("AEP-Components/nodelet-ext/aep-nodelet-macros")
+                            .to_string_lossy(),
+                    );
+                    format!(
+                        "aep-nodelet-ext = {{ version = \"0.1.0\", path = \"{ext_path}\" }}\naep-nodelet-macros = {{ version = \"0.1.0\", path = \"{macros_path}\" }}"
+                    )
+                }
+                None => "aep-nodelet-ext = \"0.1.0\"\naep-nodelet-macros = \"0.1.0\"".to_string(),
+            };
             let cargo_toml = format!(
-                r#"[package]
+                r#"[workspace]
+
+[package]
 name = "{name}"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
-aep-nodelet-ext = "0.1.0"
-aep-nodelet-macros = "0.1.0"
+{deps_block}
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -117,6 +214,13 @@ nodelet_main!("{namespace}", tools: [greet_tool_registration()]);
         }
         ScaffoldLang::TypeScript => {
             let pkg_path = project_dir.join("package.json");
+            let ts_dep_spec = aep_repo_resolved
+                .as_deref()
+                .map(|root| root.join("AEP-Components/nodelet-ext/packages/aep-nodelet-ts"))
+                .filter(|p| p.join("package.json").is_file())
+                .map(|p| format!("file:{}", p.to_string_lossy()))
+                .unwrap_or_else(|| "^2.9.0".to_string());
+            let ts_dep_json = serde_json::to_string(&ts_dep_spec)?;
             let pkg_json = format!(
                 r#"{{
   "name": "@ext/{name}",
@@ -124,7 +228,7 @@ nodelet_main!("{namespace}", tools: [greet_tool_registration()]);
   "license": "Apache-2.0",
   "type": "module",
   "dependencies": {{
-    "@aep/nodelet": "^2.9.0"
+    "@aep/nodelet": {ts_dep_json}
   }}
 }}
 "#
@@ -154,6 +258,7 @@ export const nodelet = createNodelet("{namespace}")
         namespace: namespace.to_string(),
         extension_id: name.to_string(),
         files_written,
+        aep_repo_resolved,
     })
 }
 

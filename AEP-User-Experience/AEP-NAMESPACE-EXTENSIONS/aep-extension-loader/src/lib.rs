@@ -685,4 +685,130 @@ mod tests {
             Err(ExtensionError::InvalidManifest(_))
         ));
     }
+
+    struct StarterBuildGuard {
+        target_dir: PathBuf,
+        locks_to_remove: Vec<PathBuf>,
+    }
+
+    impl Drop for StarterBuildGuard {
+        fn drop(&mut self) {
+            for lock in &self.locks_to_remove {
+                let _ = std::fs::remove_file(lock);
+            }
+            let _ = std::fs::remove_dir_all(&self.target_dir);
+        }
+    }
+
+    #[test]
+    fn all_six_signed_starter_packs_compile_load_and_evaluate_within_bounds() {
+        let starters = [
+            ("com-aep-starter-hubspot", "com_aep_starter_hubspot", 401),
+            ("com-aep-starter-odoo", "com_aep_starter_odoo", 411),
+            ("com-aep-starter-slack", "com_aep_starter_slack", 421),
+            ("com-aep-starter-github", "com_aep_starter_github", 431),
+            ("com-aep-starter-stripe", "com_aep_starter_stripe", 441),
+            ("com-aep-starter-postgres", "com_aep_starter_postgres", 451),
+        ];
+        let starters_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../starters");
+        let target_dir =
+            std::env::temp_dir().join(format!("aep-ext-starters-wasm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target_dir);
+        let mut guard = StarterBuildGuard {
+            target_dir: target_dir.clone(),
+            locks_to_remove: Vec::new(),
+        };
+        let sdk_lock = starters_root.join("aep-starter-sdk/Cargo.lock");
+        if !sdk_lock.exists() {
+            guard.locks_to_remove.push(sdk_lock);
+        }
+
+        for (dir_name, wasm_stem, declared_code) in starters {
+            let crate_dir = starters_root.join(dir_name);
+            let lock_path = crate_dir.join("Cargo.lock");
+            if !lock_path.exists() {
+                guard.locks_to_remove.push(lock_path);
+            }
+            let status = Command::new("cargo")
+                .args([
+                    "build",
+                    "--offline",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                    "--release",
+                    "--manifest-path",
+                ])
+                .arg(crate_dir.join("Cargo.toml"))
+                .env("CARGO_TARGET_DIR", &target_dir)
+                .status();
+            let Ok(exit) = status else {
+                panic!("failed to invoke cargo for starter {dir_name}");
+            };
+            assert!(exit.success(), "starter {dir_name} wasm build must succeed");
+
+            let wasm_path = target_dir
+                .join("wasm32-unknown-unknown/release")
+                .join(format!("{wasm_stem}.wasm"));
+            let Ok(wasm_bytes) = std::fs::read(&wasm_path) else {
+                panic!("compiled starter wasm missing at {}", wasm_path.display());
+            };
+            assert!(
+                wasm_bytes.len() < 4 * 1024 * 1024,
+                "starter {dir_name} wasm exceeded 4 MiB"
+            );
+
+            let Ok(raw_manifest) = std::fs::read_to_string(crate_dir.join("extension.gaplune"))
+            else {
+                panic!("starter {dir_name} extension.gaplune must be readable");
+            };
+            let Ok(unsigned) = ExtensionManifest::parse_gaplune(&raw_manifest) else {
+                panic!("starter {dir_name} extension.gaplune must parse cleanly");
+            };
+            assert_eq!(unsigned.kind, EXTENSION_KIND_NODELET);
+
+            let signer = generate_sign_keypair();
+            let mut registry = TrustedSignerRegistry::new();
+            registry.register_signer(&unsigned.signer_id, signer.public.clone());
+            let loader = WasmExtensionLoader::new(registry);
+
+            assert!(matches!(
+                loader.load_and_verify(&unsigned, &wasm_bytes),
+                Err(ExtensionError::UnsignedExtension(_))
+            ));
+
+            let mut signed = unsigned;
+            let Ok(()) = sign_extension_manifest(&mut signed, &wasm_bytes, &signer) else {
+                panic!("ML-DSA-65 signing failed for starter {dir_name}");
+            };
+            let Ok(ext) = loader.load_and_verify(&signed, &wasm_bytes) else {
+                panic!("signed starter {dir_name} failed to load");
+            };
+
+            let Ok(allow_res) = ext.evaluate_verb(declared_code) else {
+                panic!("evaluate_verb({declared_code}) failed for starter {dir_name}");
+            };
+            assert!(allow_res.ok, "starter {dir_name} evaluate must succeed");
+            assert_eq!(allow_res.output, 1, "starter {dir_name} declared code");
+            assert!(allow_res.fuel_consumed > 0);
+
+            let Ok(len_probe) = ext.evaluate_verb(13) else {
+                panic!("evaluate_verb(13) failed for starter {dir_name}");
+            };
+            assert_eq!(len_probe.output, 1, "starter {dir_name} verb-length probe");
+
+            let Ok(deny_res) = ext.evaluate_verb(999) else {
+                panic!("evaluate_verb(999) failed for starter {dir_name}");
+            };
+            assert_eq!(deny_res.output, 0, "starter {dir_name} unknown code");
+
+            let mut tampered = wasm_bytes.clone();
+            if let Some(first) = tampered.first_mut() {
+                *first ^= 0xff;
+            }
+            assert!(matches!(
+                loader.load_and_verify(&signed, &tampered),
+                Err(ExtensionError::HashMismatch { .. })
+            ));
+        }
+    }
 }

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   AdmitWallMiddleware,
@@ -10,12 +11,15 @@ import {
   RateLimitMiddleware,
   ResourcesAsToolsTransform,
   SanitizeMiddleware,
+  StdioLeafKernelDock,
   ToolTransform,
   VisibilityTransform,
   createNodelet,
 } from "../src/index.js";
 
 const VALID_SHA = "a".repeat(64);
+const LIVE_DOCK_BIN = process.env["AEP_NODELET_EXT_BIN"] ?? "";
+const HAS_LIVE_DOCK_BIN = LIVE_DOCK_BIN.length > 0 && existsSync(LIVE_DOCK_BIN);
 
 describe("@aep/nodelet host-side fluent TypeScript SDK", () => {
   it("authors a governed hello-world nodelet in <= 15 lines with URI resources and prompts", () => {
@@ -341,4 +345,69 @@ describe("@aep/nodelet host-side fluent TypeScript SDK", () => {
     });
     expect(limited.statusCode).toBe(429);
   });
+
+  it.skipIf(!HAS_LIVE_DOCK_BIN)(
+    "roundtrips JSON-RPC frames over StdioLeafKernelDock against compiled aep-nodelet-ext",
+    () => {
+      const dock = new StdioLeafKernelDock(LIVE_DOCK_BIN);
+
+      const initResp = dock.send({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {},
+      });
+      expect(initResp.error).toBeUndefined();
+      expect(initResp.result?.["protocolVersion"]).toBe("2025-03-26");
+      const serverInfo = initResp.result?.["serverInfo"] as Record<string, unknown> | undefined;
+      expect(serverInfo?.["name"]).toBe("aep-nodelet-ext");
+      expect(serverInfo?.["license"]).toBe("Apache-2.0");
+      const attestation = initResp.result?.["attestation"] as Record<string, unknown> | undefined;
+      expect(attestation?.["verified"]).toBe(true);
+
+      const listResp = dock.send({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list",
+        params: {},
+      });
+      expect(listResp.error).toBeUndefined();
+      expect(listResp.result?.["cache_mode"]).toBe("caching_meta_router");
+      const tools = listResp.result?.["tools"] as Array<Record<string, unknown>> | undefined;
+      const toolNames = (tools ?? []).map((t) => String(t["name"] ?? ""));
+      expect(toolNames).toContain("aep_list_active_verbs");
+      expect(toolNames).toContain("aep_invoke_verb");
+
+      const pingResp = dock.send({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "ext:org.aep.nodelet.health:ping", arguments: {} },
+      });
+      expect(pingResp.error).toBeUndefined();
+      const aepMeta = pingResp.result?.["_aep"] as Record<string, unknown> | undefined;
+      const receipt = aepMeta?.["receipt"] as Record<string, unknown> | undefined;
+      expect(String(receipt?.["merkle_root_hex"] ?? "")).toMatch(/^[0-9a-f]{64}$/);
+      const structured = pingResp.result?.["structuredContent"] as
+        | Record<string, unknown>
+        | undefined;
+      expect(structured?.["verb"]).toBe("ext:org.aep.nodelet.health:ping");
+
+      const unprojectedResp = dock.send({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "ext:org.aep.nodelet.health:not_projected", arguments: {} },
+      });
+      expect(unprojectedResp.error?.code).toBe(-32004);
+
+      const badMethodResp = dock.send({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "unknown/method",
+        params: {},
+      });
+      expect(badMethodResp.error?.code).toBe(-32601);
+    },
+  );
 });

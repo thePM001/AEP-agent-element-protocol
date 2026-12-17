@@ -152,11 +152,11 @@ const gapManifest = emitDeclarativeGapManifest({
 
 ### Step-by-Step Guide: aep-nodelet Developer CLI
 
-Build the CLI from the repository root with cargo build --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --bin aep-nodelet (or use /usr/local/bin/aep-nodelet and /usr/local/bin/aep-scanners pre-baked into the AEP 2.9 Docker image). All ten subcommands:
+Build the CLI from the repository root with the standalone manifest under AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml (or use /usr/local/bin/aep-nodelet and /usr/local/bin/aep-scanners from the AEP 2.9 Docker image or tagged GitHub release tarballs). All ten subcommands:
 
 | Command | Purpose | Key flags |
 |---------|---------|-----------|
-| aep-nodelet new | Scaffold a governed reverse-domain Rust or TypeScript Base Nodelet project | --namespace, --lang rust/ts, --out |
+| aep-nodelet new | Scaffold a governed reverse-domain Rust or TypeScript Base Nodelet project with optional local checkout wiring | --namespace, --lang rust/ts, --out, --aep-repo |
 | aep-nodelet dev | Validate a nodelet project and optionally poll/reload on source changes | --path, --reload, --max-cycles, --poll-ms |
 | aep-nodelet inspect | Inspect a .wasm binary, extension.gaplune manifest or directory with static AI-safety audit | --source-dir, --output json/sarif, --sarif-out, --scanners-bin |
 | aep-nodelet sign | Run default DENY-on-miss pre-sign static AI-safety audit then sign with FIPS 204 ML-DSA-65 | --manifest, --wasm, --out, --pubkey-out, --source-dir, --fail-on hard/soft/none, --sarif-out, --scanners-bin |
@@ -170,9 +170,9 @@ Build the CLI from the repository root with cargo build --manifest-path AEP-Comp
 End-to-end CLI workflow:
 
 ```bash
-# 1. Scaffold a Rust or TypeScript nodelet project
-aep-nodelet new text-tools --namespace com.acme.texttools --lang rust --out ./work
-aep-nodelet new text-tools-ts --namespace com.acme.texttoolsts --lang ts --out ./work
+# 1. Scaffold a Rust or TypeScript nodelet project (auto-detects local checkout or accepts --aep-repo . for offline builds)
+aep-nodelet new text-tools --namespace com.acme.texttools --lang rust --out ./work --aep-repo .
+aep-nodelet new text-tools-ts --namespace com.acme.texttoolsts --lang ts --out ./work --aep-repo .
 
 # 2. Validate and watch during development
 aep-nodelet dev --path ./work/text-tools --reload --max-cycles 2 --poll-ms 50
@@ -344,8 +344,12 @@ cargo build --release --target wasm32-wasip2 \
   --manifest-path AEP-Components/nodelet-ext/Cargo.toml \
   --bin aep-nodelet-ext
 
-# TypeScript @aep/nodelet SDK tests
-npx vitest run AEP-Components/nodelet-ext/packages/aep-nodelet-ts
+# TypeScript @aep/nodelet SDK tests (export AEP_NODELET_EXT_BIN to also run the live StdioLeafKernelDock test)
+cargo build --manifest-path AEP-Components/nodelet-ext/Cargo.toml --bin aep-nodelet-ext
+AEP_NODELET_EXT_BIN=./rust/target/debug/aep-nodelet-ext npx vitest run AEP-Components/nodelet-ext/packages/aep-nodelet-ts
+
+# Verify all six official starter packs compile, sign and load through aep-extension-loader
+cargo test -p aep-extension-loader
 
 # Build aep-scanners and run static AI-safety audit against reference 3rd-party extension
 cargo build -p aep-scanners --bin aep-scanners

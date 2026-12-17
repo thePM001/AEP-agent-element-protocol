@@ -4,7 +4,7 @@
 //! Read-state verbs: `list_contacts`, `get_deal`.
 //! Write-state verb: `create_contact_note` (refused with JSON-RPC `-32004` in `read` state).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use aep_starter_sdk::{
     dispatch_starter_call, evaluate_action_code, StarterCallOutcome, StarterCallRequest,
@@ -65,7 +65,9 @@ pub fn dispatch_hubspot(req: &StarterCallRequest<'_>) -> StarterCallOutcome {
     })
 }
 
-pub fn evaluate(code: i32) -> i32 {
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn evaluate(code: i32) -> i32 {
     evaluate_action_code(&HUBSPOT_SPEC, code)
 }
 

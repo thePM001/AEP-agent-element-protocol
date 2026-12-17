@@ -16,13 +16,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo/ ./.cargo/
 # Cargo loads every workspace member before it builds one package, so the
-# builder needs every member tree: AEP-Base-Node, AEP-Components, the CAW crates
-# and the end to end example. aep-admit embeds AEP-Policy-System/reference/writing.gap
+# builder needs every member tree: AEP-Base-Node, AEP-Components, the CAW crates,
+# AEP-Workspaces, AEP-COSHELL-BASIC, extension loader, FA connectors and the
+# end to end example. aep-admit embeds AEP-Policy-System/reference/writing.gap
 # at compile time.
 COPY AEP-Base-Node ./AEP-Base-Node
 COPY AEP-Components ./AEP-Components
 COPY AEP-Policy-System ./AEP-Policy-System
 COPY AEP-CAWs-RustGvisor ./AEP-CAWs-RustGvisor
+COPY AEP-Workspaces ./AEP-Workspaces
+COPY AEP-COSHELL-BASIC ./AEP-COSHELL-BASIC
+COPY AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS ./AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS
+COPY AEP-User-Experience/AEP-FA-CONNECTORS ./AEP-User-Experience/AEP-FA-CONNECTORS
 COPY AEP-User-Experience/examples/end-to-end-run/Cargo.toml ./AEP-User-Experience/examples/end-to-end-run/Cargo.toml
 COPY AEP-User-Experience/examples/end-to-end-run/src ./AEP-User-Experience/examples/end-to-end-run/src
 RUN cargo build --release --locked -p aep-base-node -p aep-lattice-memory -p aep-ucb -p aep-ucm \

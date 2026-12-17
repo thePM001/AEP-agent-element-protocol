@@ -24,7 +24,7 @@ panic = "abort"
 strip = "symbols"
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

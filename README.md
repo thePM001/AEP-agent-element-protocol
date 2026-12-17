@@ -73,9 +73,9 @@ Key external capabilities:
 
 - **Dynamic capability projection and caching-client router**: tools/list intersects caller DID, tenant role, active workflow state and Biscuit v2 lease verbs to cut MCP schema overhead by over 80 %, returns deterministic JSON-RPC -32004 (aep.nodelet.verb_not_projected) on stale cached verbs and exposes a constant two-tool meta-router (aep_list_active_verbs and aep_invoke_verb) for clients lacking notifications/tools/list_changed.
 - **FastMCP-style authoring in Rust and TypeScript**: Build governed nodelets in 10 lines of safe Rust with aep-nodelet-macros (aep_tool, aep_resource, aep_prompt plus nodelet_main) or with the host-side @aep/nodelet TypeScript SDK (AEP-Components/nodelet-ext/packages/aep-nodelet-ts/), compose sub-nodelets via reverse-domain mount() with ordered middleware and publish signed 3rd-party WebAssembly packs under [AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md).
-- **Zero-rewrite legacy MCP quarantine and one-command Linux auto-wrap (aep-nodelet init and wrap)**: Auto-discover local Linux mcpServers configs (Claude Code, Cursor, Codex and open bots), write SHA-256 verified backups, infer minimal HTTPS egress allowlists, isolate unmodified stdio, Streamable-HTTP or container legacy MCP servers behind zero-host-filesystem and deny-by-default egress containment with SHA-256 catalog rug-pull pinning, rewrite configs atomically and roll back byte-exact via --rollback.
+- **Zero-rewrite legacy MCP quarantine and one-command Linux auto-wrap (aep-nodelet init and wrap)**: Auto-discover local Linux mcpServers configs (Claude Code, Cursor, Codex and open bots), write SHA-256 verified backups, infer minimal HTTPS egress allowlists, isolate unmodified stdio, Streamable-HTTP or container legacy MCP servers behind Linux unprivileged namespace or aep-caw containment with a persistent live stdio proxy, SHA-256 catalog rug-pull pinning, atomic config rewriting and byte-exact rollback.
 - **Native NLA Baseplate .nlab deployment and six official starter packs**: Package verified Base Nodelets into ML-DSA-65 signed NLA Baseplate .nlab bundles via aep-nodelet pack-nlab with plain-word SSRF-safe egress:<host> grants and Control Canvas Allow or Deny rows. Six Apache-2.0 zero-unsafe business-app starter packs (HubSpot, Odoo, Slack, GitHub, Stripe and Postgres under [AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md)) ship pre-configured with read-versus-write state separation and __aep_inert_data output wrapping.
-- **Standalone Linux systemd service, AgentMesh TLS and Docker-baked binaries**: Provision hardened non-root Linux systemd units with automatic local AgentMesh TLS enforcement for Streamable-HTTP deployments via aep-nodelet service install. Release aep-nodelet and aep-scanners binaries are also pre-baked directly into the AEP 2.9 Docker image ([Dockerfile](Dockerfile)).
+- **Standalone Linux systemd service, AgentMesh TLS, Docker and release archives**: Provision hardened non-root Linux systemd units with automatic local AgentMesh TLS enforcement for Streamable-HTTP deployments via aep-nodelet service install. Release aep-nodelet and aep-scanners binaries are baked into the AEP 2.9 Docker image ([Dockerfile](Dockerfile)) and packaged inside tagged GitHub release tarballs.
 - **Pre-sign static AI-safety auditing and SARIF 2.1.0**: aep-scanners repo-scan checks repositories across four linear-time pure-Rust static AI-safety packs (model, llmio, agent plus iac) with OASIS SARIF 2.1.0 output plus secret and PII redaction. aep-nodelet sign and aep-nodelet pack-nlab run this audit automatically as a DENY-on-miss gate before FIPS 204 ML-DSA-65 signing.
 
 Quick start:
@@ -89,8 +89,8 @@ cargo build --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.tom
 ./rust/target/debug/aep-nodelet init --dry-run
 ./rust/target/debug/aep-nodelet init --yes
 
-# Scaffold, inspect, test and pack a governed reverse-domain Base Nodelet into a signed Baseplate .nlab bundle
-./rust/target/debug/aep-nodelet new hello-tools --namespace com.acme.hello --out ./work
+# Scaffold (auto-detects local checkout or pass --aep-repo . for offline builds), inspect and test
+./rust/target/debug/aep-nodelet new hello-tools --namespace com.acme.hello --out ./work --aep-repo .
 ./rust/target/debug/aep-nodelet inspect ./work/hello-tools --output sarif
 ./rust/target/debug/aep-nodelet test-inject --namespace com.acme.hello
 

@@ -272,6 +272,79 @@ jobs:
           CARGO_TARGET_WASM32_WASIP2_RUNNER: wasmtime
         run: cargo test -p aep-lattice-memory-core --target wasm32-wasip2 --test golden
 
+  base-nodelets:
+    name: External Base Nodelets, starters, CLI, WASM targets and live TS dock
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/target
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: rustfmt,clippy
+          targets: wasm32-wasip2,wasm32-unknown-unknown
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: format check for standalone nodelet and starter crates
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path AEP-Components/nodelet-ext/Cargo.toml --all --check
+          cargo fmt --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --all --check
+          cargo fmt --manifest-path AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/examples/com-acme-text-tools/Cargo.toml --all --check
+          cargo fmt --manifest-path AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/starters/aep-starter-sdk/Cargo.toml --all --check
+          for starter in com-aep-starter-hubspot com-aep-starter-github com-aep-starter-odoo com-aep-starter-postgres com-aep-starter-slack com-aep-starter-stripe; do
+            cargo fmt --manifest-path "AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/starters/${starter}/Cargo.toml" --all --check
+          done
+      - name: test, clippy and build aep-nodelet-ext (native and wasm32-wasip2 < 256000 bytes)
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path AEP-Components/nodelet-ext/Cargo.toml --workspace
+          cargo clippy --manifest-path AEP-Components/nodelet-ext/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo build --manifest-path AEP-Components/nodelet-ext/Cargo.toml --bin aep-nodelet-ext
+          cargo build --release --target wasm32-wasip2 --manifest-path AEP-Components/nodelet-ext/Cargo.toml --bin aep-nodelet-ext
+          wasm_bytes="$(stat -c%s rust/target/wasm32-wasip2/release/aep-nodelet-ext.wasm)"
+          echo "aep-nodelet-ext.wasm size=${wasm_bytes} bytes"
+          test "$wasm_bytes" -lt 256000
+      - name: test and build example and all 6 official starter packs
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/examples/com-acme-text-tools/Cargo.toml
+          cargo build --release --target wasm32-unknown-unknown --manifest-path AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/examples/com-acme-text-tools/Cargo.toml
+          cargo test --manifest-path AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/starters/aep-starter-sdk/Cargo.toml
+          cargo clippy --manifest-path AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/starters/aep-starter-sdk/Cargo.toml --all-targets -- -D warnings
+          for starter in com-aep-starter-hubspot com-aep-starter-github com-aep-starter-odoo com-aep-starter-postgres com-aep-starter-slack com-aep-starter-stripe; do
+            manifest="AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/starters/${starter}/Cargo.toml"
+            cargo test --manifest-path "$manifest"
+            cargo clippy --manifest-path "$manifest" --all-targets -- -D warnings
+            cargo build --release --target wasm32-unknown-unknown --manifest-path "$manifest"
+          done
+      - name: test aep-extension-loader and build aep-scanners
+        run: |
+          set -euo pipefail
+          cargo test --locked -p aep-extension-loader --all-targets
+          cargo build --locked -p aep-scanners --bin aep-scanners
+      - name: test and clippy aep-nodelet-cli with live scanners and WASM artifacts
+        env:
+          AEP_SCANNERS_BIN: ${{ github.workspace }}/rust/target/debug/aep-scanners
+          AEP_NODELET_WASIP2_WASM: ${{ github.workspace }}/rust/target/wasm32-wasip2/release/aep-nodelet-ext.wasm
+          AEP_ACME_TEXT_TOOLS_WASM: ${{ github.workspace }}/rust/target/wasm32-unknown-unknown/release/com_acme_text_tools.wasm
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml
+          cargo clippy --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --all-targets -- -D warnings
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+      - name: live TypeScript StdioLeafKernelDock integration test
+        env:
+          AEP_NODELET_EXT_BIN: ${{ github.workspace }}/rust/target/debug/aep-nodelet-ext
+        run: npx vitest run AEP-Components/nodelet-ext/packages/aep-nodelet-ts/tests/nodelet.test.ts
+
   lattice-memory-bench:
     name: Lattice Memory benches, dock latency with memory on against off and record cost
     runs-on: ubuntu-latest
