@@ -380,22 +380,7 @@ fn build_wrapped_entry(
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    let fname = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("config");
-    let tmp = path.with_file_name(format!(".{fname}.aep-tmp-{}", std::process::id()));
-    let mut f = fs::File::create(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, path)?;
-    Ok(())
+    crate::agentmesh_tls::write_atomic_bytes(path, bytes, 0o644)
 }
 
 fn write_verified_backup(

@@ -7,9 +7,9 @@
 #![forbid(unsafe_code)]
 
 pub use crate::agentmesh_tls::{
-    build_agentmesh_client_config, configured_trust_domain, load_validated_server_tls,
-    now_unix_secs, provision_agentmesh_tls, provision_agentmesh_tls_at, AgentMeshTlsPaths,
-    LoadedServerTls, AGENTMESH_CA_LIFETIME_SECS, AGENTMESH_SERVER_LIFETIME_SECS,
+    build_agentmesh_client_config, build_agentmesh_mtls_client_config, configured_trust_domain,
+    load_validated_server_tls, now_unix_secs, provision_agentmesh_tls, provision_agentmesh_tls_at,
+    AgentMeshTlsPaths, LoadedServerTls, AGENTMESH_CA_LIFETIME_SECS, AGENTMESH_SERVER_LIFETIME_SECS,
     DEFAULT_TRUST_DOMAIN,
 };
 
@@ -194,9 +194,11 @@ pub fn is_loopback_bind_addr(bind: &str) -> bool {
 fn validate_systemd_path(label: &str, path: &Path) -> Result<String, CliError> {
     let text = path.to_string_lossy();
     if text.is_empty()
-        || text
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | ';' | '`'))
+        || text.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '"' | '\'' | ';' | '`' | '%' | '$' | '\\' | '&' | '|')
+        })
     {
         return Err(CliError::Validation(format!(
             "{label} path '{}' contains characters disallowed in systemd directives",

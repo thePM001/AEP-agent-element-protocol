@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
-use wasmtime::{Config, Engine, Instance, Module, ResourceLimiter, Store};
+use wasmtime::{Engine, Instance, Module, ResourceLimiter, Store};
 use zeroize::Zeroize;
 
 pub const MANIFEST_SCHEMA_ID: &str = "gaplune.aep.extension.manifest.v1";
@@ -284,15 +284,35 @@ pub fn sign_pack_manifest(
     manifest.signer_public_key_hex = hex::encode(&keypair.public_bytes);
     manifest.validate_structure()?;
 
-    let seed_arr = ml_dsa::Seed::try_from(keypair.seed_bytes.as_slice())
+    let mut seed_arr = ml_dsa::Seed::try_from(keypair.seed_bytes.as_slice())
         .map_err(|_| PackError::InvalidSignature("invalid ML-DSA-65 seed length".into()))?;
     let sk: SigningKey<MlDsa65> = DsaKeyInit::new(&seed_arr);
+    seed_arr.as_mut_slice().zeroize();
     let transcript = manifest.canonical_transcript();
     let sig = sk
         .try_sign(&transcript)
         .map_err(|e| PackError::InvalidSignature(e.to_string()))?;
     manifest.signature_hex = hex::encode(sig.encode().as_slice());
     Ok(())
+}
+
+/// Produce a detached FIPS 204 ML-DSA-65 signature over a `wasm32-wasip2` guest binary.
+pub fn sign_wasip2_guest_bytes(
+    wasm_bytes: &[u8],
+    keypair: &EphemeralMldsaKeypair,
+) -> Result<Vec<u8>, PackError> {
+    let mut seed_arr = ml_dsa::Seed::try_from(keypair.seed_bytes.as_slice())
+        .map_err(|_| PackError::InvalidSignature("invalid ML-DSA-65 seed length".into()))?;
+    let sk: SigningKey<MlDsa65> = DsaKeyInit::new(&seed_arr);
+    seed_arr.as_mut_slice().zeroize();
+    let digest = Sha256::digest(wasm_bytes);
+    let mut msg = Vec::with_capacity(crate::wasm_runtime::WASIP2_SIGNATURE_DOMAIN.len() + 32);
+    msg.extend_from_slice(crate::wasm_runtime::WASIP2_SIGNATURE_DOMAIN);
+    msg.extend_from_slice(&digest);
+    let sig = sk
+        .try_sign(&msg)
+        .map_err(|e| PackError::InvalidSignature(e.to_string()))?;
+    Ok(sig.encode().as_slice().to_vec())
 }
 
 struct BoundedMemLimiter {
@@ -320,24 +340,28 @@ impl ResourceLimiter for BoundedMemLimiter {
     }
 }
 
-/// Verified reverse-domain 3rd-party WASM pack bound to Wasmtime fuel & 4 MiB memory caps.
+/// Verified reverse-domain 3rd-party WASM pack bound to Wasmtime fuel, epoch & 4 MiB memory caps.
 pub struct VerifiedPack {
     pub manifest: PackManifest,
-    wasm_bytes: Vec<u8>,
     engine: Engine,
+    module: Module,
 }
 
 impl VerifiedPack {
     pub fn evaluate_code(&self, code: i32) -> Result<i32, PackError> {
-        let module = Module::from_binary(&self.engine, &self.wasm_bytes)
-            .map_err(|e| PackError::SandboxViolation(e.to_string()))?;
         let max_bytes = (self.manifest.max_memory_pages as usize).saturating_mul(65_536);
         let mut store = Store::new(&self.engine, BoundedMemLimiter { max_bytes });
         store.limiter(|lim| lim);
         store
             .set_fuel(self.manifest.max_fuel)
             .map_err(|e| PackError::SandboxViolation(e.to_string()))?;
-        let instance = Instance::new(&mut store, &module, &[])
+        let ticks = self
+            .manifest
+            .timeout_ms
+            .clamp(10, MAX_TIMEOUT_2S)
+            .div_ceil(10);
+        store.set_epoch_deadline(ticks);
+        let instance = Instance::new(&mut store, &self.module, &[])
             .map_err(|e| PackError::SandboxViolation(e.to_string()))?;
         let func = instance
             .get_typed_func::<i32, i32>(&mut store, "evaluate")
@@ -415,15 +439,15 @@ impl PackRegistry {
         vk.verify(&transcript, &sig)
             .map_err(|_| PackError::InvalidSignature("ML-DSA-65 verification failed".into()))?;
 
-        let mut cfg = Config::new();
-        cfg.consume_fuel(true);
-        cfg.max_wasm_stack(256 * 1024);
-        let engine = Engine::new(&cfg).map_err(|e| PackError::SandboxViolation(e.to_string()))?;
+        let engine =
+            crate::wasm_runtime::shared_core_engine().map_err(PackError::SandboxViolation)?;
+        let module = Module::from_binary(&engine, wasm_bytes)
+            .map_err(|e| PackError::SandboxViolation(e.to_string()))?;
 
         Ok(VerifiedPack {
             manifest: manifest.clone(),
-            wasm_bytes: wasm_bytes.to_vec(),
             engine,
+            module,
         })
     }
 

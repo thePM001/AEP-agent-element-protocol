@@ -20,13 +20,14 @@ pub mod wrap_sandbox;
 pub use init::{
     execute_auto_wrap, rollback_from_backup, InitOptions, InitSummary, RollbackSummary,
 };
+pub use manifest::sign_wasip2_guest_bytes;
 pub use pack_nlab::{pack_nlab_bundle, PackNlabOptions, PackNlabReceipt};
 pub use service::{
-    build_agentmesh_client_config, install_systemd_service, load_validated_server_tls,
-    provision_agentmesh_tls, provision_agentmesh_tls_at, render_hardened_systemd_unit,
-    status_systemd_service, uninstall_systemd_service, validate_hardened_systemd_unit,
-    AgentMeshTlsPaths, ServiceInstallOptions, ServiceInstallSummary, ServiceStatusSummary,
-    ServiceUninstallSummary, SystemdHardeningReport,
+    build_agentmesh_client_config, build_agentmesh_mtls_client_config, install_systemd_service,
+    load_validated_server_tls, provision_agentmesh_tls, provision_agentmesh_tls_at,
+    render_hardened_systemd_unit, status_systemd_service, uninstall_systemd_service,
+    validate_hardened_systemd_unit, AgentMeshTlsPaths, ServiceInstallOptions,
+    ServiceInstallSummary, ServiceStatusSummary, ServiceUninstallSummary, SystemdHardeningReport,
 };
 pub use wasm_runtime::{
     execute_wasip2_guest_component, load_verified_wasm_artifact, Wasip2ExecutionResult,
@@ -229,9 +230,12 @@ pub enum Command {
         /// Initial workflow state projected by live --serve mode (default: read).
         #[arg(long, default_value = "read")]
         initial_state: String,
-        /// Refuse startup (DENY on miss) unless Linux kernel namespace or aep-caw isolation is active.
+        /// Enforce OS-level isolation (Linux namespaces or aep-caw); enabled by default (DENY on miss).
         #[arg(long, default_value_t = false)]
         require_os_isolation: bool,
+        /// Explicitly opt out of mandatory OS-level isolation for offline/unprivileged hosts.
+        #[arg(long, default_value_t = false)]
+        allow_process_isolation: bool,
         /// Optional path to an aep-caw gVisor binary used to contain the wrapped MCP child process.
         #[arg(long)]
         caw_bin: Option<PathBuf>,
@@ -529,6 +533,7 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             serve,
             initial_state,
             require_os_isolation,
+            allow_process_isolation,
             caw_bin,
             verify_catalog_per_call,
             max_requests,
@@ -555,6 +560,7 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
             let namespace = namespace.ok_or_else(|| {
                 CliError::Validation("wrap requires --namespace unless --auto is specified".into())
             })?;
+            let effective_require_os = require_os_isolation || !allow_process_isolation;
             if serve {
                 let cmd_bin = command.ok_or_else(|| {
                     CliError::Validation(
@@ -569,7 +575,7 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
                         args,
                         allow_egress,
                         initial_state,
-                        require_os_isolation,
+                        require_os_isolation: effective_require_os,
                         caw_bin,
                         verify_catalog_per_call,
                         max_requests,
@@ -591,7 +597,7 @@ pub fn execute_cli(cli: Cli) -> Result<String, CliError> {
                 probe_session,
                 test_escape,
                 fault_mode,
-                require_os_isolation,
+                require_os_isolation: effective_require_os,
                 caw_bin,
             })?;
             if !rep.ok {

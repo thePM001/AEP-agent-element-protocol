@@ -386,23 +386,25 @@ fn load_or_generate_key(
 ) -> Result<(SigningKey<MlDsa65>, Vec<u8>, ZeroizingSeed), CliError> {
     let seed_bytes = match key_path {
         Some(p) => {
-            let bytes = fs::read(p)?;
-            if bytes.len() != 32 {
+            crate::agentmesh_tls::verify_no_symlink_target(p)?;
+            let guarded = ZeroizingSeed(fs::read(p)?);
+            if guarded.0.len() != 32 {
                 return Err(CliError::Validation(format!(
                     "ML-DSA-65 publisher secret key must be 32 bytes, got {}",
-                    bytes.len()
+                    guarded.0.len()
                 )));
             }
-            ZeroizingSeed(bytes)
+            guarded
         }
         None => {
             let generated = SigningKey::<MlDsa65>::generate();
             ZeroizingSeed(DsaKeyExport::to_bytes(&generated).as_slice().to_vec())
         }
     };
-    let seed_arr = ml_dsa::Seed::try_from(seed_bytes.0.as_slice())
+    let mut seed_arr = ml_dsa::Seed::try_from(seed_bytes.0.as_slice())
         .map_err(|_| CliError::Validation("invalid 32-byte ML-DSA-65 seed".into()))?;
     let sk: SigningKey<MlDsa65> = DsaKeyInit::new(&seed_arr);
+    seed_arr.as_mut_slice().zeroize();
     let vk = sk.verifying_key();
     let pubkey_bytes = DsaKeyExport::to_bytes(&vk).as_slice().to_vec();
     Ok((sk, pubkey_bytes, seed_bytes))
@@ -533,15 +535,7 @@ fn write_octal(field: &mut [u8], val: u64) {
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    let tmp = path.with_extension("nlab-tmp");
-    fs::write(&tmp, data)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    crate::agentmesh_tls::write_atomic_bytes(path, data, 0o644)
 }
 
 #[cfg(test)]

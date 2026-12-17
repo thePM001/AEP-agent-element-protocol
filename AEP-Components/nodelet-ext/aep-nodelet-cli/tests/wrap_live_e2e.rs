@@ -315,13 +315,48 @@ fn init_rewrite_launches_live_persistent_mcp_stdio_proxy_end_to_end() {
     assert!(!read_text.contains("canary-live-proxy-secret"));
     assert!(read_text.contains("CLEAN"));
 
-    // 6. Transition to write state and invoke delete_record (triggering upstream rug-pull drift).
+    // 6. Client-callable aep/set_state is strictly forbidden (-32003, DENY on miss).
     let set_write = send_and_read_jsonrpc(
         &mut stdin,
         &mut reader,
         &serde_json::json!({"jsonrpc":"2.0","id":5,"method":"aep/set_state","params":{"state":"write"}}),
     );
-    assert_eq!(set_write["result"]["active_state"].as_str(), Some("write"));
+    assert_eq!(set_write["error"]["code"].as_i64(), Some(-32003));
+
+    // Relaunch with host-controlled --initial-state write to verify write projection and rug-pull drift.
+    drop(stdin);
+    let _ = child.wait();
+    let mut write_args = launch_args.clone();
+    write_args.push("--initial-state".to_string());
+    write_args.push("write".to_string());
+    let mut child = match Command::new(bin)
+        .env("AEP_QUARANTINE_CANARY_SECRET", "canary-live-proxy-secret")
+        .args(&write_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => panic!("failed to spawn write-state proxy: {e}"),
+    };
+    let mut stdin = match child.stdin.take() {
+        Some(s) => s,
+        None => panic!("missing write-state proxy stdin"),
+    };
+    let stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => panic!("missing write-state proxy stdout"),
+    };
+    let mut reader = BufReader::new(stdout);
+    let _ = send_and_read_jsonrpc(
+        &mut stdin,
+        &mut reader,
+        &serde_json::json!({
+            "jsonrpc":"2.0","id":100,"method":"initialize",
+            "params":{"capabilities":{"tools":{"listChanged":true}}}
+        }),
+    );
 
     let list_write = send_and_read_jsonrpc(
         &mut stdin,

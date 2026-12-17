@@ -13,18 +13,20 @@ use rcgen::{
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::parse_x509_certificate;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 const DAY_SECS: u64 = 24 * 3600;
 /// Local AgentMesh CA lifetime (365 days).
@@ -105,43 +107,132 @@ pub(crate) fn verify_no_symlink_target(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 #[cfg(unix)]
-pub(crate) fn write_secret_file(path: &Path, contents: &str, mode: u32) -> Result<(), CliError> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+pub(crate) fn unix_o_nofollow_flag() -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+        {
+            0o100_000
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+        {
+            0o400_000
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
+    {
+        0x0100
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd"
+    )))]
+    {
+        0
+    }
+}
+
+/// Read a bounded regular UTF-8 file without following symlinks (DENY on miss).
+pub(crate) fn read_string_nofollow(path: &Path, max_bytes: u64) -> Result<String, CliError> {
+    verify_no_symlink_target(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(CliError::Validation(format!(
+            "refusing non-regular file '{}' (DENY on miss)",
+            path.display()
+        )));
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow_flag());
+    }
+    let file = opts.open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes).read_to_end(&mut buf)?;
+    String::from_utf8(buf)
+        .map_err(|_| CliError::Validation(format!("file '{}' is not valid UTF-8", path.display())))
+}
+
+/// Atomically write bytes using `O_NOFOLLOW`, `create_new(true)` and an unpredictable temp name.
+pub(crate) fn write_atomic_bytes(path: &Path, contents: &[u8], mode: u32) -> Result<(), CliError> {
     verify_no_symlink_target(path)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
     }
-    let tmp = path.with_extension("tmp.new");
-    verify_no_symlink_target(&tmp)?;
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(mode)
-        .open(&tmp)?;
-    f.write_all(contents.as_bytes())?;
-    f.sync_all()?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("nodelet");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut nonce = [0u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let tmp = parent.join(format!(
+        ".{fname}.{}.{seq}.{}.tmp",
+        std::process::id(),
+        hex::encode(nonce)
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode).custom_flags(unix_o_nofollow_flag());
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+    }
+    let mut f = opts.open(&tmp)?;
+    if let Err(err) = f.write_all(contents).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     drop(f);
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
-    fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
-#[cfg(not(unix))]
-pub(crate) fn write_secret_file(path: &Path, contents: &str, _mode: u32) -> Result<(), CliError> {
-    verify_no_symlink_target(path)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    Ok(())
+pub(crate) fn write_secret_file(path: &Path, contents: &str, mode: u32) -> Result<(), CliError> {
+    write_atomic_bytes(path, contents.as_bytes(), mode)
 }
 
 #[cfg(unix)]
 fn verify_private_key_permissions(path: &Path) -> Result<(), CliError> {
     use std::os::unix::fs::PermissionsExt;
-    let meta = fs::metadata(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(CliError::Validation(format!(
+            "refusing symlink AgentMesh TLS private key '{}' (DENY on miss)",
+            path.display()
+        )));
+    }
     let mode = meta.permissions().mode() & 0o777;
     if (mode & 0o077) != 0 {
         return Err(CliError::Validation(format!(
@@ -288,11 +379,11 @@ pub fn provision_agentmesh_tls_at(
         .self_signed(&ca_key)
         .map_err(|e| CliError::Validation(format!("failed to self-sign AgentMesh CA: {e}")))?;
     let ca_cert_pem = ca_cert.pem();
-    let mut ca_key_pem = ca_key.serialize_pem();
+    let ca_key_pem = Zeroizing::new(ca_key.serialize_pem());
     write_secret_file(&ca_cert_path, &ca_cert_pem, 0o644)?;
     write_secret_file(&ca_bundle_path, &ca_cert_pem, 0o644)?;
     write_secret_file(&ca_key_path, &ca_key_pem, 0o600)?;
-    ca_key_pem.zeroize();
+    drop(ca_key_pem);
 
     let trust_domain = configured_trust_domain();
     let spiffe_uri = format!("spiffe://{trust_domain}/nodelet/{namespace}");
@@ -360,10 +451,47 @@ pub fn provision_agentmesh_tls_at(
         .signed_by(&ee_key, &ca_cert, &ca_key)
         .map_err(|e| CliError::Validation(format!("failed to sign AgentMesh server cert: {e}")))?;
     let leaf_cert_pem = leaf_cert.pem();
-    let mut leaf_key_pem = ee_key.serialize_pem();
+    let leaf_key_pem = Zeroizing::new(ee_key.serialize_pem());
     write_secret_file(&server_cert_path, &leaf_cert_pem, 0o644)?;
     write_secret_file(&server_key_path, &leaf_key_pem, 0o600)?;
-    leaf_key_pem.zeroize();
+    drop(leaf_key_pem);
+
+    // Also provision a local mTLS client certificate/key signed by the same AgentMesh CA.
+    let client_spiffe = format!("spiffe://{trust_domain}/client/{namespace}");
+    let client_key = KeyPair::generate().map_err(|e| {
+        CliError::Validation(format!("failed to generate AgentMesh client key: {e}"))
+    })?;
+    let mut client_params = CertificateParams::default();
+    client_params.serial_number = Some(random_positive_serial());
+    client_params.is_ca = IsCa::NoCa;
+    client_params.key_identifier_method = KeyIdMethod::Sha256;
+    client_params.use_authority_key_identifier_extension = true;
+    client_params.distinguished_name = DistinguishedName::new();
+    client_params
+        .distinguished_name
+        .push(DnType::CommonName, format!("client.{namespace}"));
+    client_params
+        .distinguished_name
+        .push(DnType::OrganizationName, "AEP AgentMesh");
+    client_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    client_params.subject_alt_names =
+        vec![SanType::URI(client_spiffe.as_str().try_into().map_err(
+            |e| CliError::Validation(format!("invalid client SPIFFE URI SAN: {e}")),
+        )?)];
+    apply_validity(&mut client_params, leaf_not_before, leaf_not_after);
+    let client_cert = client_params
+        .signed_by(&client_key, &ca_cert, &ca_key)
+        .map_err(|e| CliError::Validation(format!("failed to sign AgentMesh client cert: {e}")))?;
+    let client_cert_pem = client_cert.pem();
+    let client_key_pem = Zeroizing::new(client_key.serialize_pem());
+    write_secret_file(&tls_dir.join("nodelet-client.pem"), &client_cert_pem, 0o644)?;
+    write_secret_file(
+        &tls_dir.join("nodelet-client-key.pem"),
+        &client_key_pem,
+        0o600,
+    )?;
+    drop(client_key_pem);
 
     let parsed = parse_pem_certs(&leaf_cert_pem)?;
     let (nb, na, parsed_spiffe, fingerprint) = inspect_x509_leaf(parsed[0].as_ref(), true)?;
@@ -415,14 +543,13 @@ pub fn load_validated_server_tls(
 
     verify_private_key_permissions(&key_path)?;
 
-    let ca_pem = fs::read_to_string(&ca_path)?;
-    let cert_pem = fs::read_to_string(&cert_path)?;
-    let mut key_pem = fs::read_to_string(&key_path)?;
+    let ca_pem = read_string_nofollow(&ca_path, 256 * 1024)?;
+    let cert_pem = read_string_nofollow(&cert_path, 256 * 1024)?;
+    let key_pem = Zeroizing::new(read_string_nofollow(&key_path, 256 * 1024)?);
 
     let ca_certs = parse_pem_certs(&ca_pem)?;
     let (ca_nb, ca_na, _, _) = inspect_x509_leaf(ca_certs[0].as_ref(), false)?;
     if now_unix < ca_nb || now_unix > ca_na {
-        key_pem.zeroize();
         return Err(CliError::Validation(format!(
             "AgentMesh CA certificate at '{}' is expired or outside validity window ({ca_nb}..={ca_na}, now={now_unix})",
             ca_path.display()
@@ -433,14 +560,12 @@ pub fn load_validated_server_tls(
     let (leaf_nb, leaf_na, spiffe_opt, fingerprint) =
         inspect_x509_leaf(server_certs[0].as_ref(), true)?;
     if now_unix < leaf_nb || now_unix > leaf_na {
-        key_pem.zeroize();
         return Err(CliError::Validation(format!(
             "AgentMesh server certificate at '{}' is expired or outside validity window ({leaf_nb}..={leaf_na}, now={now_unix})",
             cert_path.display()
         )));
     }
     let Some(spiffe_uri) = spiffe_opt else {
-        key_pem.zeroize();
         return Err(CliError::Validation(format!(
             "AgentMesh server certificate at '{}' is missing mandatory spiffe:// URI SAN",
             cert_path.display()
@@ -455,18 +580,30 @@ pub fn load_validated_server_tls(
         .verify_signature(Some(parsed_ca.public_key()))
         .is_err()
     {
-        key_pem.zeroize();
         return Err(CliError::Validation(
             "AgentMesh server certificate signature does not chain to local ca.pem".to_string(),
         ));
     }
 
     let key_der = parse_pem_private_key(&key_pem)?;
-    key_pem.zeroize();
+    drop(key_pem);
 
+    let mut client_roots = RootCertStore::empty();
+    for cert in &ca_certs {
+        client_roots.add(cert.clone()).map_err(|e| {
+            CliError::Validation(format!(
+                "failed to load AgentMesh CA into mTLS client verifier: {e}"
+            ))
+        })?;
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let client_verifier = WebPkiClientVerifier::builder(Arc::new(client_roots))
+        .build()
+        .map_err(|e| {
+            CliError::Validation(format!("failed to build AgentMesh mTLS verifier: {e}"))
+        })?;
     let mut cfg = ServerConfig::builder()
-        .with_no_client_auth()
+        .with_client_cert_verifier(client_verifier)
         .with_single_cert(server_certs, key_der)
         .map_err(|e| {
             CliError::Validation(format!(
@@ -485,10 +622,55 @@ pub fn load_validated_server_tls(
     })
 }
 
-/// Build a `rustls::ClientConfig` pinned strictly to the local AgentMesh CA bundle.
+/// Extract the verified caller identity (`spiffe://` URI SAN or SHA-256 fingerprint) and
+/// session fingerprint from a completed mTLS peer certificate chain.
+pub(crate) fn extract_peer_identity(
+    certs: Option<&[CertificateDer<'_>]>,
+) -> Option<(String, String)> {
+    let leaf = certs?.first()?;
+    let (_, _, spiffe, fp) = inspect_x509_leaf(leaf.as_ref(), false).ok()?;
+    let caller = spiffe.unwrap_or_else(|| format!("did:aep:mtls:{}", &fp[..fp.len().min(24)]));
+    let session = format!("mtls-{}", &fp[..fp.len().min(16)]);
+    Some((caller, session))
+}
+
+/// Build an mTLS `rustls::ClientConfig` pinned to the AgentMesh CA bundle and presenting a
+/// verified client certificate/key pair.
+pub fn build_agentmesh_mtls_client_config(
+    ca_pem_path: &Path,
+    client_cert_path: &Path,
+    client_key_path: &Path,
+) -> Result<Arc<ClientConfig>, CliError> {
+    let ca_pem = read_string_nofollow(ca_pem_path, 256 * 1024)?;
+    let cert_pem = read_string_nofollow(client_cert_path, 256 * 1024)?;
+    verify_private_key_permissions(client_key_path)?;
+    let key_pem = Zeroizing::new(read_string_nofollow(client_key_path, 256 * 1024)?);
+    let ca_certs = parse_pem_certs(&ca_pem)?;
+    let client_certs = parse_pem_certs(&cert_pem)?;
+    let client_key = parse_pem_private_key(&key_pem)?;
+    drop(key_pem);
+    let mut roots = RootCertStore::empty();
+    for cert in ca_certs {
+        roots.add(cert).map_err(|e| {
+            CliError::Validation(format!(
+                "failed to load AgentMesh CA into RootCertStore: {e}"
+            ))
+        })?;
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let cfg = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(client_certs, client_key)
+        .map_err(|e| {
+            CliError::Validation(format!("AgentMesh client cert/key rejected by rustls: {e}"))
+        })?;
+    Ok(Arc::new(cfg))
+}
+
+/// Build a `rustls::ClientConfig` pinned strictly to the local AgentMesh CA bundle without a
+/// client certificate (used for negative-control verification that mTLS rejects anonymous peers).
 pub fn build_agentmesh_client_config(ca_pem_path: &Path) -> Result<Arc<ClientConfig>, CliError> {
-    verify_no_symlink_target(ca_pem_path)?;
-    let ca_pem = fs::read_to_string(ca_pem_path)?;
+    let ca_pem = read_string_nofollow(ca_pem_path, 256 * 1024)?;
     let ca_certs = parse_pem_certs(&ca_pem)?;
     let mut roots = RootCertStore::empty();
     for cert in ca_certs {

@@ -11,8 +11,14 @@ use serde::Serialize;
 use serde_json::Value;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const MAX_SCANNER_STDOUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SCANNER_STDERR_BYTES: u64 = 64 * 1024;
+const SCANNER_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub const SARIF_SCHEMA_URL: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 pub const SARIF_VERSION: &str = "2.1.0";
@@ -95,6 +101,7 @@ pub fn resolve_audit_root(manifest_or_dir: &Path, explicit_source_dir: Option<&P
     }
 }
 
+#[cfg(not(unix))]
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
@@ -113,15 +120,38 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Resolve the canonical `aep-scanners` binary without invoking a shell.
-/// Returns DENY-on-miss error when the binary is absent.
+fn is_trusted_absolute_executable(path: &Path) -> bool {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        (mode & 0o111) != 0 && (mode & 0o002) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = is_executable_file(path);
+        true
+    }
+}
+
+/// Resolve the canonical `aep-scanners` binary strictly from trusted absolute paths (never `PATH`).
+/// Returns DENY-on-miss error when the binary is absent or invalid.
 pub fn resolve_scanners_binary(explicit: Option<&Path>) -> Result<PathBuf, CliError> {
     if let Some(p) = explicit {
-        if is_executable_file(p) {
+        if is_trusted_absolute_executable(p) {
             return Ok(p.to_path_buf());
         }
         return Err(CliError::Validation(format!(
-            "static audit denied (DENY on miss): --scanners-bin '{}' is not an executable file",
+            "static audit denied (DENY on miss): --scanners-bin '{}' is not a trusted absolute non-symlink executable",
             p.display()
         )));
     }
@@ -130,11 +160,11 @@ pub fn resolve_scanners_binary(explicit: Option<&Path>) -> Result<PathBuf, CliEr
         let trimmed = env_bin.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
-            if is_executable_file(&p) {
+            if is_trusted_absolute_executable(&p) {
                 return Ok(p);
             }
             return Err(CliError::Validation(format!(
-                "static audit denied (DENY on miss): AEP_SCANNERS_BIN '{}' is not an executable file",
+                "static audit denied (DENY on miss): AEP_SCANNERS_BIN '{}' is not a trusted absolute non-symlink executable",
                 p.display()
             )));
         }
@@ -143,29 +173,27 @@ pub fn resolve_scanners_binary(explicit: Option<&Path>) -> Result<PathBuf, CliEr
     if let Ok(exe) = env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let sibling = exe_dir.join("aep-scanners");
-            if is_executable_file(&sibling) {
+            if is_trusted_absolute_executable(&sibling) {
                 return Ok(sibling);
             }
             if let Some(parent_dir) = exe_dir.parent() {
                 let up_sibling = parent_dir.join("aep-scanners");
-                if is_executable_file(&up_sibling) {
+                if is_trusted_absolute_executable(&up_sibling) {
                     return Ok(up_sibling);
                 }
             }
         }
     }
 
-    if let Ok(path_var) = env::var("PATH") {
-        for dir in env::split_paths(&path_var) {
-            let candidate = dir.join("aep-scanners");
-            if is_executable_file(&candidate) {
-                return Ok(candidate);
-            }
+    for candidate in ["/usr/local/bin/aep-scanners", "/usr/bin/aep-scanners"] {
+        let p = PathBuf::from(candidate);
+        if is_trusted_absolute_executable(&p) {
+            return Ok(p);
         }
     }
 
     Err(CliError::Validation(
-        "static audit denied (DENY on miss): canonical aep-scanners binary not found on PATH, sibling target dir or AEP_SCANNERS_BIN".to_string(),
+        "static audit denied (DENY on miss): canonical aep-scanners binary not found in trusted absolute paths, sibling target dir or AEP_SCANNERS_BIN".to_string(),
     ))
 }
 
@@ -366,35 +394,81 @@ pub fn run_static_audit(
     let scanners_bin = resolve_scanners_binary(scanners_bin_override)?;
 
     let mut cmd = Command::new(&scanners_bin);
-    // Strip parent secrets before spawning the scanner subprocess.
-    cmd.env_clear();
-    if let Ok(path_val) = env::var("PATH") {
-        cmd.env("PATH", path_val);
-    }
-    let output = cmd
+    // Strip parent secrets and PATH before spawning the scanner subprocess.
+    cmd.env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
         .arg("repo-scan")
         .arg(root)
         .args(["--packs", "model,llmio,agent,iac"])
         .args(["--output", "sarif"])
         .args(["--fail-on", fail_on.as_str()])
-        .output()
+        .spawn()
         .map_err(|e| {
             CliError::Validation(format!(
                 "static audit denied (DENY on miss): failed to execute '{}': {e}",
                 scanners_bin.display()
             ))
         })?;
+    let stdout_pipe = child.stdout.take().ok_or_else(|| {
+        CliError::Validation("static audit denied: failed to capture scanner stdout".into())
+    })?;
+    let stderr_pipe = child.stderr.take().ok_or_else(|| {
+        CliError::Validation("static audit denied: failed to capture scanner stderr".into())
+    })?;
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe
+            .take(MAX_SCANNER_STDOUT_BYTES)
+            .read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe
+            .take(MAX_SCANNER_STDERR_BYTES)
+            .read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + SCANNER_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CliError::Validation(
+                        "static audit denied (DENY on miss): aep-scanners timed out".to_string(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CliError::Validation(format!(
+                    "static audit denied: failed waiting for aep-scanners: {e}"
+                )));
+            }
+        }
+    };
+    let stdout_bytes = out_reader.join().unwrap_or_default();
+    let stderr_bytes = err_reader.join().unwrap_or_default();
 
-    let exit_code = output.status.code().unwrap_or(2);
+    let exit_code = status.code().unwrap_or(2);
     if exit_code != 0 && exit_code != 1 {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
         return Err(CliError::Validation(format!(
             "static audit denied (DENY on miss): aep-scanners exited with code {exit_code}: {}",
             stderr.trim()
         )));
     }
 
-    let sarif: Value = serde_json::from_slice(&output.stdout).map_err(|e| {
+    let sarif: Value = serde_json::from_slice(&stdout_bytes).map_err(|e| {
         CliError::Validation(format!(
             "static audit denied (DENY on miss): invalid SARIF JSON from aep-scanners: {e}"
         ))

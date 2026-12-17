@@ -416,8 +416,42 @@ fn compiled_wasip2_nodelet_guest_executes_live_inside_wasmtime() {
 
     let fuel_budget = 25_000_000u64;
 
+    // Unsigned wasip2 guest execution MUST return DENY on miss.
+    assert!(
+        aep_nodelet_cli::execute_wasip2_guest_component(
+            &wasm_path,
+            None,
+            None,
+            &["--self-check"],
+            b"",
+            fuel_budget,
+        )
+        .is_err(),
+        "unsigned wasip2 guest must be denied"
+    );
+
+    let sig_dir = match aep_nodelet_cli::wrap_sandbox::IsolatedDirGuard::create("wasip2-sig") {
+        Ok(d) => d,
+        Err(e) => panic!("failed creating sig dir: {e}"),
+    };
+    let wasm_raw = match fs::read(&wasm_path) {
+        Ok(b) => b,
+        Err(e) => panic!("failed reading wasip2 wasm: {e}"),
+    };
+    let kp = aep_nodelet_cli::manifest::generate_mldsa65_keypair();
+    let sig_bytes = match aep_nodelet_cli::sign_wasip2_guest_bytes(&wasm_raw, &kp) {
+        Ok(s) => s,
+        Err(e) => panic!("failed signing wasip2 wasm: {e}"),
+    };
+    let sig_path = sig_dir.path().join("guest.sig");
+    let pk_path = sig_dir.path().join("guest.pub");
+    assert!(fs::write(&sig_path, &sig_bytes).is_ok());
+    assert!(fs::write(&pk_path, &kp.public_bytes).is_ok());
+
     let self_check = match aep_nodelet_cli::execute_wasip2_guest_component(
         &wasm_path,
+        Some(&sig_path),
+        Some(&pk_path),
         &["--self-check"],
         b"",
         fuel_budget,
@@ -437,6 +471,8 @@ fn compiled_wasip2_nodelet_guest_executes_live_inside_wasmtime() {
 
     let meta = match aep_nodelet_cli::execute_wasip2_guest_component(
         &wasm_path,
+        Some(&sig_path),
+        Some(&pk_path),
         &["--meta-router-tools"],
         b"",
         fuel_budget,
@@ -450,6 +486,8 @@ fn compiled_wasip2_nodelet_guest_executes_live_inside_wasmtime() {
     let ping_req = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ext:org.aep.nodelet.health:ping","arguments":{}}}"#;
     let ping = match aep_nodelet_cli::execute_wasip2_guest_component(
         &wasm_path,
+        Some(&sig_path),
+        Some(&pk_path),
         &["--frame"],
         ping_req,
         fuel_budget,
@@ -466,6 +504,8 @@ fn compiled_wasip2_nodelet_guest_executes_live_inside_wasmtime() {
     let stale_req = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ext:org.aep.nodelet.health:not_projected","arguments":{}}}"#;
     let stale = match aep_nodelet_cli::execute_wasip2_guest_component(
         &wasm_path,
+        Some(&sig_path),
+        Some(&pk_path),
         &["--frame"],
         stale_req,
         fuel_budget,

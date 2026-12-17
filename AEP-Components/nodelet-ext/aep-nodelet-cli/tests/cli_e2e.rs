@@ -637,7 +637,34 @@ fn compiled_cli_service_install_status_live_agentmesh_tls_and_uninstall_flow() {
         }
         assert!(!bound.is_empty(), "server did not write ready-file");
 
-        let client_cfg = aep_nodelet_cli::build_agentmesh_client_config(&tls_dir.join("ca.pem"));
+        // Anonymous TLS client without a client certificate MUST be rejected by mTLS.
+        if let Ok(anon_cfg) =
+            aep_nodelet_cli::build_agentmesh_client_config(&tls_dir.join("ca.pem"))
+        {
+            if let (Ok(sni), Ok(t)) = (
+                ServerName::try_from("localhost"),
+                TcpStream::connect(&bound),
+            ) {
+                let _ = t.set_read_timeout(Some(Duration::from_secs(2)));
+                if let Ok(c) = ClientConnection::new(anon_cfg, sni) {
+                    let mut tls = StreamOwned::new(c, t);
+                    let _ = tls.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                    let _ = tls.flush();
+                    let mut resp = String::new();
+                    let _ = tls.read_to_string(&mut resp);
+                    assert!(
+                        !resp.contains("HTTP/1.1 200 OK"),
+                        "anonymous TLS client must be rejected by mTLS, got: {resp}"
+                    );
+                }
+            }
+        }
+
+        let client_cfg = aep_nodelet_cli::build_agentmesh_mtls_client_config(
+            &tls_dir.join("ca.pem"),
+            &tls_dir.join("nodelet-client.pem"),
+            &tls_dir.join("nodelet-client-key.pem"),
+        );
         assert!(client_cfg.is_ok());
         if let Ok(cfg) = client_cfg {
             let server_name = ServerName::try_from("localhost");

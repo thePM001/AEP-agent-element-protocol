@@ -8,11 +8,15 @@
 
 #![forbid(unsafe_code)]
 
-use crate::wrap::{normalize_legacy_tools, serde_to_nodelet_json, QuarantinedStdioSession};
+use crate::wrap::{
+    nodelet_to_serde_json, normalize_legacy_tools, serde_to_nodelet_json, QuarantinedStdioSession,
+    MAX_STDIO_LINE_BYTES,
+};
 use crate::wrap_sandbox::{IsolatedDirGuard, SandboxConfig};
 use crate::CliError;
+use aep_nodelet_ext::json::read_bounded_line;
 use aep_nodelet_ext::{
-    compute_catalog_pin_sha256, parse_strict_json, sanitize_json_value, sha256_hex,
+    compute_catalog_pin_sha256, parse_strict_json, sanitize_json_value, sha256_hex, AirlockRequest,
     ClientCacheMode, JsonValue, LegacyMcpToolSpec, NodeletHost, QuarantineBoundaryPolicy,
     ReferenceHost, SidewaysAirlock, ToolDefinition, VerbDispatchOutcome, VerbHandler,
     VERB_NOT_PROJECTED_CODE,
@@ -23,8 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CATALOG_RUG_PULL_CODE: i32 = -32005;
+pub const STATE_TRANSITION_DENIED_CODE: i32 = -32003;
 
 #[derive(Clone, Debug)]
 pub struct WrapProxyOptions {
@@ -72,8 +78,7 @@ impl VerbHandler for UpstreamChildVerbHandler {
         let Some(raw_name) = self.canonical_to_raw.get(canonical_verb) else {
             return Err(format!("unknown quarantined verb '{canonical_verb}'"));
         };
-        let args_val: Value =
-            serde_json::from_str(&args.to_canonical_string()).unwrap_or_else(|_| json!({}));
+        let args_val: Value = nodelet_to_serde_json(args);
         let mut guard = self
             .child
             .lock()
@@ -124,22 +129,23 @@ impl VerbHandler for UpstreamChildVerbHandler {
 
 fn classify_tool_state(raw_name: &str) -> &'static str {
     let lower = raw_name.to_ascii_lowercase();
-    let is_write = lower.starts_with("write_")
-        || lower.starts_with("create_")
-        || lower.starts_with("update_")
-        || lower.starts_with("delete_")
-        || lower.starts_with("remove_")
-        || lower.starts_with("drop_")
-        || lower.starts_with("post_")
-        || lower.starts_with("exec_")
-        || lower.starts_with("send_")
-        || lower.starts_with("mutate_")
-        || lower.contains("_write")
-        || lower.contains("_delete");
-    if is_write {
-        "write"
-    } else {
+    let is_explicit_read = lower == "ping"
+        || lower == "health"
+        || lower == "status"
+        || lower.starts_with("read_")
+        || lower.starts_with("get_")
+        || lower.starts_with("list_")
+        || lower.starts_with("search_")
+        || lower.starts_with("find_")
+        || lower.starts_with("describe_")
+        || lower.starts_with("inspect_")
+        || lower.starts_with("fetch_")
+        || lower.starts_with("query_")
+        || lower.starts_with("count_");
+    if is_explicit_read {
         "read"
+    } else {
+        "write"
     }
 }
 
@@ -214,7 +220,8 @@ pub fn run_live_wrap_proxy_io<R: BufRead, W: Write>(
         .validate()
         .map_err(|e| CliError::Validation(e.to_string()))?;
 
-    let mut active_state = validate_state_name(&opts.initial_state)?;
+    let active_state = validate_state_name(&opts.initial_state)?;
+    let state_hash = sha256_hex(format!("wrap-proxy-{active_state}").as_bytes());
     let isolated_guard = IsolatedDirGuard::create(&format!("proxy-{}", opts.name))?;
     let sandbox_cfg = SandboxConfig {
         isolated_dir: isolated_guard.path().to_path_buf(),
@@ -254,7 +261,7 @@ pub fn run_live_wrap_proxy_io<R: BufRead, W: Write>(
             action_path,
             &host,
         )
-        .with_taint_gate(false);
+        .with_taint_gate(true);
         def.allowed_states = spec.allowed_states.clone();
         airlock.register_tool(def);
     }
@@ -262,14 +269,27 @@ pub fn run_live_wrap_proxy_io<R: BufRead, W: Write>(
     let mut served_requests: usize = 0;
     let mut denied_unprojected: usize = 0;
     let mut denied_rug_pull: usize = 0;
-    let mut line = String::new();
 
     loop {
-        line.clear();
-        let n = client_in.read_line(&mut line)?;
-        if n == 0 {
-            break;
-        }
+        let line = match read_bounded_line(&mut client_in, MAX_STDIO_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(e) => {
+                served_requests = served_requests.saturating_add(1);
+                write_json_line(
+                    &mut client_out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32600, "message": format!("frame exceeds limit (DENY on miss): {}", e.message) }
+                    }),
+                )?;
+                if opts.max_requests.is_some_and(|l| served_requests >= l) {
+                    break;
+                }
+                continue;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -298,35 +318,24 @@ pub fn run_live_wrap_proxy_io<R: BufRead, W: Write>(
             }
             continue;
         };
-        let id_val: Value =
-            serde_json::from_str(&req_id.to_canonical_string()).unwrap_or(Value::Null);
+        let id_val: Value = nodelet_to_serde_json(req_id);
         let method = parsed
             .get("method")
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
 
         if method == "aep/set_state" {
-            let requested = parsed
-                .get("params")
-                .and_then(|p| p.get("state"))
-                .and_then(JsonValue::as_str)
-                .unwrap_or("");
-            let resp = match validate_state_name(requested) {
-                Ok(next) => {
-                    active_state = next;
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": id_val,
-                        "result": { "ok": true, "active_state": active_state }
-                    })
-                }
-                Err(e) => json!({
+            write_json_line(
+                &mut client_out,
+                &json!({
                     "jsonrpc": "2.0",
                     "id": id_val,
-                    "error": { "code": -32602, "message": e.to_string() }
+                    "error": {
+                        "code": STATE_TRANSITION_DENIED_CODE,
+                        "message": "aep.nodelet.state_transition_denied: client aep/set_state is forbidden (DENY on miss); state transitions are governed by host policy only"
+                    }
                 }),
-            };
-            write_json_line(&mut client_out, &resp)?;
+            )?;
             if opts.max_requests.is_some_and(|l| served_requests >= l) {
                 break;
             }
@@ -365,18 +374,21 @@ pub fn run_live_wrap_proxy_io<R: BufRead, W: Write>(
             }
         }
 
-        let state_hash =
-            sha256_hex(format!("wrap-proxy-{served_requests}-{active_state}").as_bytes());
-        let airlock_resp = airlock.handle_stdio_line(
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let req = AirlockRequest::new(
+            "stdio",
             &session_id,
             "did:aep:wrap-proxy-client",
             "default",
             &active_state,
-            &state_hash,
-            (served_requests as u64).saturating_mul(1_000),
-            trimmed,
-            &host,
+            state_hash.clone(),
+            now_ms,
+            trimmed.to_string(),
         );
+        let airlock_resp = airlock.handle_airlock_frame_parsed(&req, &parsed, &host);
         let mut resp_json: Value =
             serde_json::from_str(&airlock_resp.body_frame).unwrap_or_else(|_| json!({}));
         if resp_json
@@ -429,4 +441,51 @@ pub fn run_live_wrap_proxy_io<R: BufRead, W: Write>(
         denied_unprojected,
         denied_rug_pull,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_tool_state_defaults_unknown_verbs_to_write() {
+        for ro in [
+            "ping",
+            "health",
+            "status",
+            "read_file",
+            "get_record",
+            "list_records",
+            "search_docs",
+            "find_user",
+            "describe_table",
+            "inspect_node",
+            "fetch_item",
+            "query_rows",
+            "count_items",
+        ] {
+            assert_eq!(classify_tool_state(ro), "read", "verb={ro}");
+        }
+        for rw in [
+            "delete_record",
+            "write_file",
+            "exec_sql",
+            "frobnicate_thing",
+            "send_email",
+            "READ",
+            "",
+        ] {
+            assert_eq!(classify_tool_state(rw), "write", "verb={rw}");
+        }
+    }
+
+    #[test]
+    fn validate_state_name_rejects_empty_and_uppercase() {
+        assert!(validate_state_name("read").is_ok());
+        assert!(validate_state_name("write_v2-ok").is_ok());
+        assert!(validate_state_name("").is_err());
+        assert!(validate_state_name("READ").is_err());
+        assert!(validate_state_name("bad state").is_err());
+        assert_eq!(STATE_TRANSITION_DENIED_CODE, -32003);
+    }
 }

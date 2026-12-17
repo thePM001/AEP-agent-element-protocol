@@ -9,7 +9,7 @@ use crate::wrap_sandbox::{
     IsolatedDirGuard, LiveEscapeProbeResult, SandboxBackend, SandboxConfig,
 };
 use crate::CliError;
-use aep_nodelet_ext::json::{parse_strict_json, JsonValue};
+use aep_nodelet_ext::json::{read_bounded_line, JsonValue};
 use aep_nodelet_ext::prelude::*;
 use aep_nodelet_ext::{
     assemble_and_verify_receipt, compute_catalog_pin_sha256, sha256_hex, ClientCacheMode,
@@ -20,9 +20,14 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout};
+use std::process::{Child, ChildStdin};
+use std::sync::mpsc;
+use std::time::Duration;
+
+pub(crate) const MAX_STDIO_LINE_BYTES: usize = 1_048_576;
+const CHILD_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct WrapOptions {
@@ -76,12 +81,41 @@ pub struct WrapSummary {
 }
 
 pub(crate) fn serde_to_nodelet_json(v: &Value) -> JsonValue {
-    let raw = serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string());
-    parse_strict_json(&raw).unwrap_or_else(|_| JsonValue::Object(BTreeMap::new()))
+    match v {
+        Value::Null => JsonValue::Null,
+        Value::Bool(b) => JsonValue::Bool(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => JsonValue::Int(i),
+            None => JsonValue::Number(n.to_string()),
+        },
+        Value::String(s) => JsonValue::Str(s.clone()),
+        Value::Array(arr) => JsonValue::Array(arr.iter().map(serde_to_nodelet_json).collect()),
+        Value::Object(map) => {
+            let mut out = BTreeMap::new();
+            for (k, val) in map {
+                out.insert(k.clone(), serde_to_nodelet_json(val));
+            }
+            JsonValue::Object(out)
+        }
+    }
 }
 
-fn nodelet_to_serde_json(v: &JsonValue) -> Value {
-    serde_json::from_str(&v.to_canonical_string()).unwrap_or(Value::Null)
+pub(crate) fn nodelet_to_serde_json(v: &JsonValue) -> Value {
+    match v {
+        JsonValue::Null => Value::Null,
+        JsonValue::Bool(b) => Value::Bool(*b),
+        JsonValue::Int(i) => Value::Number(serde_json::Number::from(*i)),
+        JsonValue::Number(raw) => serde_json::from_str::<Value>(raw).unwrap_or(Value::Null),
+        JsonValue::Str(s) => Value::String(s.clone()),
+        JsonValue::Array(arr) => Value::Array(arr.iter().map(nodelet_to_serde_json).collect()),
+        JsonValue::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, val) in map {
+                out.insert(k.clone(), nodelet_to_serde_json(val));
+            }
+            Value::Object(out)
+        }
+    }
 }
 
 fn resolve_legacy_transport(opts: &WrapOptions) -> Result<(String, LegacyMcpTransport), CliError> {
@@ -210,7 +244,7 @@ pub(crate) fn normalize_legacy_tools(raw_tools: &[Value]) -> Vec<LegacyMcpToolSp
 pub(crate) struct QuarantinedStdioSession {
     child: Child,
     stdin: Option<ChildStdin>,
-    reader: BufReader<ChildStdout>,
+    lines_rx: mpsc::Receiver<Result<Option<String>, String>>,
     next_id: u64,
 }
 
@@ -232,11 +266,34 @@ impl QuarantinedStdioSession {
         let stdout = child.stdout.take().ok_or_else(|| {
             CliError::Validation("failed to open quarantined child stdout".to_string())
         })?;
+        let (tx, rx) = mpsc::sync_channel(8);
+        std::thread::Builder::new()
+            .name("aep-child-stdout".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    match read_bounded_line(&mut reader, MAX_STDIO_LINE_BYTES) {
+                        Ok(Some(line)) => {
+                            if tx.send(Ok(Some(line))).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => {
+                            let _ = tx.send(Ok(None));
+                            break;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e.message));
+                            break;
+                        }
+                    }
+                }
+            })?;
         Ok((
             Self {
                 child,
                 stdin: Some(stdin),
-                reader: BufReader::new(stdout),
+                lines_rx: rx,
                 next_id: 1,
             },
             backend,
@@ -257,14 +314,21 @@ impl QuarantinedStdioSession {
         };
         writeln!(stdin, "{payload}")?;
         stdin.flush()?;
-        let mut line = String::new();
-        let n = self.reader.read_line(&mut line)?;
-        if n == 0 {
-            return Err(CliError::Validation(
+        match self.lines_rx.recv_timeout(CHILD_IO_TIMEOUT) {
+            Ok(Ok(Some(line))) => Ok(line),
+            Ok(Ok(None)) => Err(CliError::Validation(
                 "quarantined child closed stdout unexpectedly".to_string(),
-            ));
+            )),
+            Ok(Err(msg)) => Err(CliError::Validation(format!(
+                "quarantined child stdout frame denied (DENY on miss): {msg}"
+            ))),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(CliError::Validation(
+                "quarantined child stdout timed out (DENY on miss)".to_string(),
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CliError::Validation(
+                "quarantined child stdout reader terminated unexpectedly".to_string(),
+            )),
         }
-        Ok(line)
     }
 
     pub(crate) fn initialize(&mut self) -> Result<String, CliError> {
