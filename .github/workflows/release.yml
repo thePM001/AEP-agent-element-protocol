@@ -69,11 +69,10 @@ jobs:
             -p aep-caw-init \
             -p aep-scanners \
             -p aep-tla-verify
-          cargo build --release \
+          cargo build --release --locked \
             --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml \
             --target-dir rust/target \
             --bin aep-nodelet
-          rm -f AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.lock
 
       - name: package release tarball
         env:

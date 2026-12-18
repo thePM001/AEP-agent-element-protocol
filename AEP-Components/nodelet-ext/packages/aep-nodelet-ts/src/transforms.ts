@@ -4,6 +4,7 @@
  * ToolTransform and ResourcesAsToolsTransform.
  */
 
+import { isForbiddenObjectKey } from "./middleware.js";
 import {
   formatExternalVerb,
   NodeletNamespaceError,
@@ -29,17 +30,26 @@ export function applyArgumentReshape(
   reshape: ArgumentReshape,
 ): Record<string, unknown> {
   const stripSet = new Set(reshape.stripFields ?? []);
-  const out: Record<string, unknown> = {};
+  const out = Object.create(null) as Record<string, unknown>;
+  const renames = reshape.renameFields;
   for (const [k, v] of Object.entries(args)) {
-    if (stripSet.has(k)) {
+    if (isForbiddenObjectKey(k) || stripSet.has(k)) {
       continue;
     }
-    const targetKey = reshape.renameFields?.[k] ?? k;
+    const renamed =
+      renames !== undefined && Object.hasOwn(renames, k) ? renames[k] : undefined;
+    const targetKey = renamed ?? k;
+    if (isForbiddenObjectKey(targetKey)) {
+      continue;
+    }
     out[targetKey] = v;
   }
   if (reshape.defaultValues !== undefined) {
     for (const [k, v] of Object.entries(reshape.defaultValues)) {
-      if (!(k in out)) {
+      if (isForbiddenObjectKey(k)) {
+        continue;
+      }
+      if (!Object.hasOwn(out, k)) {
         out[k] = v;
       }
     }
@@ -255,9 +265,11 @@ export class ResourcesAsToolsTransform implements NodeletTransform {
       }
       existing.add(canonical);
       const parsed = parseUriTemplate(res.uriTemplate);
-      const props: Record<string, { type: string }> = {};
+      const props = Object.create(null) as Record<string, { type: string }>;
       for (const param of parsed.paramNames) {
-        props[param] = { type: "string" };
+        if (!isForbiddenObjectKey(param)) {
+          props[param] = { type: "string" };
+        }
       }
       catalog.resourceToolBindings.set(canonical, res.uriTemplate);
       catalog.tools.push({

@@ -32,7 +32,7 @@ COPY AEP-User-Experience/examples/end-to-end-run/Cargo.toml ./AEP-User-Experienc
 COPY AEP-User-Experience/examples/end-to-end-run/src ./AEP-User-Experience/examples/end-to-end-run/src
 RUN cargo build --release --locked -p aep-base-node -p aep-lattice-memory -p aep-ucb -p aep-ucm \
     -p aep-caw -p aep-caw-init -p aep-scanners \
-    && cargo build --release \
+    && cargo build --release --locked \
     --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml \
     --target-dir /build/rust/target \
     --bin aep-nodelet
@@ -63,7 +63,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /deps
 COPY docker/runtime-deps.package.json ./package.json
-RUN npm install --omit=dev --no-audit --no-fund && rm -f package.json package-lock.json
+COPY docker/runtime-deps.package-lock.json ./package-lock.json
+RUN npm ci --omit=dev --no-audit --no-fund && rm -f package.json package-lock.json
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 # git and patch complete the program list of the toolset coding-tools, so every

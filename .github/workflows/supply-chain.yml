@@ -45,6 +45,12 @@ jobs:
       - name: cargo deny check bans licenses sources
         if: ${{ !cancelled() }}
         run: '"${RUNNER_TEMP}/cargo-deny" --all-features --workspace --locked check bans licenses sources'
+      - name: cargo deny check standalone nodelet-ext
+        if: ${{ !cancelled() }}
+        run: '"${RUNNER_TEMP}/cargo-deny" --config deny.toml --manifest-path AEP-Components/nodelet-ext/Cargo.toml --all-features --workspace --locked check advisories bans licenses sources'
+      - name: cargo deny check standalone aep-nodelet-cli
+        if: ${{ !cancelled() }}
+        run: '"${RUNNER_TEMP}/cargo-deny" --config deny.toml --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --all-features --workspace --locked check advisories bans licenses sources'
       # cargo-deny reads versionless workspace path dependencies as wildcards,
       # so deny.toml only warns on wildcards. This step refuses a wildcard
       # requirement on any registry dependency of a workspace crate.

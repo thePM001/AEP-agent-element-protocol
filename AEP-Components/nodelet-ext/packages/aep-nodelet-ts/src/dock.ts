@@ -3,10 +3,13 @@
  * manifest emitter for `@aep/nodelet` (Node/Deno/Bun host runtime, zero QuickJS-in-WASM).
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { validateThirdPartyNamespace, validateVerb } from "./namespace.js";
 import type { ProviderToolSpec } from "./providers.js";
+
+const DEFAULT_DOCK_TIMEOUT_MS = 5_000;
+const MAX_DOCK_LINE_BYTES = 1_048_576;
 
 export interface LeafKernelDockRequest {
   readonly jsonrpc: "2.0";
@@ -23,35 +26,204 @@ export interface LeafKernelDockResponse {
 }
 
 export interface LeafKernelDockTransport {
-  send(request: LeafKernelDockRequest): LeafKernelDockResponse;
+  send(request: LeafKernelDockRequest): Promise<LeafKernelDockResponse>;
+  close?(): Promise<void>;
+}
+
+interface PendingRequest {
+  readonly resolve: (resp: LeafKernelDockResponse) => void;
+  readonly reject: (err: Error) => void;
+  readonly timer: NodeJS.Timeout;
 }
 
 /**
- * Host-side typed transport invoking a compiled `aep-nodelet-ext` or `aep-nodelet`
- * Rust/WASM leaf kernel binary over framed stdio JSON-RPC.
+ * Host-side typed transport communicating with a persistent compiled `aep-nodelet-ext`
+ * or `aep-nodelet` Rust/WASM leaf kernel child process over newline-delimited stdio JSON-RPC.
+ * Reuses one spawned child across frames instead of blocking on `spawnSync` per call.
  */
 export class StdioLeafKernelDock implements LeafKernelDockTransport {
   private readonly binaryPath: string;
   private readonly args: readonly string[];
+  private readonly timeoutMs: number;
+  private child: ChildProcessWithoutNullStreams | undefined;
+  private stdoutBuf = Buffer.alloc(0);
+  private stderrTail = "";
+  private readonly pending: PendingRequest[] = [];
+  private closed = false;
 
-  public constructor(binaryPath: string, args: readonly string[] = ["--frame"]) {
+  public constructor(
+    binaryPath: string,
+    args: readonly string[] = ["--stdio"],
+    timeoutMs = DEFAULT_DOCK_TIMEOUT_MS,
+  ) {
     this.binaryPath = binaryPath;
     this.args = args;
+    this.timeoutMs = Math.max(10, timeoutMs);
   }
 
-  public send(request: LeafKernelDockRequest): LeafKernelDockResponse {
-    const res = spawnSync(this.binaryPath, this.args, {
-      input: JSON.stringify(request),
-      encoding: "utf8",
-      timeout: 5_000,
+  /** PID of the active persistent leaf kernel child, if currently running. */
+  public pid(): number | undefined {
+    return this.child?.pid;
+  }
+
+  private ensureChild(): ChildProcessWithoutNullStreams {
+    if (this.closed) {
+      throw new Error("leaf kernel dock has been closed (DENY on miss)");
+    }
+    if (this.child !== undefined && this.child.exitCode === null && !this.child.killed) {
+      return this.child;
+    }
+    const proc = spawn(this.binaryPath, [...this.args], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
-    if (res.status !== 0) {
-      throw new Error(
-        `leaf kernel dock exited with status ${String(res.status)}: ${res.stderr ?? ""}`,
+    this.child = proc;
+    this.stdoutBuf = Buffer.alloc(0);
+    this.stderrTail = "";
+
+    proc.stdin.on("error", () => {
+      // Handled by write callback and process close/error listeners; avoids uncaught EPIPE.
+    });
+    proc.stderr.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      this.stderrTail = (this.stderrTail + text).slice(-4_096);
+    });
+    proc.stdout.on("data", (chunk: Buffer) => {
+      this.onStdoutChunk(proc, chunk);
+    });
+    proc.on("error", (err: Error) => {
+      if (this.child === proc) {
+        this.failAll(new Error(`leaf kernel dock process error: ${err.message}`));
+        this.child = undefined;
+      }
+    });
+    proc.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
+      if (this.child === proc) {
+        this.child = undefined;
+        if (this.pending.length > 0) {
+          this.failAll(
+            new Error(
+              `leaf kernel dock exited with status ${String(code)} signal ${String(signal)}: ${this.stderrTail}`,
+            ),
+          );
+        }
+      }
+    });
+    return proc;
+  }
+
+  private onStdoutChunk(proc: ChildProcessWithoutNullStreams, chunk: Buffer): void {
+    if (this.child !== proc) {
+      return;
+    }
+    this.stdoutBuf = Buffer.concat([this.stdoutBuf, chunk]);
+    for (;;) {
+      const nl = this.stdoutBuf.indexOf(0x0a);
+      if (nl === -1) {
+        if (this.stdoutBuf.length > MAX_DOCK_LINE_BYTES) {
+          this.abortChild(
+            new Error(`leaf kernel dock frame exceeded ${MAX_DOCK_LINE_BYTES} byte limit`),
+          );
+        }
+        return;
+      }
+      if (nl > MAX_DOCK_LINE_BYTES) {
+        this.abortChild(
+          new Error(`leaf kernel dock frame exceeded ${MAX_DOCK_LINE_BYTES} byte limit`),
+        );
+        return;
+      }
+      const line = this.stdoutBuf.subarray(0, nl).toString("utf8").trim();
+      this.stdoutBuf = this.stdoutBuf.subarray(nl + 1);
+      if (line.length === 0) {
+        continue;
+      }
+      const waiter = this.pending.shift();
+      if (waiter === undefined) {
+        continue;
+      }
+      clearTimeout(waiter.timer);
+      try {
+        waiter.resolve(JSON.parse(line) as LeafKernelDockResponse);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        waiter.reject(new Error(`leaf kernel dock returned invalid JSON: ${msg}`));
+      }
+    }
+  }
+
+  private failAll(err: Error): void {
+    while (this.pending.length > 0) {
+      const waiter = this.pending.shift();
+      if (waiter !== undefined) {
+        clearTimeout(waiter.timer);
+        waiter.reject(err);
+      }
+    }
+  }
+
+  private abortChild(err: Error): void {
+    const proc = this.child;
+    this.child = undefined;
+    this.stdoutBuf = Buffer.alloc(0);
+    this.failAll(err);
+    if (proc !== undefined && proc.exitCode === null && !proc.killed) {
+      proc.kill("SIGKILL");
+    }
+  }
+
+  public send(request: LeafKernelDockRequest): Promise<LeafKernelDockResponse> {
+    const payload = `${JSON.stringify(request)}\n`;
+    if (Buffer.byteLength(payload, "utf8") > MAX_DOCK_LINE_BYTES) {
+      return Promise.reject(
+        new Error(`leaf kernel dock request exceeds ${MAX_DOCK_LINE_BYTES} byte limit`),
       );
     }
-    const line = (res.stdout ?? "").trim();
-    return JSON.parse(line) as LeafKernelDockResponse;
+    let proc: ChildProcessWithoutNullStreams;
+    try {
+      proc = this.ensureChild();
+    } catch (err: unknown) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+    return new Promise<LeafKernelDockResponse>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.abortChild(
+          new Error(`leaf kernel dock request timed out after ${this.timeoutMs} ms`),
+        );
+      }, this.timeoutMs);
+      timer.unref();
+      this.pending.push({ resolve, reject, timer });
+      proc.stdin.write(payload, "utf8", (err) => {
+        if (err !== null && err !== undefined) {
+          this.abortChild(new Error(`leaf kernel dock write failed: ${err.message}`));
+        }
+      });
+    });
+  }
+
+  public async close(): Promise<void> {
+    this.closed = true;
+    const proc = this.child;
+    this.child = undefined;
+    this.stdoutBuf = Buffer.alloc(0);
+    this.failAll(new Error("leaf kernel dock closed"));
+    if (proc === undefined || proc.exitCode !== null) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const killTimer = setTimeout(() => {
+        if (proc.exitCode === null && !proc.killed) {
+          proc.kill("SIGKILL");
+        }
+        resolve();
+      }, 1_000);
+      killTimer.unref();
+      proc.once("close", () => {
+        clearTimeout(killTimer);
+        resolve();
+      });
+      proc.stdin.end();
+    });
   }
 }
 

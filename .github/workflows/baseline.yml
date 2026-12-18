@@ -25,7 +25,7 @@ jobs:
           sudo curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /opt/tla/tla2tools.jar
           echo "607ef32cc10405104aecbec6c985e867115baa2f2825b55be52a133a423c1ef1  /opt/tla/tla2tools.jar" | sha256sum --check --strict
       - name: cargo test --workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   tla-model-check:
     name: TLA+ TLC model check (10 models, 18 mutants and strict CLI)
@@ -41,12 +41,12 @@ jobs:
           sudo curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /opt/tla/tla2tools.jar
           echo "607ef32cc10405104aecbec6c985e867115baa2f2825b55be52a133a423c1ef1  /opt/tla/tla2tools.jar" | sha256sum --check --strict
       - name: run TLC on all 10 shipped models, 18 mutants and Rust trace conformance
-        run: cargo test -p aep-tla-verify --all-targets
+        run: cargo test --locked -p aep-tla-verify --all-targets
       - name: run strict aep-tla-verify CLI and publish state-count summary
         env:
           AEP_TLA_PROFILE: strict
         run: |
-          cargo build -p aep-tla-verify --bin aep-tla-verify
+          cargo build --locked -p aep-tla-verify --bin aep-tla-verify
           ./rust/target/debug/aep-tla-verify --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/tla
 
   live-set:
@@ -154,9 +154,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: build the proof programs
         run: |
-          cargo build -p aep-caw-runtime -p aep-caw-dock --examples
-          cargo build -p aep-caw -p aep-caw-init
-          cargo build -p aep-base-node --bin aep-base-node
+          cargo build --locked -p aep-caw-runtime -p aep-caw-dock --examples
+          cargo build --locked -p aep-caw -p aep-caw-init
+          cargo build --locked -p aep-base-node --bin aep-base-node
       - name: gVisor facts and trace events as the runner user
         run: |
           . AEP-CAWs-RustGvisor/proof/runsc-pin.env
@@ -213,7 +213,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The lint levels live in the workspace lints table of the root Cargo.toml.
       - name: cargo clippy --workspace --all-targets
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
   rustdoc:
     name: cargo doc --workspace (broken links denied, missing docs warned)
@@ -264,13 +264,13 @@ jobs:
       - name: install Wasmtime
         run: cargo install wasmtime-cli --version 25.0.0 --locked
       - name: the core builds for wasm32-wasip2
-        run: cargo test -p aep-lattice-memory-core --test wasm_build -- --ignored
+        run: cargo test --locked -p aep-lattice-memory-core --test wasm_build -- --ignored
       # The same file runs natively in the workspace tests. Its constants are pinned,
       # so a pass here is the proof that both targets compute the same bits.
       - name: golden values as wasm32-wasip2 under Wasmtime
         env:
           CARGO_TARGET_WASM32_WASIP2_RUNNER: wasmtime
-        run: cargo test -p aep-lattice-memory-core --target wasm32-wasip2 --test golden
+        run: cargo test --locked -p aep-lattice-memory-core --target wasm32-wasip2 --test golden
 
   base-nodelets:
     name: External Base Nodelets, starters, CLI, WASM targets and live TS dock
@@ -304,10 +304,10 @@ jobs:
       - name: test, clippy and build aep-nodelet-ext (native and wasm32-wasip2 < 256000 bytes)
         run: |
           set -euo pipefail
-          cargo test --manifest-path AEP-Components/nodelet-ext/Cargo.toml --workspace
-          cargo clippy --manifest-path AEP-Components/nodelet-ext/Cargo.toml --workspace --all-targets -- -D warnings
-          cargo build --manifest-path AEP-Components/nodelet-ext/Cargo.toml --bin aep-nodelet-ext
-          cargo build --release --target wasm32-wasip2 --manifest-path AEP-Components/nodelet-ext/Cargo.toml --bin aep-nodelet-ext
+          cargo test --locked --manifest-path AEP-Components/nodelet-ext/Cargo.toml --workspace
+          cargo clippy --locked --manifest-path AEP-Components/nodelet-ext/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo build --locked --manifest-path AEP-Components/nodelet-ext/Cargo.toml --bin aep-nodelet-ext
+          cargo build --release --locked --target wasm32-wasip2 --manifest-path AEP-Components/nodelet-ext/Cargo.toml --bin aep-nodelet-ext
           wasm_bytes="$(stat -c%s rust/target/wasm32-wasip2/release/aep-nodelet-ext.wasm)"
           echo "aep-nodelet-ext.wasm size=${wasm_bytes} bytes"
           test "$wasm_bytes" -lt 256000
@@ -336,8 +336,8 @@ jobs:
           AEP_ACME_TEXT_TOOLS_WASM: ${{ github.workspace }}/rust/target/wasm32-unknown-unknown/release/com_acme_text_tools.wasm
         run: |
           set -euo pipefail
-          cargo test --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml
-          cargo clippy --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml
+          cargo clippy --locked --manifest-path AEP-Components/nodelet-ext/aep-nodelet-cli/Cargo.toml --all-targets -- -D warnings
       - name: npm ci
         run: npm ci --no-audit --no-fund
       - name: live TypeScript StdioLeafKernelDock integration test
@@ -357,6 +357,6 @@ jobs:
         env:
           AEP_LATENCY_GATE: "1"
           AEP_LATENCY_ROUNDS: "5"
-        run: cargo test --release -p aep-base-node --lib admit_latency_memory_on_vs_off -- --nocapture --test-threads=1
+        run: cargo test --release --locked -p aep-base-node --lib admit_latency_memory_on_vs_off -- --nocapture --test-threads=1
       - name: record cost at 2000 against 100000 attractors, short form
-        run: cargo bench -p aep-lattice-memory --bench record_flat_cost_vs_n -- --short
+        run: cargo bench --locked -p aep-lattice-memory --bench record_flat_cost_vs_n -- --short

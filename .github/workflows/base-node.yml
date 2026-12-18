@@ -16,7 +16,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo test -p aep-base-node --lib
-        run: cargo test -p aep-base-node --lib
+        run: cargo test --locked -p aep-base-node --lib
 
   end-to-end-example:
     name: end to end run, refuse path and pass path through the kernel, the dock gateway and the CAW
@@ -39,7 +39,7 @@ jobs:
       # The end to end example is a workspace member, so a kernel type change
       # that breaks it fails here by name.
       - name: cargo check -p aep-end-to-end-run
-        run: cargo check -p aep-end-to-end-run
+        run: cargo check --locked -p aep-end-to-end-run
       # The run builds the release binaries, starts the kernel daemon and the dock
       # gateway and walks every layer twice as the runner user. It exits 0 only when
       # every refuse line and every pass line holds.
@@ -58,7 +58,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo build -p aep-base-node --bin aep-base-node
-        run: cargo build -p aep-base-node --bin aep-base-node
+        run: cargo build --locked -p aep-base-node --bin aep-base-node
       # The workspace target dir is rust/target (see .cargo/config.toml).
       # No dock binds and no daemon starts, so exit 1 for degraded is expected.
       - name: aep-base-node --health
@@ -88,6 +88,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo build -p aep-base-node --bin aep-base-node
-        run: cargo build -p aep-base-node --bin aep-base-node
+        run: cargo build --locked -p aep-base-node --bin aep-base-node
       - name: aep-base-node --self-test
         run: ./rust/target/debug/aep-base-node --self-test

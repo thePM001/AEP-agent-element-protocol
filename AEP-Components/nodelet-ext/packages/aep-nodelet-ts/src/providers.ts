@@ -9,7 +9,7 @@ import {
   validateThirdPartyNamespace,
   validateVerb,
 } from "./namespace.js";
-import type { ToolDispatchOutcome } from "./middleware.js";
+import { isForbiddenObjectKey, type ToolDispatchOutcome } from "./middleware.js";
 
 export const EXT_MAX_MEMORY_PAGES = 64;
 export const EXT_MAX_FUEL = 1_000_000;
@@ -72,7 +72,7 @@ export function parseUriTemplate(raw: string): ParsedUriTemplate {
       throw new Error(`unclosed placeholder in URI template '${raw}'`);
     }
     const name = raw.slice(open + 1, close);
-    if (!/^[A-Za-z0-9_-]+$/.test(name) || seen.has(name)) {
+    if (!/^[A-Za-z0-9_-]+$/.test(name) || isForbiddenObjectKey(name) || seen.has(name)) {
       throw new Error(`invalid or duplicate placeholder '${name}' in URI template '${raw}'`);
     }
     seen.add(name);
@@ -85,7 +85,7 @@ export function parseUriTemplate(raw: string): ParsedUriTemplate {
     raw,
     paramNames,
     match(uri: string): Record<string, string> | undefined {
-      const out: Record<string, string> = {};
+      const out = Object.create(null) as Record<string, string>;
       let pos = 0;
       for (let i = 0; i < segments.length; i += 1) {
         const seg = segments[i];
@@ -108,7 +108,13 @@ export function parseUriTemplate(raw: string): ParsedUriTemplate {
             end = idx;
           }
           const val = uri.slice(pos, end);
-          if (val.length === 0 || val.includes("/") || val.includes("..")) {
+          if (
+            val.length === 0 ||
+            val.includes("/") ||
+            val.includes("..") ||
+            val.includes("?") ||
+            val.includes("#")
+          ) {
             return undefined;
           }
           out[seg.name] = val;

@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { emitDeclarativeGapManifest } from "./dock.js";
 import {
   MiddlewarePipeline,
+  isForbiddenObjectKey,
   type MiddlewareContext,
   type NodeletMiddleware,
 } from "./middleware.js";
@@ -324,7 +325,8 @@ export class CompiledNodelet {
     }
 
     if (method === "resources/read") {
-      const uri = typeof params["uri"] === "string" ? params["uri"] : "";
+      const rawUri = Object.hasOwn(params, "uri") ? params["uri"] : undefined;
+      const uri = typeof rawUri === "string" ? rawUri : "";
       for (const route of this.resourceRoutes) {
         if (route.template.match(uri) !== undefined) {
           const provider = this.providers[route.sourceIdx];
@@ -354,7 +356,8 @@ export class CompiledNodelet {
     }
 
     if (method === "prompts/get") {
-      const name = typeof params["name"] === "string" ? params["name"] : "";
+      const rawName = Object.hasOwn(params, "name") ? params["name"] : undefined;
+      const name = typeof rawName === "string" ? rawName : "";
       const route = this.promptRoutes.get(name);
       if (route === undefined) {
         return {
@@ -366,13 +369,14 @@ export class CompiledNodelet {
           },
         };
       }
+      const rawArgsVal = Object.hasOwn(params, "arguments") ? params["arguments"] : undefined;
       const rawArgs =
-        typeof params["arguments"] === "object" && params["arguments"] !== null
-          ? (params["arguments"] as Record<string, unknown>)
+        typeof rawArgsVal === "object" && rawArgsVal !== null && !Array.isArray(rawArgsVal)
+          ? (rawArgsVal as Record<string, unknown>)
           : {};
-      const strArgs: Record<string, string> = {};
+      const strArgs = Object.create(null) as Record<string, string>;
       for (const [k, v] of Object.entries(rawArgs)) {
-        if (typeof v === "string") {
+        if (!isForbiddenObjectKey(k) && typeof v === "string") {
           strArgs[k] = v;
         }
       }
@@ -390,7 +394,8 @@ export class CompiledNodelet {
     }
 
     if (method === "tools/call") {
-      const verb = typeof params["name"] === "string" ? params["name"] : "";
+      const rawVerb = Object.hasOwn(params, "name") ? params["name"] : undefined;
+      const verb = typeof rawVerb === "string" ? rawVerb : "";
       const spec = this.catalog.tools.find((t) => t.verb === verb);
       if (
         spec === undefined ||
@@ -409,12 +414,13 @@ export class CompiledNodelet {
         };
       }
 
+      const rawArgsVal = Object.hasOwn(params, "arguments") ? params["arguments"] : undefined;
       const rawArgs =
-        typeof params["arguments"] === "object" && params["arguments"] !== null
-          ? (params["arguments"] as Record<string, unknown>)
+        typeof rawArgsVal === "object" && rawArgsVal !== null && !Array.isArray(rawArgsVal)
+          ? (rawArgsVal as Record<string, unknown>)
           : {};
       const reshape = this.catalog.argReshapes.get(verb);
-      const effectiveArgs = reshape !== undefined ? applyArgumentReshape(rawArgs, reshape) : rawArgs;
+      const effectiveArgs = applyArgumentReshape(rawArgs, reshape ?? {});
       const elementId = `elem_${createHash("sha256")
         .update(`${req.sessionId}|${req.callerDid}|${verb}|${req.timestampMs}`)
         .digest("hex")
@@ -430,20 +436,41 @@ export class CompiledNodelet {
         timestampMs: req.timestampMs,
         arguments: effectiveArgs,
         traceStages: [],
-        metadata: {},
+        metadata: Object.create(null) as Record<string, string>,
       };
 
       const exec = this.middleware.execute(ctx, (mctx) => {
         const resTpl = this.catalog.resourceToolBindings.get(verb);
         if (resTpl !== undefined) {
-          let uri = resTpl;
-          for (const [k, v] of Object.entries(mctx.arguments)) {
-            if (typeof v === "string") {
-              uri = uri.replace(`{${k}}`, v);
+          const parsedTpl = parseUriTemplate(resTpl);
+          let uri = "";
+          let cursor = 0;
+          for (const param of parsedTpl.paramNames) {
+            const token = `{${param}}`;
+            const idx = resTpl.indexOf(token, cursor);
+            if (idx === -1) {
+              throw new Error(`resource template '${resTpl}' placeholder mismatch`);
             }
+            uri += resTpl.slice(cursor, idx);
+            const rawVal = Object.hasOwn(mctx.arguments, param) ? mctx.arguments[param] : undefined;
+            if (
+              typeof rawVal !== "string" ||
+              rawVal.length === 0 ||
+              rawVal.includes("/") ||
+              rawVal.includes("..") ||
+              rawVal.includes("{") ||
+              rawVal.includes("}") ||
+              rawVal.includes("?") ||
+              rawVal.includes("#")
+            ) {
+              throw new Error(`invalid resource parameter '${param}' (DENY on miss)`);
+            }
+            uri += rawVal;
+            cursor = idx + token.length;
           }
+          uri += resTpl.slice(cursor);
           for (const route of this.resourceRoutes) {
-            if (route.template.match(uri) !== undefined) {
+            if (route.template.raw === resTpl && route.template.match(uri) !== undefined) {
               const read = this.providers[route.sourceIdx]?.readResource(uri);
               if (read !== undefined) {
                 return {

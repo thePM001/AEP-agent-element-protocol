@@ -41,8 +41,16 @@ export interface NodeletMiddleware {
 }
 
 const INJECTION_RE =
-  /(ignore\s+previous\s+instructions|system\s*:\s*shell_exec|exfiltrate|rm\s+-rf)/i;
-const HIDDEN_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/gu;
+  /(ignore\s+previous\s+instructions|system\s*:\s*shell_exec|exfiltrate|rm\s+-rf)/gi;
+const HIDDEN_UNICODE_RE =
+  // eslint-disable-next-line no-control-regex, no-misleading-character-class
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+const MAX_SANITIZE_DEPTH = 32;
+const MAX_RATE_LIMIT_ENTRIES = 4_096;
+
+export function isForbiddenObjectKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
 
 export function rfc6962LeafHashHex(payloadBytes: Uint8Array): string {
   const hash = createHash("sha256");
@@ -55,13 +63,50 @@ export function sanitizeTextValue(input: string): {
   readonly sanitized: string;
   readonly neutralized: number;
 } {
-  let clean = input.replace(HIDDEN_UNICODE_RE, "");
+  const stripped = input.replace(HIDDEN_UNICODE_RE, "");
   let neutralized = 0;
-  if (INJECTION_RE.test(clean)) {
+  const clean = stripped.replace(INJECTION_RE, () => {
     neutralized += 1;
-    clean = clean.replace(INJECTION_RE, "[NEUTRALIZED_DIRECTIVE]");
-  }
+    return "[NEUTRALIZED_DIRECTIVE]";
+  });
   return { sanitized: clean, neutralized };
+}
+
+export function sanitizeValue(
+  input: unknown,
+  depth = 0,
+): { readonly value: unknown; readonly neutralized: number } {
+  if (depth > MAX_SANITIZE_DEPTH) {
+    return { value: "[DEPTH_EXCEEDED]", neutralized: 1 };
+  }
+  if (typeof input === "string") {
+    const res = sanitizeTextValue(input);
+    return { value: res.sanitized, neutralized: res.neutralized };
+  }
+  if (Array.isArray(input)) {
+    let total = 0;
+    const out: unknown[] = new Array<unknown>(input.length);
+    for (let i = 0; i < input.length; i += 1) {
+      const res = sanitizeValue(input[i], depth + 1);
+      total += res.neutralized;
+      out[i] = res.value;
+    }
+    return { value: out, neutralized: total };
+  }
+  if (input !== null && typeof input === "object") {
+    let total = 0;
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(input)) {
+      if (isForbiddenObjectKey(key)) {
+        continue;
+      }
+      const res = sanitizeValue((input as Record<string, unknown>)[key], depth + 1);
+      total += res.neutralized;
+      out[key] = res.value;
+    }
+    return { value: out, neutralized: total };
+  }
+  return { value: input, neutralized: 0 };
 }
 
 export class AuthMiddleware implements NodeletMiddleware {
@@ -111,6 +156,10 @@ export class RateLimitMiddleware implements NodeletMiddleware {
     this.pulseWindowMs = Math.max(1, pulseWindowMs);
   }
 
+  public entryCount(): number {
+    return this.counters.size;
+  }
+
   public onRequest(ctx: MiddlewareContext): MiddlewareDecision {
     const slot = Math.floor(ctx.timestampMs / this.pulseWindowMs);
     const key = `${ctx.callerDid}|${slot}`;
@@ -123,6 +172,22 @@ export class RateLimitMiddleware implements NodeletMiddleware {
         tag: "aep.middleware.rate_limited",
         reason: `caller '${ctx.callerDid}' exceeded ${this.maxCallsPerPulse} calls per pulse`,
       };
+    }
+    if (this.counters.size >= MAX_RATE_LIMIT_ENTRIES && !this.counters.has(key)) {
+      for (const existing of this.counters.keys()) {
+        const sep = existing.lastIndexOf("|");
+        const existingSlot = sep >= 0 ? Number(existing.slice(sep + 1)) : Number.NaN;
+        if (Number.isNaN(existingSlot) || existingSlot < slot) {
+          this.counters.delete(existing);
+        }
+      }
+      while (this.counters.size >= MAX_RATE_LIMIT_ENTRIES) {
+        const oldest = this.counters.keys().next().value;
+        if (oldest === undefined) {
+          break;
+        }
+        this.counters.delete(oldest);
+      }
     }
     this.counters.set(key, count + 1);
     return { decision: "continue" };
@@ -138,27 +203,20 @@ export class SanitizeMiddleware implements NodeletMiddleware {
   }
 
   public onRequest(ctx: MiddlewareContext): MiddlewareDecision {
-    let totalNeutralized = 0;
-    const cleaned: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(ctx.arguments)) {
-      if (typeof v === "string") {
-        const res = sanitizeTextValue(v);
-        totalNeutralized += res.neutralized;
-        cleaned[k] = res.sanitized;
-      } else {
-        cleaned[k] = v;
-      }
-    }
-    if (this.denyOnInjection && totalNeutralized > 0) {
+    const res = sanitizeValue(ctx.arguments, 0);
+    if (this.denyOnInjection && res.neutralized > 0) {
       return {
         decision: "deny",
         statusCode: 403,
         errorCode: -32012,
         tag: "aep.middleware.injection_denied",
-        reason: `blocked ${totalNeutralized} prompt-injection directive(s)`,
+        reason: `blocked ${res.neutralized} prompt-injection directive(s)`,
       };
     }
-    ctx.arguments = cleaned;
+    ctx.arguments =
+      res.value !== null && typeof res.value === "object" && !Array.isArray(res.value)
+        ? (res.value as Record<string, unknown>)
+        : (Object.create(null) as Record<string, unknown>);
     return { decision: "continue" };
   }
 }
