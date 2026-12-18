@@ -14,13 +14,13 @@ GAP (06) is the only place a sandbox profile is written. The AEP Base Node (01) 
 
 ## What ships in 2.9
 
-- The program `aep-caw` with four commands: list the allowed profiles, create a session, run one command in the sandbox and check the host.
+- The program aep-caw with eight commands: profiles list, session create, exec, pause, resume, snapshot, branch and doctor.
 - The program `aep-caw-init`, process 1 inside every sandbox. It starts the command, relays the egress port and reaps every child.
 - Four library crates: the policy engine, the runtime around `runsc`, the egress proxy and the kernel dock client.
 - A pinned gVisor release with its install script.
 - The proof scripts that the CI job `caw-gvisor` runs on a GitHub runner as a user that is not root.
-- The Docker image of the repository carries `aep-caw`, `aep-caw-init` and the pinned `runsc` and runs them with the Base Node as one user that is not root. `CAW=1` turns the CAW on. Its default lattice and its hub grant `root:ping` to `caw-kernel-dock`. The CI job `docker-caw` runs the image with `CAW=1` and the proof scripts inside it.
-- Six reference profiles in GAP: `restricted`, `coding-agent`, `compiled-runtime`, `agent-sandbox`, `dev-multi-repo` and `ede-draft`.
+- The Docker image of the repository carries aep-caw, aep-caw-init and the pinned runsc and runs them with the Base Node as one user that is not root. Setting CAW=1 turns the CAW on. Its default lattice and its hub grant root:ping to caw-kernel-dock. The CI job docker-caw runs the image with CAW=1 and the proof scripts inside it.
+- Six reference profiles in GAP: restricted, coding-agent, compiled-runtime, agent-sandbox, dev-multi-repo and ede-draft.
 
 ## Layout
 
@@ -36,7 +36,7 @@ GAP (06) is the only place a sandbox profile is written. The AEP Base Node (01) 
 | `fuzz/` | Fuzz targets of the policy engine, in a workspace of their own |
 | `GVISOR-FACTS.md` | What the pinned gVisor does and does not report, with the script that proves each fact |
 
-The folders `AEP-Components/isolation`, `AEP-Components/intercept`, `AEP-Components/mcp-security` and `AEP-Components/caw-cve-demo-trees` belong to this component too. They hold the seal record contract, the hooks around an action, the MCP security gateway and the check that keeps CVE demo trees out of the attachable set.
+The folders AEP-Components/isolation, AEP-Components/intercept, AEP-Components/mcp-security and AEP-Components/caw-cve-demo-trees belong to this component too. They hold the seal record contract, the hooks around an action, the MCP security gateway and the check that keeps CVE demo trees out of the attachable set.
 
 ## Interfaces
 
@@ -46,11 +46,17 @@ The commands of `aep-caw`:
 aep-caw profiles list  --data <folder>
 aep-caw session create --data <folder> --profile <id> --workspace <folder> [--var NAME=VALUE]...
 aep-caw exec           --data <folder> --session <id> [--time-limit <seconds>] --run <command> [args]
+aep-caw pause          --data <folder> --session <id> --checkpoint <id>
+aep-caw resume         --data <folder> --session <id> --checkpoint <id> [--workspace <folder>]
+aep-caw snapshot       --data <folder> --session <id> --snapshot <id>
+aep-caw branch         --data <folder> --session <id> --snapshot <id> --branch <id> --workspace <folder>
 aep-caw doctor         --data <folder>
 ```
 
 - `session create` prints the session id. The variables of a profile, such as `${HOME}` or `${PROJECT_ROOT}`, come from `--var` and `--workspace` only and never from the environment of the caller.
-- `exec` returns the exit code of the command. It returns 126 when the CAW refuses to start the command, for example while the kernel dock is silent. It returns 125 when the trace of the run is incomplete. The environment of the command is built from nothing.
+- exec returns the exit code of the command (and also accepts a bare two-hyphen separator before the command in place of the run flag). It returns 126 when the CAW refuses to start the command, for example while the kernel dock is silent. It returns 125 when the trace of the run is incomplete. The environment of the command is built from nothing.
+- pause and resume checkpoint a session into the given checkpoint id and restore it (optionally targeting a new workspace folder).
+- snapshot and branch record a session snapshot under the given snapshot id and fork a new session bound to a branch id and workspace folder.
 - `doctor` checks `caw.toml`, the record of every allowed profile, the pinned `runsc`, the AppArmor profile on a host that needs it and the kernel dock. It prints one line per check.
 
 The folder given with `--data` is the data folder of the Base Node. The CAW reads `caw-framework/caw.toml` and the compiled profile records in `caw-framework/profiles/` below it and writes each session to `caw-framework/sessions/<id>/`:

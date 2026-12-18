@@ -10,14 +10,14 @@ In addition to live runtime payload scanning, aep-scanners ships opt-in pure-Rus
 
 ## Place among the 20
 
-- **Rust kernel (aep-envelope, aep-admit-live-dock, aep-policy-system-admit, aep-admit-budget-window)**: wall_scanner runs aep-scanners directly on every envelope action by default (with additive custom needles). Policy walls and sensitivity budget weights read the exact same compiled 92-rule runtime table (scan-rule-table.json).
+- **Rust kernel (aep-envelope, aep-admit-live-dock, aep-policy-system-admit, aep-admit-budget-window)**: wall_scanner runs aep-scanners directly on every envelope action by default (with additive custom needles). Policy walls and sensitivity budget weights read the exact same compiled 98-rule runtime table (scan-rule-table.json).
 - **UCB Perimeter (02)**: aep-ucb-perimeter-v1 delegates to aep-scanners in collect-all mode with full multi-pass normalization.
 - **Base Nodelets (01 / AEP-Components/nodelet-ext/)**: aep-nodelet inspect and aep-nodelet sign invoke the compiled aep-scanners binary inside a secret-stripped subprocess to audit source repositories across all four static AI-safety packs before FIPS 204 ML-DSA-65 signing, leaving the under-250-KiB aep-nodelet-ext.wasm runtime guest untouched.
 - **Model Gateway (17), Streaming (16) and MCP Security**: Call @aep/scanners with O(N) sliding-window streaming validation, MCP tool argument and output scanning and optional native Rust CLI bridging (NativeRustScannerBridge).
 
 ## What ships in 2.9
 
-### Live Runtime Payload Scanners (92 Rules, Rust and TypeScript Parity)
+### Live Runtime Payload Scanners (98 Rules, Rust and TypeScript Parity)
 
 A linear-time Rust crate (aep-scanners) and a hardened 14-scanner TypeScript pipeline sharing rules/scan-rule-table.json (JSON Schema Draft 2020-12 validated).
 
@@ -30,6 +30,7 @@ A linear-time Rust crate (aep-scanners) and a hardened 14-scanner TypeScript pip
 | Jailbreak | Contextual override attempts (persona overrides, developer overrides, safety bypasses and fake SYSTEM tags) |
 | Supply chain | Real JSON AST inspection of all npm lifecycle hooks (preinstall, install, postinstall, prepare, prepublish, prepublishOnly, postuninstall), non-standard / git+ssh lockfile registries, piped shell installs and Cargo/PyPI build hooks |
 | Malware | Reverse shell (/dev/tcp, nc -e, mkfifo), base64 -d piped to sh plus PowerShell encoded execution indicators |
+| CBRN hazard screening | High-level biological, chemical, radiological and nuclear weapon or dissemination intent and DNA synthesis screening evasion (6 hard-severity rules, zero actionable synthesis instructions) |
 | Toxicity | Directed threat constructions and word-bounded custom word lists |
 | URLs | Allowlist/blocklist, SSRF metadata/private/loopback/integer IPs, dangerous URI schemes (gopher, file plus HTML data URIs), Punycode/IDN homographs and obfuscated links |
 | Data profile | Null rates, duplicates, outliers and schema drift in tabular data (opt-in) |
@@ -40,7 +41,7 @@ A linear-time Rust crate (aep-scanners) and a hardened 14-scanner TypeScript pip
 
 ### Pure-Rust Static AI-Safety Rule Packs and SARIF 2.1.0 Export (33 Rules)
 
-Four opt-in schema-validated linear-time static repository rule packs live alongside scan-rule-table.json (leaving the 92-rule live Admit table untouched) with zero ReDoS patterns, zero external toolchain dependencies and mandatory secret plus PII redaction across every CLI text, JSON and SARIF 2.1.0 snippet:
+Four opt-in schema-validated linear-time static repository rule packs live alongside scan-rule-table.json (leaving the 98-rule live Admit table untouched) with zero ReDoS patterns, zero external toolchain dependencies and mandatory secret plus PII redaction across every CLI text, JSON and SARIF 2.1.0 snippet:
 
 | Pack | File | Rules | Covers |
 | - | - | - | - |
@@ -58,7 +59,7 @@ aep-scanners repo-scan . --output sarif --fail-on hard --out report.sarif.json
 # Scan only git-changed files against main for pull request checks
 aep-scanners repo-scan . --changed-only --base-ref main --packs model,llmio,agent,iac --output sarif --fail-on hard
 
-# Verify both the 92 runtime rules and 33 static AI-safety rules load cleanly
+# Verify both the 98 runtime rules and 33 static AI-safety rules load cleanly
 aep-scanners check-rules
 
 # Runtime stdin scan with SARIF 2.1.0 output
@@ -86,7 +87,7 @@ cargo build --release -p aep-scanners --bin aep-scanners
 | Path | Role |
 | - | - |
 | crate/ | Rust workspace crate aep-scanners (linear-time regex + aho-corasick, multi-pass normalizer, redactor, O(N) sliding window, static packs, static_taint.rs, sarif.rs plus aep-scanners CLI) |
-| rules/scan-rule-table.json | Single JSON source of truth (v2, 92 runtime rules) shared by Rust and TypeScript |
+| rules/scan-rule-table.json | Single JSON source of truth (v2, 98 runtime rules) shared by Rust and TypeScript |
 | rules/scan-rule-table.schema.json | JSON Schema Draft 2020-12 contract covering runtime classes plus static model, llmio, agent plus iac classes |
 | rules/static-model-rules.json | Pure-Rust linear-time unsafe model deserialization rule pack (10 rules) |
 | rules/static-llmio-rules.json | Pure-Rust linear-time LLM-to-sink data-flow rule pack (8 rules) |

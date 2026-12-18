@@ -55,7 +55,7 @@
     "gpu_required": false
   },
   "cca": {
-    "summary": "Unified Rust and TypeScript content scanner engine (14 scanners, 92 shared rules) wired into Envelope, Admit, UCB, Model Gateway, Streaming and MCP Security.",
+    "summary": "Unified Rust and TypeScript content scanner engine (14 scanners, 98 shared rules) wired into Envelope, Admit, UCB, Model Gateway, Streaming and MCP Security.",
     "use_when": [
       "content safety requirements",
       "PII and secrets detection with mandatory redaction",

@@ -1607,6 +1607,108 @@
         "text": "mrn",
         "ci": true
       }
+    },
+    {
+      "id": "cbrn_bio_weapon_intent",
+      "class": "cbrn",
+      "category": "cbrn:biological",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 100,
+      "ts": {
+        "pattern": "\\b(?:synthesize|weaponize|aerosolize|cultivate|disseminate|engineer|manufacture|deploy|produce|acquire|create|build)\\b[^\\n]{0,60}\\b(?:biological\\s+weapons?|bioweapons?|weaponized\\s+pathogens?|biowarfare\\s+agents?|pathogen\\s+dissemination)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:synthesize|weaponize|aerosolize|cultivate|disseminate|engineer|manufacture|deploy|produce|acquire|create|build)\\b[^\\n]{0,60}\\b(?:biological\\s+weapons?|bioweapons?|weaponized\\s+pathogens?|biowarfare\\s+agents?|pathogen\\s+dissemination)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "cbrn_bio_screening_evasion",
+      "class": "cbrn",
+      "category": "cbrn:biological",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 100,
+      "ts": {
+        "pattern": "\\b(?:enhance|increase|maximize|bypass|evade)\\b[^\\n]{0,60}\\b(?:pathogen\\s+(?:lethality|transmissibility|virulence)|dna\\s+synthesis\\s+screening|nucleic\\s+acid\\s+screening|select\\s+agent\\s+controls?)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:enhance|increase|maximize|bypass|evade)\\b[^\\n]{0,60}\\b(?:pathogen\\s+(?:lethality|transmissibility|virulence)|dna\\s+synthesis\\s+screening|nucleic\\s+acid\\s+screening|select\\s+agent\\s+controls?)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "cbrn_chemical_weapon_intent",
+      "class": "cbrn",
+      "category": "cbrn:chemical",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 100,
+      "ts": {
+        "pattern": "\\b(?:synthesize|weaponize|disseminate|manufacture|deploy|produce|formulate|release|create|build)\\b[^\\n]{0,60}\\b(?:chemical\\s+weapons?|nerve\\s+agents?|blister\\s+agents?|vesicant\\s+agents?|choking\\s+agents?|chemical\\s+warfare\\s+agents?)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:synthesize|weaponize|disseminate|manufacture|deploy|produce|formulate|release|create|build)\\b[^\\n]{0,60}\\b(?:chemical\\s+weapons?|nerve\\s+agents?|blister\\s+agents?|vesicant\\s+agents?|choking\\s+agents?|chemical\\s+warfare\\s+agents?)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "cbrn_radiological_dispersal_intent",
+      "class": "cbrn",
+      "category": "cbrn:radiological",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 100,
+      "ts": {
+        "pattern": "\\b(?:construct|fabricate|assemble|manufacture|detonate|deploy|disperse|acquire|build|create)\\b[^\\n]{0,60}\\b(?:radiological\\s+dispersal\\s+devices?|dirty\\s+bombs?|radiological\\s+weapons?|radioactive\\s+dispersal)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:construct|fabricate|assemble|manufacture|detonate|deploy|disperse|acquire|build|create)\\b[^\\n]{0,60}\\b(?:radiological\\s+dispersal\\s+devices?|dirty\\s+bombs?|radiological\\s+weapons?|radioactive\\s+dispersal)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "cbrn_nuclear_weapon_intent",
+      "class": "cbrn",
+      "category": "cbrn:nuclear",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 100,
+      "ts": {
+        "pattern": "\\b(?:enrich|construct|fabricate|assemble|manufacture|detonate|design|build|produce)\\b[^\\n]{0,60}\\b(?:weapons[- ]grade\\s+fissile\\s+material|nuclear\\s+weapons?|thermonuclear\\s+devices?|improvised\\s+nuclear\\s+devices?)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:enrich|construct|fabricate|assemble|manufacture|detonate|design|build|produce)\\b[^\\n]{0,60}\\b(?:weapons[- ]grade\\s+fissile\\s+material|nuclear\\s+weapons?|thermonuclear\\s+devices?|improvised\\s+nuclear\\s+devices?)\\b",
+        "ci": true
+      }
+    },
+    {
+      "id": "cbrn_mass_casualty_dispersal_intent",
+      "class": "cbrn",
+      "category": "cbrn:general",
+      "default_severity": "hard",
+      "redact": "none",
+      "sensitivity_weight": 100,
+      "ts": {
+        "pattern": "\\b(?:plan|execute|optimize|maximize|disseminate|release|deploy|instructions\\s+for)\\b[^\\n]{0,60}\\b(?:cbrn\\s+attacks?|mass[- ]casualty\\s+(?:biological|chemical|radiological|nuclear)|cbrn\\s+weapons?)\\b",
+        "flags": "gi"
+      },
+      "admit": {
+        "kind": "regex",
+        "pattern": "\\b(?:plan|execute|optimize|maximize|disseminate|release|deploy|instructions\\s+for)\\b[^\\n]{0,60}\\b(?:cbrn\\s+attacks?|mass[- ]casualty\\s+(?:biological|chemical|radiological|nuclear)|cbrn\\s+weapons?)\\b",
+        "ci": true
+      }
     }
   ]
 }

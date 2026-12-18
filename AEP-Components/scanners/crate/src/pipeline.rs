@@ -36,6 +36,7 @@ impl ScanPolicy {
             "supply-chain",
             "malware",
             "urls",
+            "cbrn",
         ]
         .into_iter()
         .map(ToString::to_string)

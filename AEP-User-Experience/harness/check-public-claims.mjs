@@ -14,13 +14,12 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listedChecks, testExists } from './check-threat-model-trace.mjs';
+import { extractCheckRefs, listedChecks, testExists } from './check-threat-model-trace.mjs';
 
 export const CLAIMS_FILE = 'PUBLIC_CLAIMS.md';
 export const CLAIMS_LINKED_FROM = ['README.md'];
 
 const ROW = /^\|\s*(CL-\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$/;
-const TICKED = /`([^`]+)`/g;
 const ALLOWED_STATUS = new Set(['Shipped', 'Planned']);
 
 /**
@@ -72,7 +71,7 @@ export function checkPublicClaims(root) {
     }
 
     shipped += 1;
-    const refs = [...verification.matchAll(TICKED)].map((m) => (m[1] ?? '').trim());
+    const refs = extractCheckRefs(verification);
     if (refs.length === 0) {
       findings.push(`${CLAIMS_FILE} row ${id} is Shipped but cites no conformance check or test`);
       continue;

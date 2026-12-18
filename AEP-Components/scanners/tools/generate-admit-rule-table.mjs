@@ -28,6 +28,7 @@ const ALLOWED_CLASSES = new Set([
   "lattice",
   "deployment",
   "compliance",
+  "cbrn",
 ]);
 
 const ALLOWED_SEVERITIES = new Set(["hard", "soft"]);

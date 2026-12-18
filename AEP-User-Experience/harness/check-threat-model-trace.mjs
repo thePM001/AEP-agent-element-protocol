@@ -35,6 +35,19 @@ export const LAYER_PARTS = ['**Assets.**', '**Trust boundaries.**', '**Attacker 
 
 const ROW = /^\|\s*([A-Z]{2}-\d+)\s*\|(.*)\|\s*$/;
 const TICKED = /`([^`]+)`/g;
+const PLAIN_CHECK_REF = /(?:^|[\s,(])(CC-\d{2}|[A-Za-z0-9_./-]+::(?:"[^"]+"|[A-Za-z0-9_]+))(?=$|[\s,).;])/g;
+
+/**
+ * Extract conformance or test citations from a Markdown table cell.
+ * Accepts legacy backtick-wrapped citations and plain comma-separated tokens.
+ * @param {string} cell
+ * @returns {string[]}
+ */
+export function extractCheckRefs(cell) {
+  const ticked = [...cell.matchAll(TICKED)].map((x) => (x[1] ?? '').trim()).filter(Boolean);
+  if (ticked.length > 0) return ticked;
+  return [...cell.matchAll(PLAIN_CHECK_REF)].map((x) => (x[1] ?? '').trim()).filter(Boolean);
+}
 
 /** @param {string} text */
 function escapeRegExp(text) {
@@ -198,7 +211,7 @@ export function checkThreatModel(root) {
     rows += 1;
     const cells = (m[2] ?? '').split('|');
     const last = cells[cells.length - 1] ?? '';
-    const refs = [...last.matchAll(TICKED)].map((x) => (x[1] ?? '').trim());
+    const refs = extractCheckRefs(last);
     if (refs.length === 0) {
       findings.push(`${MODEL} row ${id} names no check`);
       continue;

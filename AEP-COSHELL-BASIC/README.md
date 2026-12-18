@@ -31,13 +31,21 @@ COSHELL Basic (`aep-coshell`) is a bounded session cell runner built strictly on
 CLI commands:
 
 ```bash
-aep-coshell spawn        --state <dir> --cell <id> --agent <id> --profile <id> --workspace <dir> [--lane <name>] [--caw-data <dir>] [--var K=V]...
-aep-coshell exec         --state <dir> --cell <id> [--caw-data <dir>] [--base-node <dir>] [--time-limit <sec>] --run <cmd> [args...]
-aep-coshell deliver      --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
-aep-coshell status       --state <dir> --cell <id>
-aep-coshell terminate    --state <dir> --cell <id>
-aep-coshell audit-verify --state <dir> --cell <id>
-aep-coshell doctor       --state <dir> [--caw-data <dir>] [--base-node <dir>]
+aep-coshell spawn            --state <dir> --cell <id> --agent <id> --profile <id> --workspace <dir> [--lane <name>] [--caw-data <dir>] [--var K=V]...
+aep-coshell exec             --state <dir> --cell <id> [--caw-data <dir>] [--base-node <dir>] [--time-limit <sec>] --run <cmd> [args...]
+aep-coshell deliver          --state <dir> --cell <id> --artifact <rel-path> --to <dest-path>
+aep-coshell freeze           --state <dir> --cell <id> --checkpoint <id> --action <path> --diff-sha256 <hex> [--reason <text>] [--ttl <sec>]
+aep-coshell checkpoint       --state <dir> --cell <id> [--checkpoint <id>]
+aep-coshell resume           --state <dir> --cell <id> --checkpoint <id> --approval <sig-hex> --diff-sha256 <hex> --ocap-lease <id> --ocap-sig <sig-hex> --ocap-expires <unix>
+aep-coshell rollback         --state <dir> --cell <id> --checkpoint <id> [--reason <text>] [--timeout <true|false>]
+aep-coshell pause            --state <dir> --cell <id> --checkpoint <id>
+aep-coshell resume-bundle    --state <dir> --cell <id> --checkpoint <id>
+aep-coshell snapshot         --state <dir> --cell <id> --snapshot <id>
+aep-coshell branch           --state <dir> --cell <id> --snapshot <id> --branch <new-cell-id> --workspace <dir> [--caw-data <dir>]
+aep-coshell status           --state <dir> --cell <id>
+aep-coshell terminate        --state <dir> --cell <id>
+aep-coshell audit-verify     --state <dir> --cell <id>
+aep-coshell doctor           --state <dir> [--caw-data <dir>] [--base-node <dir>]
 ```
 
 ## Limits

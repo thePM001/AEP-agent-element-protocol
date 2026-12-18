@@ -101,96 +101,25 @@ For platforms with a validation pipeline, ASV SHOULD be integrated as a validati
 
 ---
 
-## 4. Biosecurity Eligibility Check
+## 4. Biosecurity Eligibility Check (Retired in AEP 2.9 - Deferred)
 
-### 4.1 /aepassist Endpoint
+**Status:** Retired as a current AEP 2.9 runtime and compliance requirement. Deferred for potential future rebuild if verified engineering technology is later developed.
 
-All AEP v2.8.6+ compliant platforms MUST expose a biosecurity eligibility check at the `/aepassist` endpoint (or equivalent interface).
+**Operator Decision (AEP-SEC-070, Choice 2, 2026-12-17):** Under remediation plan REM-PLAT-006, the operator explicitly retired Section 4 (the previously proposed GET /aepassist/status endpoint and 4-tier biosecurity eligibility gate) and its matching Section 5 items as current AEP 2.9 runtime requirements. Zero Rust, TypeScript or JavaScript code in AEP 2.9 implements /aepassist or that eligibility gate. The requirement is deferred for potential future rebuild only if verified engineering technology is later developed and explicitly admitted.
 
-```
-GET /aepassist/status
-```
-
-Returns:
-```json
-{
- "aep_version": "2.8.6",
- "biosecurity": {
- "status": "biosecure_unvaccinated | biosecure_partial | non_biosecure | unverified | suspended",
- "access_tier": "full | limited | receive_only | denied",
- "te_clearance": 0-5,
- "vip_exclusion": true | false,
- "last_verified": "ISO8601 timestamp",
- "verification_expiry": "ISO8601 timestamp",
- "eligible": true | false
- },
- "system": {
- "platform": "implementation_name",
- "version": "current version",
- "uptime_seconds": integer,
- "governor_level": 0-3
- }
-}
-```
-
-### 4.2 Eligibility Rules
-
-```
-ELIGIBLE (biosecurity.eligible = true):
- biosecure_unvaccinated + verification current -> full access
- biosecure_partial + verification current -> limited access
- vip_exclusion = true -> full access (override)
-
-NOT ELIGIBLE (biosecurity.eligible = false):
- non_biosecure -> receive_only (no AI interaction)
- unverified -> must complete verification first
- suspended -> denied, Level 0 decision
- verification expired -> must re-verify
-```
-
-### 4.3 AI Access Gating
-
-AI agent capabilities MUST be gated by biosecurity status:
-
-```
-FULL ACCESS (biosecure_unvaccinated, verified):
- All AI capabilities enabled
- Code generation, deployment, lattice mutation
- Full cascade (all levels)
- Convention crystallization
- Web learning access
-
-LIMITED ACCESS (biosecure_partial):
- Query and analysis only
- No code generation
- No deployment
- No lattice mutation
- Read-only cascade (no API calls)
-
-RECEIVE_ONLY (non_biosecure):
- NO AI interaction
- NO query access
- Receives curated publications only
- Content determined by TE Framework editorial governance
-
-DENIED (suspended):
- No access of any kind
- Session terminated immediately
-```
+**Relationship to BIOSECURITY.md and THREAT_MODEL.md:** BIOSECURITY.md remains an untouched, separate non-enforced access-policy notice and is excluded from the engineering threat model (THREAT_MODEL.md). Deterministic biological and CBRN hazard-screening rules in AEP-Components/scanners/rules/scan-rule-table.json operate independently inside the runtime scanner pipeline.
 
 ---
 
 ## 5. Compliance
 
-An AEP v2.8.6+ compliant agent harness MUST:
+An AEP 2.9 compliant agent harness MUST:
 
 1. Implement AST-based detection for all 7 patterns
 2. Install a pre-commit hook that blocks hard violations
 3. Require agent self-audit before task completion
-4. Expose biosecurity eligibility at /aepassist or equivalent
-5. Gate AI capabilities by biosecurity status
-6. Enforce the TE Framework authority hierarchy (Level 0-5)
-7. Support the access tier model (full/limited/receive_only/denied)
+
+**Retired and deferred historical items (AEP-SEC-070, Choice 2, 2026-12-17):** Former items 4 through 7 (exposing biosecurity eligibility at /aepassist, gating AI capabilities by biosecurity status, enforcing the 6-level TE Framework authority hierarchy in this harness protocol and supporting the 4-tier full, limited, receive_only and denied access tier model) are retired as current AEP 2.9 runtime requirements and deferred for potential future rebuild if verified engineering technology is later developed.
 
 ---
 
@@ -198,9 +127,8 @@ An AEP v2.8.6+ compliant agent harness MUST:
 
 Implementers should provide:
 - AST-based verification module (Stratum 26)
-- Biosecurity gate module
-- User access profiles
-- Eligibility check module
-- Pre-commit hook: `.git/hooks/pre-commit`
+- Pre-commit hook at .git/hooks/pre-commit
+
+Former reference bullets for a biosecurity gate module, user access profiles and an eligibility check module were retired alongside Section 4 under AEP-SEC-070 (Choice 2) and remain deferred.
 
 ---
