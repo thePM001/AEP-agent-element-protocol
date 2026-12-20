@@ -1153,3 +1153,75 @@ fn aep_sec_050_pgid_one_kill_rejected() {
     assert!(aep_ede::privilege::kill_process_group_checked(u32::MAX).is_err());
     assert!(aep_ede::privilege::acquire_lowered("integration-test").is_ok());
 }
+
+#[test]
+fn dbsec_006_ddl_hazard_and_verify_digest_atomicity() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _t = setup("dbsec006");
+    let d = seeded();
+    let tr = tree(&d);
+
+    let hazards = [
+        "DROP TABLE accounts;\n",
+        "TRUNCATE TABLE accounts;\n",
+        "COPY accounts FROM PROGRAM 'id';\n",
+        "CREATE EXTENSION IF NOT EXISTS dblink;\n",
+        "ALTER SYSTEM SET shared_preload_libraries = 'evil';\n",
+        "ALTER ROLE app_user WITH SUPERUSER;\n",
+        "CREATE INDEX idx_acc ON accounts (status);\n",
+        "ALTER TABLE accounts ADD COLUMN note TEXT;\n",
+        "DROP /* bypass */ TABLE accounts;\n",
+    ];
+    for (idx, sql) in hazards.iter().enumerate() {
+        let p = tr.join(format!("migrations/bad_{idx}.sql"));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, sql).unwrap();
+        let s = aep_ede::scan(&d);
+        assert_eq!(
+            s.code,
+            "scan_findings",
+            "expected scan_findings for hazardous SQL `{sql}`, got {}",
+            s.render()
+        );
+        fs::remove_file(&p).unwrap();
+    }
+
+    // Generic sanitized offline PostgreSQL schema snapshot and safe migration pass scan.
+    let fixture = include_str!("../../fixtures/generic-postgres-schema-snapshot.sql");
+    fs::write(tr.join("migrations/001_snapshot.sql"), fixture).unwrap();
+    fs::write(
+        tr.join("migrations/002_safe.sql"),
+        "BEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE tenant_records ADD COLUMN tag TEXT;\nCOMMIT;\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_tr_tag ON tenant_records (tag);\n",
+    )
+    .unwrap();
+    let s1 = aep_ede::scan(&d);
+    assert!(s1.ok, "{}", s1.render());
+    let v1 = aep_ede::verify(&d);
+    assert!(v1.ok, "{}", v1.render());
+
+    // Mutate working tree after verify: strict digest check detects drift immediately.
+    fs::write(tr.join("migrations/002_safe.sql"), "SELECT 1;\n").unwrap();
+    let op = aep_ede::operator::load();
+    let rec = aep_ede::store::load(&op, &d).unwrap();
+    assert!(
+        aep_ede::verify_working_tree_matches_scan(&rec).is_err(),
+        "post-verify working tree mutation must trip stale-digest check"
+    );
+
+    // Re-scanning without re-verifying invalidates the old verification receipt: promote refuses.
+    let s2 = aep_ede::scan(&d);
+    assert!(s2.ok, "{}", s2.render());
+    let refused = aep_ede::promote(&d, "Should refuse stale verify receipt");
+    assert_eq!(refused.code, "lifecycle_wall", "{}", refused.render());
+    assert!(
+        refused.note.contains("ede.verify"),
+        "expected stale ede.verify refusal, got {}",
+        refused.note
+    );
+
+    // Re-verifying the updated scan tree allows promote.
+    let v2 = aep_ede::verify(&d);
+    assert!(v2.ok, "{}", v2.render());
+    let p2 = aep_ede::promote(&d, "Promote reverified safe migration");
+    assert!(p2.ok, "{}", p2.render());
+}

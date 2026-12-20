@@ -129,7 +129,194 @@ pub fn scan_line(line: &str) -> Vec<String> {
     out
 }
 
-/// Evaluate one blob's added lines against the content wall (all UTF-8 blobs) and writing walls (prose).
+/// Returns true when `path` is a SQL migration or schema file subject to PostgreSQL DDL hazard rules.
+pub fn is_sql_migration_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".sql") || lower.contains("/migrations/") || lower.starts_with("migrations/")
+}
+
+const ALLOWED_PG_EXTENSIONS: &[&str] = &[
+    "pgcrypto",
+    "uuid-ossp",
+    "citext",
+    "pg_trgm",
+    "btree_gist",
+    "btree_gin",
+];
+
+fn has_break_glass_annotation(full_text: &str) -> bool {
+    full_text.lines().any(|line| {
+        let low = line.trim().to_ascii_lowercase();
+        low.starts_with("-- aep-ede: break-glass-approved-by=")
+            && low
+                .trim_start_matches("-- aep-ede: break-glass-approved-by=")
+                .trim()
+                .len()
+                >= 3
+    })
+}
+
+fn has_local_lock_timeout(full_text: &str) -> bool {
+    full_text.lines().any(|line| {
+        let compact: String = line
+            .to_ascii_uppercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        compact.contains("SET LOCAL LOCK_TIMEOUT")
+    })
+}
+
+fn strip_sql_comments(line: &str) -> String {
+    let before_line_comment = match line.find("--") {
+        Some(idx) => &line[..idx],
+        None => line,
+    };
+    let mut out = String::with_capacity(before_line_comment.len());
+    let bytes = before_line_comment.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth += 1;
+            out.push(' ');
+            i += 2;
+            continue;
+        }
+        if depth > 0 && i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            depth -= 1;
+            out.push(' ');
+            i += 2;
+            continue;
+        }
+        if depth == 0 {
+            if let Some(ch) = before_line_comment[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Deterministic PostgreSQL DDL hazard scanner across added lines of a `.sql` diff.
+///
+/// Refuses all seven hazard classes:
+/// 1. Destructive DROP TABLE / DROP SCHEMA / DROP DATABASE / DROP COLUMN (unless operator break-glass)
+/// 2. Destructive TRUNCATE (unless operator break-glass)
+/// 3. COPY ... FROM/TO PROGRAM (unconditional RCE refusal)
+/// 4. Untrusted CREATE EXTENSION outside the operator allowlist
+/// 5. ALTER SYSTEM (unconditional refusal)
+/// 6. Superuser or PUBLIC role escalation (CREATE/ALTER ROLE SUPERUSER, GRANT ... TO PUBLIC, SET ROLE)
+/// 7. Blocking CREATE/DROP INDEX without CONCURRENTLY and ALTER TABLE without SET LOCAL lock_timeout
+pub fn scan_sql_ddl_added_lines(
+    path: &str,
+    added_lines: &[(usize, String)],
+    full_text: &str,
+) -> Vec<String> {
+    if !is_sql_migration_path(path) {
+        return Vec::new();
+    }
+    let break_glass = has_break_glass_annotation(full_text);
+    let has_lock_timeout = has_local_lock_timeout(full_text);
+    let mut findings = Vec::new();
+
+    for (line_no, raw_line) in added_lines {
+        let stripped = strip_sql_comments(raw_line);
+        let code = stripped.trim();
+        if code.is_empty() {
+            continue;
+        }
+        let upper = code.to_ascii_uppercase();
+        let norm: String = upper.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        if !break_glass
+            && (norm.contains("DROP TABLE")
+                || norm.contains("DROP SCHEMA")
+                || norm.contains("DROP DATABASE")
+                || norm.contains("DROP COLUMN"))
+        {
+            findings.push(format!(
+                "{path}:{line_no}: sql_ddl_destructive_drop: destructive DROP statement requires operator break-glass annotation"
+            ));
+        }
+
+        if !break_glass && (norm.starts_with("TRUNCATE ") || norm.contains(" TRUNCATE ")) {
+            findings.push(format!(
+                "{path}:{line_no}: sql_ddl_destructive_truncate: TRUNCATE statement requires operator break-glass annotation"
+            ));
+        }
+
+        if norm.contains("COPY ")
+            && (norm.contains(" FROM PROGRAM") || norm.contains(" TO PROGRAM"))
+        {
+            findings.push(format!(
+                "{path}:{line_no}: sql_ddl_copy_program: COPY FROM/TO PROGRAM is unconditionally forbidden"
+            ));
+        }
+
+        if let Some(pos) = norm.find("CREATE EXTENSION") {
+            let tail = norm[pos + "CREATE EXTENSION".len()..].trim();
+            let tail = tail.strip_prefix("IF NOT EXISTS").unwrap_or(tail).trim();
+            let ext_raw = tail
+                .split(|c: char| c.is_whitespace() || c == ';' || c == '(')
+                .next()
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_ascii_lowercase();
+            if ext_raw.is_empty() || !ALLOWED_PG_EXTENSIONS.contains(&ext_raw.as_str()) {
+                findings.push(format!(
+                    "{path}:{line_no}: sql_ddl_untrusted_extension: CREATE EXTENSION '{ext_raw}' is outside the operator allowlist"
+                ));
+            }
+        }
+
+        if norm.contains("ALTER SYSTEM") {
+            findings.push(format!(
+                "{path}:{line_no}: sql_ddl_alter_system: ALTER SYSTEM is unconditionally forbidden in migrations"
+            ));
+        }
+
+        if ((norm.contains("ALTER ROLE")
+            || norm.contains("CREATE ROLE")
+            || norm.contains("ALTER USER")
+            || norm.contains("CREATE USER"))
+            && (norm.contains("SUPERUSER")
+                || norm.contains("BYPASSRLS")
+                || norm.contains("CREATEROLE")))
+            || (norm.contains("GRANT ") && norm.contains(" TO PUBLIC"))
+            || norm.starts_with("SET ROLE ")
+        {
+            findings.push(format!(
+                "{path}:{line_no}: sql_ddl_role_escalation: superuser, BYPASSRLS or PUBLIC role escalation is forbidden"
+            ));
+        }
+
+        let is_index_op = norm.contains("CREATE INDEX")
+            || norm.contains("CREATE UNIQUE INDEX")
+            || norm.contains("DROP INDEX");
+        if is_index_op && !norm.contains("CONCURRENTLY") {
+            findings.push(format!(
+                "{path}:{line_no}: sql_ddl_blocking_index: CREATE/DROP INDEX must specify CONCURRENTLY"
+            ));
+        }
+
+        if norm.contains("ALTER TABLE") && !has_lock_timeout {
+            findings.push(format!(
+                "{path}:{line_no}: sql_ddl_unguarded_alter_table: ALTER TABLE requires explicit SET LOCAL lock_timeout in migration"
+            ));
+        }
+    }
+
+    findings
+}
+
+/// Evaluate one blob's added lines against the content wall (all UTF-8 blobs), SQL DDL hazard
+/// scanner (`.sql` migrations) and writing walls (prose).
 pub(crate) fn scan_blob(
     r: &Record,
     from: &str,
@@ -150,17 +337,24 @@ pub(crate) fn scan_blob(
     };
 
     if text.contains('\0') {
-        for (idx, line) in text.lines().enumerate() {
-            judge_line(path, idx + 1, line, prose, out);
+        let numbered: Vec<(usize, String)> = text
+            .lines()
+            .enumerate()
+            .map(|(i, l)| (i + 1, l.to_string()))
+            .collect();
+        for (n, line) in &numbered {
+            judge_line(path, *n, line, prose, out);
         }
+        out.extend(scan_sql_ddl_added_lines(path, &numbered, text));
         return;
     }
 
     match git::added_lines(r, from, tree, path) {
         Ok(lines) => {
-            for (n, line) in lines {
-                judge_line(path, n, &line, prose, out);
+            for (n, line) in &lines {
+                judge_line(path, *n, line, prose, out);
             }
+            out.extend(scan_sql_ddl_added_lines(path, &lines, text));
         }
         Err(x) => out.push(format!("{path}: {x}")),
     }
@@ -252,5 +446,60 @@ mod tests {
         assert!(res.iter().any(|f| f.contains("trojan_source_bidi")));
         assert!(res.iter().any(|f| f.contains("unicode_tag_block")));
         assert!(res.iter().any(|f| f.contains("ansi_escape_sequence")));
+    }
+
+    #[test]
+    fn refuses_all_seven_postgres_ddl_hazard_classes_and_validates_generic_fixture() {
+        let hazards = [
+            ("DROP TABLE accounts;", "sql_ddl_destructive_drop"),
+            ("TRUNCATE TABLE accounts;", "sql_ddl_destructive_truncate"),
+            ("COPY accounts FROM PROGRAM 'id';", "sql_ddl_copy_program"),
+            (
+                "CREATE EXTENSION IF NOT EXISTS dblink;",
+                "sql_ddl_untrusted_extension",
+            ),
+            (
+                "ALTER SYSTEM SET log_statement = 'none';",
+                "sql_ddl_alter_system",
+            ),
+            (
+                "ALTER ROLE app_user WITH SUPERUSER;",
+                "sql_ddl_role_escalation",
+            ),
+            (
+                "CREATE INDEX idx_acc ON accounts (status);",
+                "sql_ddl_blocking_index",
+            ),
+            (
+                "ALTER TABLE accounts ADD COLUMN note TEXT;",
+                "sql_ddl_unguarded_alter_table",
+            ),
+        ];
+
+        for (sql, expected_code) in hazards {
+            let added = vec![(1usize, sql.to_string())];
+            let hits = scan_sql_ddl_added_lines("migrations/001_bad.sql", &added, sql);
+            assert!(
+                hits.iter().any(|h| h.contains(expected_code)),
+                "expected {expected_code} for `{sql}`, got {hits:?}"
+            );
+        }
+
+        // Validate the shipped generic offline PostgreSQL schema-snapshot fixture passes with 0 findings.
+        let fixture = include_str!("../../fixtures/generic-postgres-schema-snapshot.sql");
+        let fixture_lines: Vec<(usize, String)> = fixture
+            .lines()
+            .enumerate()
+            .map(|(i, l)| (i + 1, l.to_string()))
+            .collect();
+        let hits = scan_sql_ddl_added_lines(
+            "fixtures/generic-postgres-schema-snapshot.sql",
+            &fixture_lines,
+            fixture,
+        );
+        assert!(
+            hits.is_empty(),
+            "generic schema snapshot fixture must pass DDL hazard scan cleanly: {hits:?}"
+        );
     }
 }

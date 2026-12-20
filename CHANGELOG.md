@@ -2,6 +2,12 @@
 
 This file is the EXTERNAL changelog. Public product notes for the AEP 2.9 public tree live here. Internal ticket-close records remain on the INTERNAL changelog and do not ride this tree.
 
+## [2.9.0] - 2026-12-18 - Cartridge Dock FIPS 204 ML-DSA-65 Parity and x402 v2 Economics Codecs
+AEP 2.9 updates AEP-Base-Node/cartridge-dock to verify offline cartridge leases with FIPS 204 ML-DSA-65 via aep-lattice-crypto over .aep-cart SKU identifiers with extensible distributor SKU registration and adds x402 v2 Base64 JSON header codecs across Rust and TypeScript in AEP-Components/economics with zero third-party @x402 packages and zero unsafe blocks.
+
+- AEP-Base-Node/cartridge-dock/ switches offline lease signature verification from Ed25519 to FIPS 204 ML-DSA-65 (aep-lattice-crypto), defines open-protocol RUNSPACES_CARTRIDGE_SKU (aep-runspaces-addon-v1.aep-cart) plus PAM_CARTRIDGE_SKU (aep-pam-addon-v1.aep-cart) with DockedPamCartridge plus distributor SKU hooks while preserving the dummy 64-hex Biscuit seal denial guard and maintaining 0 cargo layer findings.
+- AEP-Components/economics/crate/src/x402_types.rs plus AEP-Components/economics/lib/x402.ts add additive x402 v2 Base64 JSON codecs (PAYMENT-REQUIRED, PAYMENT-SIGNATURE plus PAYMENT-RESPONSE) for CAIP-2 eip155:8453 Base USDC payloads with explicit placeholder payTo refusal.
+
 ## [2.9.0] - 2026-12-17 - Upgrade serde_json to 1.0.157 for RustSec Advisories
 AEP 2.9 pins workspace dependency serde_json to 1.0.157 and refreshes Cargo.lock to resolve RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 without modifying deny.toml or silencing any advisory.
 

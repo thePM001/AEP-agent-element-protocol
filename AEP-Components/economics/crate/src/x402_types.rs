@@ -341,3 +341,226 @@ pub fn compute_settlement_idempotency_key(
     }
     hex::encode(h.finalize())
 }
+
+// ---------------------------------------------------------------------------
+// x402 v2 / AEP-402 Base64 JSON Wire Codecs (PAYMENT-REQUIRED / SIGNATURE / RESPONSE)
+// ---------------------------------------------------------------------------
+
+pub const X402_V2_VERSION: u32 = 2;
+pub const HEADER_PAYMENT_REQUIRED_V2: &str = "PAYMENT-REQUIRED";
+pub const HEADER_PAYMENT_SIGNATURE_V2: &str = "PAYMENT-SIGNATURE";
+pub const HEADER_PAYMENT_RESPONSE_V2: &str = "PAYMENT-RESPONSE";
+pub const BASE_MAINNET_CAIP2: &str = "eip155:8453";
+pub const BASE_USDC_CONTRACT: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+pub const MAX_X402_V2_HEADER_BYTES: usize = 16 * 1024;
+const PLACEHOLDER_FA01_ADDR: &str = "0x000000000000000000000000000000000000fa01";
+const ZERO_EVM_ADDR: &str = "0x0000000000000000000000000000000000000000";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct X402V2Resource {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct X402V2AcceptsEntry {
+    pub scheme: String,
+    pub network: String,
+    pub amount: String,
+    pub asset: String,
+    pub pay_to: String,
+    pub max_timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct X402V2ChallengeHeader {
+    pub x402_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub resource: X402V2Resource,
+    pub accepts: Vec<X402V2AcceptsEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct X402V2SignatureHeader {
+    pub x402_version: u32,
+    pub accepted: X402V2AcceptsEntry,
+    pub payload: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<X402V2Resource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct X402V2ResponseHeader {
+    pub success: bool,
+    pub transaction: String,
+    pub network: String,
+    pub payer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aep402_receipt: Option<serde_json::Value>,
+}
+
+fn check_v2_accepts_entry(entry: &X402V2AcceptsEntry) -> Result<u128, EconomicsError> {
+    let _ = PaymentScheme::parse(&entry.scheme)?;
+    if !entry.network.contains(':') {
+        return Err(EconomicsError::X402(String::from(
+            "x402 v2 network requires CAIP-2 format",
+        )));
+    }
+    let addr = entry.pay_to.trim();
+    if addr.len() != 42
+        || !addr.starts_with("0x")
+        || !addr[2..].bytes().all(|b| b.is_ascii_hexdigit())
+        || addr.eq_ignore_ascii_case(PLACEHOLDER_FA01_ADDR)
+        || addr.eq_ignore_ascii_case(ZERO_EVM_ADDR)
+    {
+        return Err(EconomicsError::X402(String::from(
+            "x402 v2 payTo invalid, zero or placeholder (DENY on miss)",
+        )));
+    }
+    let amt = entry
+        .amount
+        .parse::<u128>()
+        .map_err(|_| EconomicsError::X402(String::from("x402 v2 invalid amount")))?;
+    if amt == 0 {
+        return Err(EconomicsError::X402(String::from(
+            "x402 v2 amount must be positive",
+        )));
+    }
+    Ok(amt)
+}
+
+pub fn encode_payment_required_v2_header(
+    challenge: &X402V2ChallengeHeader,
+) -> Result<String, EconomicsError> {
+    use base64::Engine;
+    if challenge.x402_version != X402_V2_VERSION || challenge.accepts.is_empty() {
+        return Err(EconomicsError::X402(String::from(
+            "x402 v2 challenge requires x402Version=2 and non-empty accepts",
+        )));
+    }
+    validate_facilitator_url(&challenge.resource.url)?;
+    for entry in &challenge.accepts {
+        check_v2_accepts_entry(entry)?;
+    }
+    let bytes = serde_json::to_vec(challenge)
+        .map_err(|e| EconomicsError::X402(format!("serialize x402 v2 challenge: {e}")))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+pub fn decode_payment_required_v2_header(
+    b64: &str,
+) -> Result<X402V2ChallengeHeader, EconomicsError> {
+    use base64::Engine;
+    let trimmed = b64.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_X402_V2_HEADER_BYTES {
+        return Err(EconomicsError::X402(String::from(
+            "PAYMENT-REQUIRED v2 header empty or oversized",
+        )));
+    }
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed))
+        .map_err(|e| EconomicsError::X402(format!("decode PAYMENT-REQUIRED v2 base64: {e}")))?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| EconomicsError::X402(String::from("PAYMENT-REQUIRED v2 not UTF-8")))?;
+    scan_x402_challenge(text)?;
+    let parsed: X402V2ChallengeHeader = serde_json::from_str(text)
+        .map_err(|e| EconomicsError::X402(format!("parse PAYMENT-REQUIRED v2 JSON: {e}")))?;
+    if parsed.x402_version != X402_V2_VERSION || parsed.accepts.is_empty() {
+        return Err(EconomicsError::X402(String::from(
+            "PAYMENT-REQUIRED v2 invalid version or accepts",
+        )));
+    }
+    validate_facilitator_url(&parsed.resource.url)?;
+    for entry in &parsed.accepts {
+        check_v2_accepts_entry(entry)?;
+    }
+    Ok(parsed)
+}
+
+pub fn encode_payment_signature_v2_header(
+    sig: &X402V2SignatureHeader,
+) -> Result<String, EconomicsError> {
+    use base64::Engine;
+    if sig.x402_version != X402_V2_VERSION {
+        return Err(EconomicsError::X402(String::from(
+            "PAYMENT-SIGNATURE v2 requires x402Version=2",
+        )));
+    }
+    check_v2_accepts_entry(&sig.accepted)?;
+    let bytes = serde_json::to_vec(sig)
+        .map_err(|e| EconomicsError::X402(format!("serialize PAYMENT-SIGNATURE v2: {e}")))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    if encoded.len() > MAX_X402_V2_HEADER_BYTES {
+        return Err(EconomicsError::X402(String::from(
+            "PAYMENT-SIGNATURE v2 exceeds 16 KiB header ceiling",
+        )));
+    }
+    Ok(encoded)
+}
+
+pub fn decode_payment_signature_v2_header(
+    b64: &str,
+) -> Result<X402V2SignatureHeader, EconomicsError> {
+    use base64::Engine;
+    let trimmed = b64.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_X402_V2_HEADER_BYTES {
+        return Err(EconomicsError::X402(String::from(
+            "PAYMENT-SIGNATURE v2 empty or oversized",
+        )));
+    }
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed))
+        .map_err(|e| EconomicsError::X402(format!("decode PAYMENT-SIGNATURE v2 base64: {e}")))?;
+    let parsed: X402V2SignatureHeader = serde_json::from_slice(&raw)
+        .map_err(|e| EconomicsError::X402(format!("parse PAYMENT-SIGNATURE v2 JSON: {e}")))?;
+    if parsed.x402_version != X402_V2_VERSION {
+        return Err(EconomicsError::X402(String::from(
+            "PAYMENT-SIGNATURE v2 requires x402Version=2",
+        )));
+    }
+    check_v2_accepts_entry(&parsed.accepted)?;
+    Ok(parsed)
+}
+
+pub fn encode_payment_response_v2_header(
+    resp: &X402V2ResponseHeader,
+) -> Result<String, EconomicsError> {
+    use base64::Engine;
+    if resp.transaction.trim().is_empty() || resp.payer.trim().is_empty() {
+        return Err(EconomicsError::X402(String::from(
+            "PAYMENT-RESPONSE v2 requires transaction and payer",
+        )));
+    }
+    let bytes = serde_json::to_vec(resp)
+        .map_err(|e| EconomicsError::X402(format!("serialize PAYMENT-RESPONSE v2: {e}")))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+pub fn decode_payment_response_v2_header(
+    b64: &str,
+) -> Result<X402V2ResponseHeader, EconomicsError> {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(b64.trim()))
+        .map_err(|e| EconomicsError::X402(format!("decode PAYMENT-RESPONSE v2 base64: {e}")))?;
+    serde_json::from_slice(&raw)
+        .map_err(|e| EconomicsError::X402(format!("parse PAYMENT-RESPONSE v2 JSON: {e}")))
+}

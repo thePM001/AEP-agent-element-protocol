@@ -572,6 +572,21 @@ pub fn verify(draft: &str) -> Report {
     )
 }
 
+/// Check whether the draft working tree still matches the immutable scanned tree digest.
+pub fn verify_working_tree_matches_scan(r: &Record) -> Result<(), String> {
+    if r.scan_tree.is_empty() {
+        return Err("draft has no recorded scan tree digest".into());
+    }
+    let live = git::write_tree(r)?;
+    if live != r.scan_tree {
+        return Err(format!(
+            "stale_working_tree_digest: live {} differs from verified scan tree {}",
+            live, r.scan_tree
+        ));
+    }
+    Ok(())
+}
+
 /// The trailers every landed commit carries.
 pub fn trailers(msg: &str, r: &Record) -> String {
     format!(

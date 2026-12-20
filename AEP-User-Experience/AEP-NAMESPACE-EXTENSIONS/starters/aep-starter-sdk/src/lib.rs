@@ -7,10 +7,135 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+
 /// Canonical JSON-RPC 2.0 error code when a verb is not projected in the active workflow state.
 pub const ERR_VERB_NOT_PROJECTED: i32 = -32004;
 /// Maximum payload bytes accepted by starter WASM ABI envelopes.
 pub const MAX_ENVELOPE_BYTES: usize = 4096;
+/// Default cumulative row budget per active lease across repeated read queries.
+pub const DEFAULT_MAX_ROWS_PER_LEASE: u64 = 5_000;
+/// Default cumulative serialized payload byte budget per active lease (1 MiB).
+pub const DEFAULT_MAX_BYTES_PER_LEASE: u64 = 1_048_576;
+/// Default per-query row limit ceiling for read-only database starters.
+pub const DEFAULT_MAX_SELECT_LIMIT: u64 = 500;
+
+/// Per-lease read budget policy governing repeated starter read invocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadBudgetPolicy {
+    pub max_select_limit: u64,
+    pub max_rows_per_lease: u64,
+    pub max_bytes_per_lease: u64,
+}
+
+impl Default for ReadBudgetPolicy {
+    fn default() -> Self {
+        Self {
+            max_select_limit: DEFAULT_MAX_SELECT_LIMIT,
+            max_rows_per_lease: DEFAULT_MAX_ROWS_PER_LEASE,
+            max_bytes_per_lease: DEFAULT_MAX_BYTES_PER_LEASE,
+        }
+    }
+}
+
+/// Cumulative rows and serialized payload bytes consumed under a single lease.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeaseBudgetUsage {
+    pub rows_consumed: u64,
+    pub bytes_consumed: u64,
+    pub calls_executed: u64,
+}
+
+/// Deterministic refusal reasons for per-lease read budget enforcement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseBudgetError {
+    EmptyLeaseId,
+    RowBudgetExhausted,
+    ByteBudgetExhausted,
+    CounterOverflow,
+}
+
+impl LeaseBudgetError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EmptyLeaseId => "lease identifier must not be empty",
+            Self::RowBudgetExhausted => "cumulative per-lease row budget exhausted",
+            Self::ByteBudgetExhausted => "cumulative per-lease serialized byte budget exhausted",
+            Self::CounterOverflow => "cumulative per-lease budget counter overflow",
+        }
+    }
+}
+
+/// Zero-dependency in-memory tracker enforcing cumulative per-lease row and byte caps.
+#[derive(Clone, Debug, Default)]
+pub struct LeaseReadBudgetTracker {
+    policy: ReadBudgetPolicy,
+    leases: BTreeMap<String, LeaseBudgetUsage>,
+}
+
+impl LeaseReadBudgetTracker {
+    pub fn new(policy: ReadBudgetPolicy) -> Self {
+        Self {
+            policy,
+            leases: BTreeMap::new(),
+        }
+    }
+
+    pub const fn policy(&self) -> ReadBudgetPolicy {
+        self.policy
+    }
+
+    /// Atomically verify and charge `rows` and `bytes` against `lease_id`.
+    /// On refusal, stored lease usage remains untouched.
+    pub fn try_consume(
+        &mut self,
+        lease_id: &str,
+        rows: u64,
+        bytes: u64,
+    ) -> Result<LeaseBudgetUsage, LeaseBudgetError> {
+        let trimmed = lease_id.trim();
+        if trimmed.is_empty() {
+            return Err(LeaseBudgetError::EmptyLeaseId);
+        }
+        let current = self.leases.get(trimmed).copied().unwrap_or_default();
+        let next_rows = current
+            .rows_consumed
+            .checked_add(rows)
+            .ok_or(LeaseBudgetError::CounterOverflow)?;
+        if next_rows > self.policy.max_rows_per_lease {
+            return Err(LeaseBudgetError::RowBudgetExhausted);
+        }
+        let next_bytes = current
+            .bytes_consumed
+            .checked_add(bytes)
+            .ok_or(LeaseBudgetError::CounterOverflow)?;
+        if next_bytes > self.policy.max_bytes_per_lease {
+            return Err(LeaseBudgetError::ByteBudgetExhausted);
+        }
+        let next_calls = current
+            .calls_executed
+            .checked_add(1)
+            .ok_or(LeaseBudgetError::CounterOverflow)?;
+        let updated = LeaseBudgetUsage {
+            rows_consumed: next_rows,
+            bytes_consumed: next_bytes,
+            calls_executed: next_calls,
+        };
+        self.leases.insert(trimmed.to_string(), updated);
+        Ok(updated)
+    }
+
+    pub fn usage(&self, lease_id: &str) -> LeaseBudgetUsage {
+        self.leases
+            .get(lease_id.trim())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn reset_lease(&mut self, lease_id: &str) {
+        self.leases.remove(lease_id.trim());
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowState {
@@ -406,5 +531,41 @@ mod tests {
         assert!(
             parse_starter_frame(b"starter:v1|state=read|verb=x\x00|host=a.b|tenant=t").is_none()
         );
+    }
+
+    #[test]
+    fn lease_budget_tracker_enforces_cumulative_row_and_byte_caps() {
+        let mut tracker = LeaseReadBudgetTracker::new(ReadBudgetPolicy {
+            max_select_limit: 50,
+            max_rows_per_lease: 100,
+            max_bytes_per_lease: 1024,
+        });
+        assert_eq!(
+            tracker.try_consume("", 1, 1),
+            Err(LeaseBudgetError::EmptyLeaseId)
+        );
+        let u1 = tracker.try_consume("lease-alpha", 40, 400);
+        assert!(u1.is_ok());
+        let u2 = tracker.try_consume("lease-alpha", 50, 400);
+        assert!(u2.is_ok());
+        // Cumulative row overshoot (90 + 20 > 100) must be denied without mutating counters.
+        assert_eq!(
+            tracker.try_consume("lease-alpha", 20, 50),
+            Err(LeaseBudgetError::RowBudgetExhausted)
+        );
+        assert_eq!(tracker.usage("lease-alpha").rows_consumed, 90);
+        // Cumulative byte overshoot (800 + 300 > 1024) must be denied without mutating counters.
+        assert_eq!(
+            tracker.try_consume("lease-alpha", 5, 300),
+            Err(LeaseBudgetError::ByteBudgetExhausted)
+        );
+        assert_eq!(tracker.usage("lease-alpha").bytes_consumed, 800);
+        // Overflow attempt must be denied deterministically.
+        assert_eq!(
+            tracker.try_consume("lease-alpha", u64::MAX, 1),
+            Err(LeaseBudgetError::CounterOverflow)
+        );
+        // Distinct lease has independent budget.
+        assert!(tracker.try_consume("lease-beta", 50, 500).is_ok());
     }
 }

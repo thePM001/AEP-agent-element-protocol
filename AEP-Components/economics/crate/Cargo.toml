@@ -26,6 +26,7 @@ aep-gap = { path = "../../gap/crate" }
 aep-kernel-types = { path = "../../kernel-types/crate" }
 aep-lattice-crypto = { path = "../../lattice-crypto/crate" }
 aep-scanners = { path = "../../scanners/crate" }
+base64.workspace = true
 clap.workspace = true
 hex.workspace = true
 ring = "0.17"

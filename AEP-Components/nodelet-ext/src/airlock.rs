@@ -603,7 +603,8 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
         let args_sha256 = host.sha256_hex(args_canonical.as_bytes());
 
         // 4. Enforce deterministic structural taint boundary (zero untrusted bytes into
-        // unpermitted action paths without explicit DECL + Admit).
+        // unpermitted action paths without explicit DECL + Admit) and record a tamper-evident
+        // RFC 6962 Evidence Ledger DENY receipt on refusal.
         if let Err(err) = self.taint.check_action_boundary(
             &req.session_id,
             &tool_def.action_path,
@@ -612,7 +613,35 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
             req.decl_token.as_ref(),
             host,
         ) {
-            return error_response(403, id, -32006, &err.to_string(), None);
+            let err_msg = err.to_string();
+            let pulse_slot = req.timestamp_ms / 1000;
+            let deny_event = format!(
+                "DENY|structural_taint|{}|{}|{}|{}|{}",
+                req.session_id, tool_def.action_path, target_verb, args_sha256, err_msg
+            );
+            let digest = host.sha256_hex(deny_event.as_bytes());
+            let deny_element_id = format!("deny-taint-{}", &digest[..16]);
+            let deny_receipt: LedgerReceipt =
+                self.ledger
+                    .append(&deny_element_id, pulse_slot, deny_event.as_bytes(), host);
+            let mut data = BTreeMap::new();
+            data.insert("decision".to_string(), JsonValue::Str("DENY".to_string()));
+            data.insert(
+                "element_id".to_string(),
+                JsonValue::Str(deny_element_id.clone()),
+            );
+            data.insert(
+                "merkle_root_hex".to_string(),
+                JsonValue::Str(deny_receipt.merkle_root_hex.clone()),
+            );
+            data.insert(
+                "leaf_index".to_string(),
+                JsonValue::Int(deny_receipt.leaf_index as i64),
+            );
+            let mut resp = error_response(403, id, -32006, &err_msg, Some(JsonValue::Object(data)));
+            resp.element_id = Some(deny_element_id);
+            resp.receipt_root_hex = Some(deny_receipt.merkle_root_hex);
+            return resp;
         }
 
         // 5. Optional automatic composition with already-docked customer Runspaces/PAM traits.
@@ -676,6 +705,9 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
 
         if let Some(taint_label) = outcome.marks_session_tainted {
             self.taint.record_taint(&req.session_id, taint_label);
+        } else if outcome.wrap_output_as_inert || payload_carries_inert_data(&outcome.payload, 0) {
+            self.taint
+                .record_taint(&req.session_id, TaintLabel::UntrustedExternal);
         }
 
         let final_payload = if outcome.wrap_output_as_inert {
@@ -841,6 +873,25 @@ impl<H: VerbHandler> SidewaysAirlock<H> {
             JsonValue::Array(vec![JsonValue::Object(msg)]),
         );
         ok_response(200, id, JsonValue::Object(res), None, None)
+    }
+}
+
+fn payload_carries_inert_data(val: &JsonValue, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match val {
+        JsonValue::Object(map) => {
+            if matches!(map.get("__aep_inert_data"), Some(JsonValue::Bool(true))) {
+                return true;
+            }
+            map.values()
+                .any(|v| payload_carries_inert_data(v, depth + 1))
+        }
+        JsonValue::Array(items) => items
+            .iter()
+            .any(|v| payload_carries_inert_data(v, depth + 1)),
+        _ => false,
     }
 }
 

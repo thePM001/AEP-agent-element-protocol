@@ -869,3 +869,139 @@ export class X402Gateway {
 export function createX402Gateway(config?: Partial<X402Config>): X402Gateway {
   return new X402Gateway(config);
 }
+
+// ---------------------------------------------------------------------------
+// x402 v2 / AEP-402 Base64 JSON Header Codecs (PAYMENT-REQUIRED / SIGNATURE / RESPONSE)
+// ---------------------------------------------------------------------------
+
+export const X402_V2_VERSION = 2 as const;
+export const BASE_MAINNET_CAIP2 = "eip155:8453" as const;
+export const BASE_USDC_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as const;
+export const MAX_X402_V2_HEADER_BYTES = 16 * 1024;
+const PLACEHOLDER_FA01 = "0x000000000000000000000000000000000000fa01";
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
+export interface X402V2ResourceInfo {
+  url: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface X402V2AcceptOption {
+  scheme: string;
+  network: string;
+  amount: string;
+  asset: string;
+  payTo: string;
+  maxTimeoutSeconds: number;
+  extra?: Record<string, unknown>;
+}
+
+export interface X402V2PaymentRequired {
+  x402Version: 2;
+  error?: string;
+  resource: X402V2ResourceInfo;
+  accepts: X402V2AcceptOption[];
+  extensions?: Record<string, unknown>;
+}
+
+export interface X402V2PaymentSignature {
+  x402Version: 2;
+  accepted: X402V2AcceptOption;
+  payload: Record<string, unknown>;
+  resource?: X402V2ResourceInfo;
+  extensions?: Record<string, unknown>;
+}
+
+export interface X402V2PaymentResponse {
+  success: boolean;
+  transaction: string;
+  network: string;
+  payer: string;
+  aep402Receipt?: Record<string, unknown>;
+}
+
+function assertValidV2Accept(opt: X402V2AcceptOption): void {
+  if (!["exact", "upto", "batch-settlement"].includes(opt.scheme)) {
+    throw new Error(`Unsupported x402 v2 scheme: ${opt.scheme}`);
+  }
+  if (!opt.network.includes(":")) {
+    throw new Error("x402 v2 network must use CAIP-2 format (e.g. eip155:8453)");
+  }
+  const addr = opt.payTo.trim();
+  if (
+    !/^0x[0-9a-fA-F]{40}$/.test(addr) ||
+    addr.toLowerCase() === PLACEHOLDER_FA01 ||
+    addr.toLowerCase() === ZERO_ADDRESS
+  ) {
+    throw new Error("x402 v2 payTo invalid, zero or placeholder (DENY on miss)");
+  }
+  const amt = BigInt(opt.amount);
+  if (amt <= 0n) {
+    throw new Error("x402 v2 amount must be positive");
+  }
+}
+
+export function encodePaymentRequiredV2Header(challenge: X402V2PaymentRequired): string {
+  if (challenge.x402Version !== X402_V2_VERSION || challenge.accepts.length === 0) {
+    throw new Error("PAYMENT-REQUIRED v2 requires x402Version=2 and non-empty accepts");
+  }
+  const urlCheck = validateFacilitatorUrl(challenge.resource.url);
+  if (!urlCheck.ok) throw new Error(urlCheck.reason);
+  for (const opt of challenge.accepts) assertValidV2Accept(opt);
+  return Buffer.from(JSON.stringify(challenge), "utf8").toString("base64");
+}
+
+export function decodePaymentRequiredV2Header(headerB64: string): X402V2PaymentRequired {
+  const trimmed = headerB64.trim();
+  if (!trimmed || trimmed.length > MAX_X402_V2_HEADER_BYTES) {
+    throw new Error("PAYMENT-REQUIRED v2 header empty or exceeds 16 KiB");
+  }
+  const jsonText = Buffer.from(trimmed, "base64").toString("utf8");
+  const scanned = scanX402Challenge(jsonText);
+  if (!scanned.ok) throw new Error(scanned.reason);
+  const parsed = JSON.parse(jsonText) as X402V2PaymentRequired;
+  if (parsed.x402Version !== X402_V2_VERSION || !Array.isArray(parsed.accepts) || parsed.accepts.length === 0) {
+    throw new Error("PAYMENT-REQUIRED v2 invalid x402Version or empty accepts");
+  }
+  const urlCheck = validateFacilitatorUrl(parsed.resource.url);
+  if (!urlCheck.ok) throw new Error(urlCheck.reason);
+  for (const opt of parsed.accepts) assertValidV2Accept(opt);
+  return parsed;
+}
+
+export function encodePaymentSignatureV2Header(sig: X402V2PaymentSignature): string {
+  if (sig.x402Version !== X402_V2_VERSION) {
+    throw new Error("PAYMENT-SIGNATURE v2 requires x402Version=2");
+  }
+  assertValidV2Accept(sig.accepted);
+  const encoded = Buffer.from(JSON.stringify(sig), "utf8").toString("base64");
+  if (encoded.length > MAX_X402_V2_HEADER_BYTES) {
+    throw new Error("PAYMENT-SIGNATURE v2 exceeds 16 KiB cap");
+  }
+  return encoded;
+}
+
+export function decodePaymentSignatureV2Header(headerB64: string): X402V2PaymentSignature {
+  const trimmed = headerB64.trim();
+  if (!trimmed || trimmed.length > MAX_X402_V2_HEADER_BYTES) {
+    throw new Error("PAYMENT-SIGNATURE v2 empty or exceeds 16 KiB cap");
+  }
+  const parsed = JSON.parse(Buffer.from(trimmed, "base64").toString("utf8")) as X402V2PaymentSignature;
+  if (parsed.x402Version !== X402_V2_VERSION) {
+    throw new Error("PAYMENT-SIGNATURE v2 requires x402Version=2");
+  }
+  assertValidV2Accept(parsed.accepted);
+  return parsed;
+}
+
+export function encodePaymentResponseV2Header(resp: X402V2PaymentResponse): string {
+  if (!resp.transaction.trim() || !resp.payer.trim()) {
+    throw new Error("PAYMENT-RESPONSE v2 requires transaction and payer");
+  }
+  return Buffer.from(JSON.stringify(resp), "utf8").toString("base64");
+}
+
+export function decodePaymentResponseV2Header(headerB64: string): X402V2PaymentResponse {
+  return JSON.parse(Buffer.from(headerB64.trim(), "base64").toString("utf8")) as X402V2PaymentResponse;
+}
