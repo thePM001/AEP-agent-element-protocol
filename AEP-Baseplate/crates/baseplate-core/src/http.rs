@@ -121,6 +121,17 @@ pub(crate) fn reply_busy(mut stream: TcpStream) {
         b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 11\r\nconnection: close\r\n\r\nserver busy",
     );
     let _ = stream.flush();
+    // Half-close write side and briefly drain unread request bytes so Windows Winsock
+    // delivers the 503 with a clean FIN rather than an abortive RST on socket drop.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let mut drain = [0u8; 1024];
+    for _ in 0..4 {
+        match stream.read(&mut drain) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// A running HTTP front. Dropping it does not stop it; call [`ServeHandle::stop`].

@@ -7,8 +7,13 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+fn probe_env_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 use baseplate_bundle::{
     pack, Access, Manifest, McpTransport, NodeletMetadata, PublisherKey, MANIFEST_SCHEMA,
@@ -38,6 +43,7 @@ fn send_raw_get(addr: SocketAddr, path: &str) -> String {
     let req = format!("GET {path} HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).unwrap();
     stream.flush().unwrap();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
     let mut buf = String::new();
     let _ = stream.read_to_string(&mut buf);
     buf
@@ -94,7 +100,7 @@ fn bp190_control_worker_pool_returns_503_when_saturated() {
     let mut holder = TcpStream::connect(addr).unwrap();
     holder.write_all(b"GET / HTTP/1.1\r\n").unwrap();
     holder.flush().unwrap();
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(80));
 
     let overflow = send_raw_get(addr, "/");
     if fault_enabled() {
@@ -109,7 +115,7 @@ fn bp190_control_worker_pool_returns_503_when_saturated() {
     );
 
     drop(holder);
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(80));
 
     let ok = send_raw_get(addr, "/");
     assert!(
@@ -141,7 +147,7 @@ fn bp190_app_worker_pool_returns_503_when_saturated() {
     let mut holder = TcpStream::connect(addr).unwrap();
     holder.write_all(b"GET / HTTP/1.1\r\n").unwrap();
     holder.flush().unwrap();
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(80));
 
     let overflow = send_raw_get(addr, HEALTH_PATH);
     if fault_enabled() {
@@ -153,7 +159,7 @@ fn bp190_app_worker_pool_returns_503_when_saturated() {
     );
 
     drop(holder);
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(80));
 
     let ok = send_raw_get(addr, HEALTH_PATH);
     assert!(
@@ -261,6 +267,7 @@ fn bp190_nodelet_status_direct_lookup_and_stdio_cache_invalidation() {
 
 #[test]
 fn bp190_live_node_probe_caches_within_ttl_and_caps_response() {
+    let _env_guard = probe_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
@@ -290,6 +297,7 @@ fn bp190_live_node_probe_caches_within_ttl_and_caps_response() {
     });
 
     let ede_dir = tempfile::tempdir().unwrap();
+    let _env_guard = probe_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("BASEPLATE_OFFLINE", "0");
     std::env::set_var("BASEPLATE_EBN_ADDR", addr.to_string());
     std::env::set_var("BASEPLATE_EDE_ROOT", ede_dir.path());
@@ -364,6 +372,7 @@ fn bp190_probe_rejects_non_loopback_and_nodelet_status_rejects_non_nodelet() {
     assert!(sup.nodelet_status("does-not-exist").is_err());
     sup.stop("plain-app");
 
+    let _env_guard = probe_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("BASEPLATE_OFFLINE", "0");
     std::env::set_var("BASEPLATE_EBN_ADDR", "169.254.169.254:80");
     clear_live_node_probe_cache();

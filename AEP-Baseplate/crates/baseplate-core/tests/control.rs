@@ -1905,7 +1905,8 @@ fn aep_fa_account_billing_and_capabilities_round_trip() {
     );
 
     let css = std::fs::read_to_string(format!("{}/../../ui/app.css", env!("CARGO_MANIFEST_DIR")))
-        .unwrap();
+        .unwrap()
+        .replace("\r\n", "\n");
     let rail_pos = css.find("\n.rail-item {").unwrap();
     let rail_slice = &css[rail_pos..rail_pos + 320];
     assert!(
@@ -2292,7 +2293,9 @@ fn baseplate_080_brutalist_sharp_radius_and_grid() {
     let addr = control.addr();
     let res = call(addr, "GET", "/ui/app.css", &[], b"");
     assert_eq!(res.status, 200);
-    let mut css = String::from_utf8(res.body).expect("app.css utf8");
+    let mut css = String::from_utf8(res.body)
+        .expect("app.css utf8")
+        .replace("\r\n", "\n");
     if std::env::var("AEP_BASEPLATE080_FAULT").as_deref() == Ok("1") {
         css.push_str("\n.c-node { border-radius: 14px; }\n");
     }
@@ -2818,7 +2821,9 @@ fn baseplate_150_obsidian_design_invariants() {
     let addr = control.addr();
     let res_css = call(addr, "GET", "/ui/app.css", &[], b"");
     assert_eq!(res_css.status, 200);
-    let mut css = String::from_utf8(res_css.body).expect("app.css utf8");
+    let mut css = String::from_utf8(res_css.body)
+        .expect("app.css utf8")
+        .replace("\r\n", "\n");
     let res_js = call(addr, "GET", "/ui/app.js", &[], b"");
     assert_eq!(res_js.status, 200);
     let mut js = String::from_utf8(res_js.body).expect("app.js utf8");
@@ -3180,7 +3185,9 @@ fn baseplate_070_full_page_canvas_navigation_invariants() {
     let (_dir, _sup, control, _bundle) = setup(18481);
     let addr = control.addr();
     let mut js = String::from_utf8(call(addr, "GET", "/ui/app.js", &[], b"").body).unwrap();
-    let css = String::from_utf8(call(addr, "GET", "/ui/app.css", &[], b"").body).unwrap();
+    let css = String::from_utf8(call(addr, "GET", "/ui/app.css", &[], b"").body)
+        .unwrap()
+        .replace("\r\n", "\n");
     if std::env::var("AEP_BASEPLATE070_FAULT").as_deref() == Ok("1") {
         js = js.replace("document.body.classList.toggle('page-mode'", "// removed");
     }
