@@ -79,7 +79,7 @@ Section "Install"
   WriteRegStr HKCU "Software\Classes\NlaBaseplate.Bundle\shell\open\command" "" '"$INSTDIR\baseplate-shell.exe" --open-bundle "%1"'
 
   ; 3b. Register $INSTDIR on HKCU\Environment Path and broadcast environment change
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$d = ''$INSTDIR''; $p = [Environment]::GetEnvironmentVariable(''Path'', ''User''); $parts = @(); if ($p) { $parts = @($p -split '';'' | Where-Object { $_ -and ($_ -ne $d) }) }; [Environment]::SetEnvironmentVariable(''Path'', (($parts + $d) -join '';''), ''User'')"'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$d = $\'$INSTDIR$\'; $$p = [Environment]::GetEnvironmentVariable($\'Path$\', $\'User$\'); $$parts = @(); if ($$p) { $$parts = @($$p -split $\';$\' | Where-Object { $$_ -and ($$_ -ne $$d) }) }; [Environment]::SetEnvironmentVariable($\'Path$\', (($$parts + $$d) -join $\';$\'), $\'User$\')"'
 
   ; 4. Register background service
   nsExec::ExecToLog '"$INSTDIR\baseplate.exe" service install --platform windows --binary "$INSTDIR\baseplate.exe"'
@@ -93,8 +93,8 @@ SectionEnd
 Section "Uninstall"
   nsExec::ExecToLog 'taskkill /F /IM baseplate-shell.exe'
   nsExec::ExecToLog 'taskkill /F /IM baseplate.exe'
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Unregister-ScheduledTask -TaskName NlaBaseplateService -Confirm:$false -ErrorAction SilentlyContinue"'
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$d = ''$INSTDIR''; $p = [Environment]::GetEnvironmentVariable(''Path'', ''User''); if ($p) { $kept = @($p -split '';'' | Where-Object { $_ -and ($_ -ne $d) }); [Environment]::SetEnvironmentVariable(''Path'', ($kept -join '';''), ''User'') }"'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Unregister-ScheduledTask -TaskName NlaBaseplateService -Confirm:$$false -ErrorAction SilentlyContinue"'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$d = $\'$INSTDIR$\'; $$p = [Environment]::GetEnvironmentVariable($\'Path$\', $\'User$\'); if ($$p) { $$kept = @($$p -split $\';$\' | Where-Object { $$_ -and ($$_ -ne $$d) }); [Environment]::SetEnvironmentVariable($\'Path$\', ($$kept -join $\';$\'), $\'User$\') }"'
   Delete "$DESKTOP\NLA Baseplate.lnk"
   RMDir /r "$SMPROGRAMS\NLA Baseplate"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

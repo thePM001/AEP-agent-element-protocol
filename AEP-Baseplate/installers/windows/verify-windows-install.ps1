@@ -49,9 +49,13 @@ $TmpBad = Join-Path $env:TEMP 'baseplate-bad-update.nlab-update'
 $BadBytes = New-Object byte[] 64
 [System.IO.File]::WriteAllBytes($TmpBad, $BadBytes)
 try {
+  $ErrorActionPreference = 'Continue'
   & $BaseplateExe update verify $TmpBad --current-version 0.1.0 --target x86_64-pc-windows-msvc 2>$null
-  if ($LASTEXITCODE -eq 0) { throw "Expected wrong-signature update verify to fail nonzero" }
+  $BadRc = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($BadRc -eq 0) { throw "Expected wrong-signature update verify to fail nonzero" }
 } finally {
+  $ErrorActionPreference = 'Stop'
   Remove-Item -Force -ErrorAction SilentlyContinue $TmpBad
 }
 
@@ -59,3 +63,4 @@ $Proc = Get-Process -Name 'baseplate-shell' -ErrorAction SilentlyContinue
 if (-not $Proc) { throw "NLA Baseplate did not auto-open after install" }
 
 Write-Output "BASEPLATE-030 WINDOWS VERIFY PASS"
+Stop-Process -Name 'baseplate-shell' -Force -ErrorAction SilentlyContinue
