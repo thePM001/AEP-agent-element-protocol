@@ -16,8 +16,9 @@ pub use gapdsl::{
 };
 pub use schema::{
     address_of, collect_gap_files, composition_problems, gapdsl_expression_problems,
-    is_instruction, load_time_wall_problems, read_documents, validate_instruction_v13, Document,
-    GapChecker, Problem, SourceReport, ACTION_TYPES, COMPOSITION_TYPES,
+    is_instruction, load_time_wall_problems, read_documents, validate_draft202012_bounded,
+    validate_instruction_v13, Document, GapChecker, Problem, SourceReport, ACTION_TYPES,
+    COMPOSITION_TYPES,
 };
 
 use serde_json::Value as JsonValue;
@@ -182,5 +183,27 @@ mod aep_sec_060_tests {
         );
         assert_eq!(ctx.get("items.1.id"), Some(&GapDslValue::Int(2)));
         assert!(try_eval_context_from_json(&json!([1, 2, 3])).is_err());
+    }
+
+    #[test]
+    fn validate_draft202012_bounded_enforces_schema_size_and_depth() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type"],
+            "properties": {
+                "type": { "const": "http" }
+            }
+        });
+        assert!(validate_draft202012_bounded(&schema, &json!({"type": "http"}), 4096, 32).is_ok());
+        assert!(validate_draft202012_bounded(&schema, &json!({"type": "mcp"}), 4096, 32).is_err());
+        assert!(validate_draft202012_bounded(&schema, &json!({"type": "http"}), 16, 32).is_err());
+
+        let mut deep = json!({"leaf": 1});
+        for _ in 0..34 {
+            deep = json!({"n": deep});
+        }
+        assert!(validate_draft202012_bounded(&schema, &deep, 65_536, 32).is_err());
     }
 }

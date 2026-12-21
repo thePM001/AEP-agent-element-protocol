@@ -1,0 +1,16 @@
+<installer-gui-script minSpecVersion="2">
+  <title>NLA Baseplate</title>
+  <organization>agency.newlisbon</organization>
+  <domains enable_localSystem="true" enable_currentUserHome="true"/>
+  <options customize="never" require-scripts="true" rootVolumeOnly="true"/>
+  <choices-outline>
+    <line choice="default">
+      <line choice="agency.newlisbon.baseplate"/>
+    </line>
+  </choices-outline>
+  <choice id="default"/>
+  <choice id="agency.newlisbon.baseplate" visible="false">
+    <pkg-ref id="agency.newlisbon.baseplate"/>
+  </choice>
+  <pkg-ref id="agency.newlisbon.baseplate" version="0.1.0" onConclusion="none">baseplate-app.pkg</pkg-ref>
+</installer-gui-script>

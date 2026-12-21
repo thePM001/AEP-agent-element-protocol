@@ -1,0 +1,12 @@
+[package]
+name = "baseplate-componentize"
+description = "Turns a core module of the world aep:baseplate/app into a component"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+wit-component.workspace = true
+wit-parser.workspace = true

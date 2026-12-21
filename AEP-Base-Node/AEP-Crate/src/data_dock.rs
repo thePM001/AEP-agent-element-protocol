@@ -359,6 +359,7 @@ fn presented_key(headers: &HeaderMap) -> Option<String> {
 #[derive(Clone)]
 pub struct DataDockState {
     pub runtime: Arc<DockingRuntime>,
+    pub cartridges: Option<Arc<crate::cartridge_runtime::LiveCartridgeRuntime>>,
     pub listen_port: u16,
     pub ucb_port: u16,
     pub data_dir: PathBuf,
@@ -379,12 +380,21 @@ impl DataDockState {
             .unwrap_or(UCB_DEFAULT_PORT);
         Self {
             runtime,
+            cartridges: None,
             listen_port: cfg.listen_port,
             ucb_port,
             data_dir,
             internet_up,
             api_key_digest: cfg.api_key.as_deref().map(key_digest),
         }
+    }
+
+    pub fn with_cartridge_runtime(
+        mut self,
+        cartridges: Arc<crate::cartridge_runtime::LiveCartridgeRuntime>,
+    ) -> Self {
+        self.cartridges = Some(cartridges);
+        self
     }
 
     fn key_required(&self) -> bool {
@@ -445,6 +455,11 @@ pub fn build_router(state: DataDockState) -> Router {
         .route("/v1/ledger", get(ledger_handler))
         .route("/v1/events", get(events_handler))
         .route("/v1/actions", post(actions_handler))
+        .route("/v1/cartridges/status", get(cartridge_status_handler))
+        .route(
+            "/v1/cartridges/pam/invoke",
+            post(cartridge_pam_invoke_handler),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_key));
     Router::new()
         .route("/health", get(health_handler))
@@ -809,6 +824,89 @@ async fn events_handler(
             Json(json!({
                 "ok": false,
                 "error": error
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn cartridge_status_handler(State(state): State<DataDockState>) -> impl IntoResponse {
+    let now_unix = crate::now_unix() as i64;
+    let Some(cartridges) = state.cartridges.clone() else {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "headless": true,
+                "baseplate_required": false,
+                "mounted": false,
+                "error_code": aep_cartridge_dock::PAM_ENTITLEMENT_REQUIRED_CODE,
+            })),
+        )
+            .into_response();
+    };
+    let status = match tokio::task::spawn_blocking(move || cartridges.status_json(now_unix)).await {
+        Ok(v) => v,
+        Err(e) => json!({
+            "ok": false,
+            "error": format!("cartridge status worker failed: {e}"),
+        }),
+    };
+    (StatusCode::OK, Json(status)).into_response()
+}
+
+async fn cartridge_pam_invoke_handler(
+    State(state): State<DataDockState>,
+    Json(req): Json<aep_cartridge_dock::DockPamRequest>,
+) -> impl IntoResponse {
+    let now_unix = crate::now_unix() as i64;
+    let Some(cartridges) = state.cartridges.clone() else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "error": aep_cartridge_dock::PAM_ENTITLEMENT_REQUIRED_CODE,
+                "detail": "no live Cartridge Dock initialized on this AEP Base Node",
+                "sku_id": aep_cartridge_dock::FA_PAM_SKU,
+            })),
+        )
+            .into_response();
+    };
+    let outcome = tokio::task::spawn_blocking(move || cartridges.invoke_pam(&req, now_unix)).await;
+    match outcome {
+        Ok(Ok(resp)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "response": resp,
+            })),
+        )
+            .into_response(),
+        Ok(Err(aep_cartridge_dock::CartridgeDockError::EntitlementRequired { code, detail })) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "error": code,
+                "detail": detail,
+                "sku_id": aep_cartridge_dock::FA_PAM_SKU,
+                "fa_skill_url": aep_cartridge_dock::FA_SKILL_URL,
+            })),
+        )
+            .into_response(),
+        Ok(Err(aep_cartridge_dock::CartridgeDockError::CartridgeExecutionFailed { detail })) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "ok": false,
+                "error": "aep.cartridge.execution_failed",
+                "detail": detail,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "ok": false,
+                "error": format!("cartridge PAM worker failed: {e}"),
             })),
         )
             .into_response(),

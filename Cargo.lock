@@ -149,9 +149,11 @@ dependencies = [
  "aep-agent-control-hub",
  "aep-agentmesh",
  "aep-base-node-pulse",
+ "aep-cartridge-dock",
  "aep-dock-line-reader",
  "aep-dock-request-poison",
  "aep-dock-transport",
+ "aep-economics",
  "aep-envelope",
  "aep-evaluation-chain",
  "aep-kernel-types",
@@ -166,9 +168,11 @@ dependencies = [
  "aep-ucm-core",
  "aep-ucm-receipt",
  "aep-wall-set-backpressure",
+ "aep-x402-airlock",
  "aes-gcm",
  "anyhow",
  "axum",
+ "base64",
  "clap",
  "hex",
  "hyper",
@@ -212,12 +216,27 @@ dependencies = [
 name = "aep-cartridge-dock"
 version = "2.9.0"
 dependencies = [
+ "aep-economics",
  "aep-lattice-crypto",
+ "aep-x402-airlock",
+ "aes-gcm",
+ "axum",
+ "base64",
  "hex",
+ "libc",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "wasmparser 0.254.2",
+ "wasmtime",
+ "wat",
+ "zeroize",
 ]
 
 [[package]]
@@ -317,20 +336,33 @@ dependencies = [
 name = "aep-coshell"
 version = "2.9.0"
 dependencies = [
+ "aep-agentmesh",
+ "aep-cartridge-dock",
  "aep-caw-dock",
  "aep-caw-egress",
  "aep-caw-policy",
  "aep-caw-runtime",
  "aep-dynaep",
+ "aep-economics",
  "aep-egress-address",
+ "aep-envelope",
+ "aep-lattice-crypto",
+ "aep-live-entry",
  "aep-scanners",
  "aep-workspaces",
+ "aep-x402-airlock",
+ "aes-gcm",
+ "axum",
+ "base64",
  "hex",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "wat",
 ]
 
 [[package]]
@@ -834,6 +866,7 @@ dependencies = [
 name = "aep-runspace-sdk"
 version = "2.9.0"
 dependencies = [
+ "base64",
  "hex",
  "ring",
  "serde",
@@ -901,11 +934,13 @@ version = "2.9.0"
 dependencies = [
  "aep-agentmesh",
  "aep-dock-transport",
+ "aep-economics",
  "aep-egress-address",
  "aep-lattice-crypto",
  "aep-source-check",
  "aep-ucb-perimeter-v1",
  "aep-wall-set-backpressure",
+ "aep-x402-airlock",
  "axum",
  "clap",
  "hex",
@@ -1144,6 +1179,30 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-x402-airlock"
+version = "2.9.0"
+dependencies = [
+ "aep-admit",
+ "aep-economics",
+ "aep-egress-address",
+ "aep-gap",
+ "aep-kernel-types",
+ "aep-lattice-crypto",
+ "aep-live-entry",
+ "aep-scanners",
+ "base64",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

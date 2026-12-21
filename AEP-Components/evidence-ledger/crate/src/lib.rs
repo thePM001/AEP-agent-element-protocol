@@ -41,10 +41,13 @@ pub use crypto::{
 };
 #[cfg(feature = "native")]
 pub use helix::{
-    compute_entry_vertex_id, compute_verif_vertex_id, validate_session_id, CostRecord,
-    EntryAppendInput, EntryVertex, HelicalLedger, HelixCoords, HelixError, HelixVerifyOptions,
-    HelixVerifyReport, TokenUsage, VerificationKind, VerificationRungInput, VerificationVertex,
-    DEFAULT_POLICY_SCOPE_HASH, ENTRY_SCHEMA_V1, VERIF_SCHEMA_V1,
+    compute_entry_vertex_id, compute_verif_vertex_id, to_compact_header_witness,
+    to_compact_header_witness_signed, validate_session_id, verify_compact_header_witness,
+    CompactHeaderWitness, CostRecord, EntryAppendInput, EntryVertex, HelicalLedger, HelixCoords,
+    HelixError, HelixVerifyOptions, HelixVerifyReport, TokenUsage, VerificationKind,
+    VerificationRungInput, VerificationVertex, COMPACT_WITNESS_VERSION_V1,
+    DEFAULT_POLICY_SCOPE_HASH, ENTRY_SCHEMA_V1, MAX_COMPACT_HEADER_WITNESS_JSON_BYTES,
+    VERIF_SCHEMA_V1,
 };
 pub use merkle::{
     compute_root as rfc6962_compute_root, generate_consistency_proof, generate_inclusion_proof,

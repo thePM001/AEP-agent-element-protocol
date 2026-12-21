@@ -16,8 +16,8 @@ const REPO = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const SCRIPT_EXT = new Set([".ts", ".mts", ".cts", ".mjs", ".js", ".cjs"]);
 const JS_EXT = new Set([".mjs", ".js", ".cjs"]);
 const EXPORT_AREA = String.fromCharCode(65, 69, 80, 45, 78, 79, 83, 72, 73, 80);
-/** Folders that are not scripts of this check: the kit, build output and the areas that do not ship. */
-const SKIP_TOP = new Set(["AEP-Components", "rust", EXPORT_AREA, EXPORT_AREA.slice(4)]);
+/** Folders that are not scripts of this check: the kit, standalone Baseplate desktop workspace, build output and the areas that do not ship. */
+const SKIP_TOP = new Set(["AEP-Components", "AEP-Baseplate", "rust", EXPORT_AREA, EXPORT_AREA.slice(4)]);
 const SKIP_ANY = new Set(["node_modules", "target", "dist", ".git"]);
 
 /** Every script file outside AEP-Components, relative to the root with forward slashes. */

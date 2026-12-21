@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/baseplate-bundle",
+  "crates/baseplate-caps",
+  "crates/baseplate-core",
+  "crates/baseplate-service",
+  "crates/baseplate-cli",
+  "tools/componentize",
+]
+exclude = ["test-apps/hello", "shell", "bundles/aep", "bundles/receipt-verifier"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0.104"
+thiserror = "2.0.21"
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "0.8.23"
+# Pin patched release closing RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+serde_json = "1.0.157"
+sha2 = "0.11.1"
+hex = "0.4.3"
+tar = { version = "0.4.46", default-features = false }
+ml-dsa = { version = "0.1.2", features = ["zeroize"] }
+zeroize = { version = "1.9.1", default-features = false }
+# Pin patched release closing wasmtime 48.0.7 RustSec advisories (including RUSTSEC-2026-0637).
+wasmtime = { version = "=48.0.11", default-features = false, features = ["runtime", "cranelift", "component-model", "pooling-allocator", "std"] }
+clap = { version = "4.6.7", features = ["derive"] }
+tempfile = "3.27.0"
+wit-component = "0.254.2"
+wit-parser = "0.254.2"
+baseplate-bundle = { path = "crates/baseplate-bundle" }
+baseplate-caps = { path = "crates/baseplate-caps" }
+baseplate-core = { path = "crates/baseplate-core" }
+baseplate-service = { path = "crates/baseplate-service" }

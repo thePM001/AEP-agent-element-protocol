@@ -1,0 +1,17 @@
+[package]
+name = "baseplate-hello"
+description = "Test app of NLA Baseplate for the world aep:baseplate/app, built for wasm32-unknown-unknown"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+
+[workspace]

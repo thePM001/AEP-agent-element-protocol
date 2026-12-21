@@ -13,6 +13,23 @@ use aep_scanners::{
     ScannerPipeline,
 };
 use serde_json::Value;
+use std::sync::OnceLock;
+
+/// Reusable read-only economics scanner and egress-address policy bundle initialized once per process.
+struct EconomicsScannerCache {
+    pipeline: ScannerPipeline,
+    egress: EgressPolicy,
+}
+
+impl EconomicsScannerCache {
+    fn shared() -> &'static Self {
+        static CACHE: OnceLock<EconomicsScannerCache> = OnceLock::new();
+        CACHE.get_or_init(|| Self {
+            pipeline: ScannerPipeline::new(ScanPolicy::default_envelope()),
+            egress: EgressPolicy::default(),
+        })
+    }
+}
 
 /// Normalize prompt text via `aep-scanners` so invisible Unicode tags, zero-width
 /// padding and confusable smuggling cannot distort token/cost estimates.
@@ -37,15 +54,14 @@ pub fn validate_facilitator_url(url: &str) -> Result<(), EconomicsError> {
         )));
     }
 
-    let policy = EgressPolicy::default();
-    if let Err(err) = check_url(trimmed, &policy) {
+    let cache = EconomicsScannerCache::shared();
+    if let Err(err) = check_url(trimmed, &cache.egress) {
         return Err(EconomicsError::ScannerDenied(format!(
             "facilitator_url failed egress address check: {err}"
         )));
     }
 
-    let pipeline = ScannerPipeline::new(ScanPolicy::default_envelope());
-    let scan = pipeline.scan(trimmed);
+    let scan = cache.pipeline.scan(trimmed);
     if scan.hard_blocked {
         let cats = scan.summary_categories().join(", ");
         return Err(EconomicsError::ScannerDenied(format!(
@@ -58,8 +74,7 @@ pub fn validate_facilitator_url(url: &str) -> Result<(), EconomicsError> {
 /// Scan an inbound HTTP 402 challenge header, resource description or facilitator
 /// reply body via `aep-scanners` before exposing it to an agent or workflow.
 pub fn scan_x402_challenge(payload: &str) -> Result<(), EconomicsError> {
-    let pipeline = ScannerPipeline::new(ScanPolicy::default_envelope());
-    let scan = pipeline.scan(payload);
+    let scan = EconomicsScannerCache::shared().pipeline.scan(payload);
     if scan.hard_blocked {
         let cats = scan.summary_categories().join(", ");
         return Err(EconomicsError::ScannerDenied(format!(
@@ -72,8 +87,7 @@ pub fn scan_x402_challenge(payload: &str) -> Result<(), EconomicsError> {
 /// Scrub secrets (API keys, Bearer tokens, private keys, credentials) and PII from
 /// upstream error bodies, billing logs and Evidence Ledger text fields.
 pub fn redact_billing_text(raw: &str) -> String {
-    let pipeline = ScannerPipeline::new(ScanPolicy::default_envelope());
-    let scan = pipeline.scan(raw);
+    let scan = EconomicsScannerCache::shared().pipeline.scan(raw);
     let mut out = raw.to_string();
 
     // Redact known sensitive matched tokens or full string if scanner detects secrets/PII.
@@ -117,8 +131,7 @@ pub fn redact_billing_text(raw: &str) -> String {
 pub fn redact_json_value(value: &mut Value) {
     match value {
         Value::String(s) => {
-            let pipeline = ScannerPipeline::new(ScanPolicy::default_envelope());
-            let scan = pipeline.scan(s);
+            let scan = EconomicsScannerCache::shared().pipeline.scan(s);
             let sensitive = scan.findings.iter().any(|f| {
                 let c = f.category.to_ascii_lowercase();
                 let sc = f.scanner.to_ascii_lowercase();

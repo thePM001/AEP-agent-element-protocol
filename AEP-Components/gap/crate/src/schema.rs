@@ -168,6 +168,123 @@ pub fn validate_instruction_v13(doc: &Value) -> Result<(), Vec<String>> {
     }
 }
 
+/// Measure JSON container nesting depth iteratively up to `limit`, returning `Err` once exceeded.
+fn check_value_depth(root: &Value, max_depth: usize, label: &str) -> Result<(), String> {
+    let mut stack: Vec<(&Value, usize)> = vec![(root, 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > max_depth {
+            return Err(format!(
+                "{label} exceeds max JSON nesting depth {max_depth}"
+            ));
+        }
+        match node {
+            Value::Array(items) => {
+                let next = depth.saturating_add(1);
+                if next > max_depth {
+                    return Err(format!(
+                        "{label} exceeds max JSON nesting depth {max_depth}"
+                    ));
+                }
+                for item in items {
+                    if matches!(item, Value::Array(_) | Value::Object(_)) {
+                        stack.push((item, next));
+                    }
+                }
+            }
+            Value::Object(map) => {
+                let next = depth.saturating_add(1);
+                if next > max_depth {
+                    return Err(format!(
+                        "{label} exceeds max JSON nesting depth {max_depth}"
+                    ));
+                }
+                for value in map.values() {
+                    if matches!(value, Value::Array(_) | Value::Object(_)) {
+                        stack.push((value, next));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Validate an arbitrary JSON `instance` against a Draft 2020-12 `schema` under explicit
+/// serialized byte and container nesting depth caps (reusing the crate's `jsonschema` 0.30 engine).
+pub fn validate_draft202012_bounded(
+    schema: &Value,
+    instance: &Value,
+    max_bytes: usize,
+    max_depth: usize,
+) -> Result<(), Vec<String>> {
+    if max_bytes == 0 || max_depth == 0 {
+        return Err(vec![String::from(
+            "bounded schema validator requires positive max_bytes and max_depth",
+        )]);
+    }
+    if !schema.is_object() {
+        return Err(vec![String::from(
+            "Draft 2020-12 schema must be a JSON object",
+        )]);
+    }
+
+    let mut problems = Vec::new();
+    match serde_json::to_vec(schema) {
+        Ok(bytes) if bytes.len() > max_bytes => {
+            problems.push(format!(
+                "schema size {} bytes exceeds cap {}",
+                bytes.len(),
+                max_bytes
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => problems.push(format!("schema serialization failed: {e}")),
+    }
+    match serde_json::to_vec(instance) {
+        Ok(bytes) if bytes.len() > max_bytes => {
+            problems.push(format!(
+                "instance size {} bytes exceeds cap {}",
+                bytes.len(),
+                max_bytes
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => problems.push(format!("instance serialization failed: {e}")),
+    }
+    if let Err(e) = check_value_depth(schema, max_depth, "schema") {
+        problems.push(e);
+    }
+    if let Err(e) = check_value_depth(instance, max_depth, "instance") {
+        problems.push(e);
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    let validator = jsonschema::draft202012::new(schema)
+        .map_err(|e| vec![format!("Draft 2020-12 schema failed to compile: {e}")])?;
+    let mut errs: Vec<String> = validator
+        .iter_errors(instance)
+        .map(|e| {
+            let path = e.instance_path.to_string();
+            let at = if path.is_empty() {
+                String::from("/")
+            } else {
+                path
+            };
+            format!("schema {at}: {e}")
+        })
+        .collect();
+    errs.sort();
+    errs.dedup();
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs)
+    }
+}
+
 /// Parse a `.gap` source text into documents using the pinned live kernel reader.
 pub fn read_documents(source: &str) -> Result<Vec<Document>, String> {
     let mut values = Vec::new();

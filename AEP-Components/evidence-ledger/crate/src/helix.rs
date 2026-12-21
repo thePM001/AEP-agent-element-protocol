@@ -15,6 +15,14 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use thiserror::Error;
 
+#[path = "compact_witness.rs"]
+pub mod compact_witness;
+
+pub use compact_witness::{
+    to_compact_header_witness, to_compact_header_witness_signed, verify_compact_header_witness,
+    CompactHeaderWitness, COMPACT_WITNESS_VERSION_V1, MAX_COMPACT_HEADER_WITNESS_JSON_BYTES,
+};
+
 pub const ENTRY_SCHEMA_V1: &str = "aep.evidence.helix.entry.v1";
 pub const VERIF_SCHEMA_V1: &str = "aep.evidence.helix.verif.v1";
 pub const DEFAULT_POLICY_SCOPE_HASH: &str =
@@ -42,6 +50,8 @@ pub enum HelixError {
     Serialization(#[from] serde_json::Error),
     #[error("cannot seal verification rung with empty entry frontier")]
     EmptyFrontier,
+    #[error("compact header witness error (DENY on miss): {0}")]
+    CompactWitness(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +67,8 @@ pub struct CostRecord {
     pub output_cost: f64,
     pub total_cost: f64,
     pub currency: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u128>,
 }
 
 /// Five deterministic product-poset coordinates (zero floats, zero hyperbolic math).

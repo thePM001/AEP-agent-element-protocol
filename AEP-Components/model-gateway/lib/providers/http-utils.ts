@@ -20,6 +20,13 @@ const PROTECTED_HEADERS = new Set([
   "te",
   "trailer",
   "upgrade",
+  "sign-in-with-x",
+  "x-sign-in-with-x",
+  "payment-signature",
+  "payment-required",
+  "payment-response",
+  "x-payment",
+  "x-402-payment",
 ]);
 
 export interface ValidateBaseUrlOptions {

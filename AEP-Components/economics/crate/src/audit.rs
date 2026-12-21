@@ -277,6 +277,7 @@ impl EconomicsAuditSink for HelicalEconomicsAuditor {
                 output_cost: est.completion_micro_usd.to_usd_f64(),
                 total_cost: est.total_micro_usd.to_usd_f64(),
                 currency: String::from("USD"),
+                cost_micro_usd: Some(est.total_micro_usd.raw()),
             };
             (Some(t), Some(c))
         } else if let Some(amt) = record.amount_micro_usd {
@@ -287,6 +288,7 @@ impl EconomicsAuditSink for HelicalEconomicsAuditor {
                     output_cost: 0.0,
                     total_cost: amt.to_usd_f64(),
                     currency: String::from("USD"),
+                    cost_micro_usd: Some(amt.raw()),
                 }),
             )
         } else {

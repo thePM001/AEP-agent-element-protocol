@@ -72,14 +72,22 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ucb/v1/egress", post(egress_handler))
         .route("/ucb/v1/compile-manifest", post(compile_handler))
         .route("/ucb/v1/mcp", post(mcp_handler))
+        .fallback(crate::x402_egress::ucb_pre_router_uri_fallback)
         .with_state(state.clone())
         .layer(DefaultBodyLimit::max(hard))
-        .layer(middleware::from_fn(ucb_request_timeout));
+        .layer(middleware::from_fn(ucb_request_timeout))
+        .layer(middleware::from_fn(
+            crate::x402_egress::ucb_pre_router_uri_guard,
+        ));
     if state.base_path.is_empty() {
         api.layer(TraceLayer::new_for_http())
     } else {
         Router::new()
             .nest(&state.base_path, api)
+            .fallback(crate::x402_egress::ucb_pre_router_uri_fallback)
+            .layer(middleware::from_fn(
+                crate::x402_egress::ucb_pre_router_uri_guard,
+            ))
             .layer(TraceLayer::new_for_http())
     }
 }
@@ -1457,5 +1465,83 @@ mod tests {
             .unwrap();
         let deep_v: Value = serde_json::from_slice(&deep_bytes).unwrap();
         assert_eq!(deep_v["predicate"], Value::String(String::from("P_S")));
+    }
+
+    #[tokio::test]
+    async fn t01_pre_router_blocks_double_encoded_and_percent_escapes_with_400() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::{Layer, ServiceExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::UcbConfig::from_env();
+        cfg.data_dir = dir.path().to_path_buf();
+        cfg.manifest_dir = dir.path().join("manifests");
+        let rt = Arc::new(crate::bridge::UcbRuntime::new(cfg).unwrap());
+        let (auth, _) = crate::auth::bootstrap_auth(dir.path(), Some("op-key"));
+        let state = AppState {
+            runtime: rt,
+            auth,
+            base_path: String::new(),
+        };
+        let router = build_router(state);
+        let guarded = crate::x402_egress::PreRouterUriGuardLayer.layer(router.clone());
+
+        for raw_uri in [
+            "/ucb%2Fv1%2Fhealth",
+            "/ucb/v1/%252f/health",
+            "/ucb/v1/%252e%252e/ingest",
+            "/ucb/v1/%2e%2e/egress",
+            "/ucb/v1/%5csecret",
+            "/ucb/v1/%00null",
+            "/ucb/v1/health?q=%252f",
+        ] {
+            let resp_router = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(raw_uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp_router.status(),
+                StatusCode::BAD_REQUEST,
+                "router must return 400 before matching for {raw_uri}"
+            );
+
+            let resp_layer = guarded
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(raw_uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp_layer.status(),
+                StatusCode::BAD_REQUEST,
+                "PreRouterUriGuardLayer must return 400 before matching for {raw_uri}"
+            );
+        }
+
+        // Clean health route remains 200 OK.
+        let ok = guarded
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
     }
 }

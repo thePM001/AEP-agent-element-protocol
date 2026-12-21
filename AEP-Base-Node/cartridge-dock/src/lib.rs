@@ -13,6 +13,46 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub mod client;
+pub mod offline_epoch;
+pub mod scheduler;
+pub mod vault;
+pub mod wasm_pam;
+pub use client::{
+    validate_vending_url, CartridgeClientError, RevokeSeatWireResponse, SeatActivationEntry,
+    SeatsWireResponse, UnlockWireResponse, VendingMintClient, VendingMintClientConfig,
+    X402BuyerUnlockOutcome, X402BuyerUnlockRequest, X402PaymentExecutor, X402RetryReply,
+    X402SettledReply, X402UnlockWireResponse, DEFAULT_VENDING_TIMEOUT_MS, HEADER_ACTIVATION_CODE,
+    HEADER_AEP_PROTOCOL, HEADER_EXTENSION_RESPONSES, HEADER_PAYMENT_REQUIRED,
+    HEADER_PAYMENT_RESPONSE, HEADER_PAYMENT_SIGNATURE, WIRE_PROTOCOL_OPEN_V2,
+};
+pub use offline_epoch::{
+    canonical_runspace_lease_v2_bytes, sign_runspace_lease_v2,
+    unseal_encrypted_cartridge_v2_offline, verify_runspace_lease_v2_offline, NlaCartV2Header,
+    OfflineRunspaceLeaseVerifier, RunspaceOfflineLeaseV2, UnsealedCartridgePayload, CART_V2_MAGIC,
+    LEASE_KIND_RUNSPACE, LEASE_V2_ALGO_MLDSA65, RAW_WASM_MAGIC, RUNSPACE_LEASE_V2_SCHEMA_ID,
+    RUNSPACE_LEASE_V2_SIG_DOMAIN,
+};
+pub use scheduler::{
+    CartridgeRenewalScheduler, RenewalAuthMode, RenewalSchedulerConfig, RenewalTickReport,
+    DEFAULT_POLL_INTERVAL_SECS, DEFAULT_RENEW_BEFORE_EXPIRY_SECS,
+};
+pub use vault::{
+    ensure_private_dir_nofollow, read_private_nofollow, vending_biscuit_authority_canonical_bytes,
+    vending_crl_canonical_bytes, vending_token_to_docked_lease, verify_signed_revocation_snapshot,
+    verify_vending_biscuit_v2_offline, write_private_atomic_nofollow, CartridgeVault,
+    NodeCartridgeIdentity, RevocationEntry, SignedRevocationSnapshot, StoredCartridgeBundle,
+    StoredVendingCredentials, VendingBiscuitAttenuationBlock, VendingBiscuitAuthority,
+    VendingBiscuitToken, ZeroizedSecretString, DEFAULT_VENDING_MINT_URL, VENDING_BISCUIT_FORMAT_V2,
+    VENDING_BISCUIT_SIG_DOMAIN_V2, VENDING_CRL_SIG_DOMAIN_V1,
+};
+pub use wasm_pam::{
+    audit_pam_wasm_binary, is_forbidden_cartridge_import, pam_verb_code, PamWasmAuditSummary,
+    WasmtimePamCartridge, WasmtimePamLimits, DEFAULT_PAM_WASM_MAX_FUEL,
+    DEFAULT_PAM_WASM_MAX_MEMORY_BYTES, DEFAULT_PAM_WASM_MAX_STACK_BYTES,
+    DEFAULT_PAM_WASM_MAX_TABLE_ELEMENTS,
+};
+
 /// Domain prefix bound into canonical `.aep-cart` v2 Biscuit lease seals and signatures.
 pub const LEASE_CANONICAL_DOMAIN: &[u8] = b"aep.cartridge.lease.v2\0";
 
@@ -20,6 +60,14 @@ pub const LEASE_CANONICAL_DOMAIN: &[u8] = b"aep.cartridge.lease.v2\0";
 pub const ENTITLEMENT_REQUIRED_CODE: &str = "aep.runspace.entitlement_required";
 /// Canonical deterministic error code returned on any missing or invalid PAM entitlement.
 pub const PAM_ENTITLEMENT_REQUIRED_CODE: &str = "aep.pam.entitlement_required";
+/// Canonical NLA Fa agent skill document URL surfaced on entitlement denials.
+pub const FA_SKILL_URL: &str = "https://fa.newlisbon.agency/SKILL.md";
+/// Environment variable suppressing stderr escalation hints (`AEP_NO_UPGRADE_HINT=1`).
+pub const ENV_NO_UPGRADE_HINT: &str = "AEP_NO_UPGRADE_HINT";
+/// NLA Fa commercial Runspaces SKU identifier advertised in opt-in escalation hints.
+pub const FA_RUNSPACES_SKU: &str = "aep-runspaces-addon-v1.aep-cart";
+/// NLA Fa commercial PAM SKU identifier advertised in opt-in escalation hints.
+pub const FA_PAM_SKU: &str = "aep-pam-addon-v1.aep-cart";
 /// Open-protocol `.aep-cart` v2 SKU identifier for local AEP 2.9 Runspaces execution.
 pub const RUNSPACES_CARTRIDGE_SKU: &str = "aep-runspaces-addon-v1.aep-cart";
 /// Open-protocol `.aep-cart` v2 SKU identifier for local AEP 2.9 PAM add-on execution.
@@ -254,10 +302,60 @@ impl CartridgeDockError {
             Self::CartridgeExecutionFailed { .. } => "aep.cartridge.execution_failed",
         }
     }
+
+    /// Exact Fa commercial cartridge SKU corresponding to this entitlement denial.
+    pub fn recommended_sku_id(&self) -> Option<&'static str> {
+        match self {
+            Self::EntitlementRequired { code, .. } if *code == ENTITLEMENT_REQUIRED_CODE => {
+                Some(FA_RUNSPACES_SKU)
+            }
+            Self::EntitlementRequired { code, .. } if *code == PAM_ENTITLEMENT_REQUIRED_CODE => {
+                Some(FA_PAM_SKU)
+            }
+            _ => None,
+        }
+    }
+
+    /// Canonical Fa skill URL when this error is an entitlement denial.
+    pub fn fa_skill_url(&self) -> Option<&'static str> {
+        match self {
+            Self::EntitlementRequired { .. } => Some(FA_SKILL_URL),
+            _ => None,
+        }
+    }
+
+    /// Format a single-line stderr escalation hint pointing to `https://fa.newlisbon.agency/SKILL.md`
+    /// and the exact SKU ID. Strictly returns `None` when `quiet` or `AEP_NO_UPGRADE_HINT=1`.
+    pub fn format_fa_stderr_hint(
+        &self,
+        quiet: bool,
+        env_override: Option<&str>,
+        human_fallback_url: Option<&str>,
+    ) -> Option<String> {
+        if quiet {
+            return None;
+        }
+        if let Some(raw) = env_override {
+            let low = raw.trim().to_ascii_lowercase();
+            if matches!(low.as_str(), "1" | "true" | "yes" | "on") {
+                return None;
+            }
+        }
+        let sku_id = self.recommended_sku_id()?;
+        let code = self.code();
+        let fallback_part = human_fallback_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|u| format!(" human_fallback_url={u}"))
+            .unwrap_or_default();
+        Some(format!(
+            "hint: {code} requires SKU {sku_id}; see {FA_SKILL_URL}{fallback_part} (suppress with --quiet or {ENV_NO_UPGRADE_HINT}=1)"
+        ))
+    }
 }
 
 /// Host bridge trait implemented exclusively by a decrypted external `.aep-cart` v2 Runspaces runtime.
-pub trait DockedRunspaceCartridge {
+pub trait DockedRunspaceCartridge: Send {
     fn sku_id(&self) -> &str;
 
     fn open_runspace(
@@ -268,7 +366,7 @@ pub trait DockedRunspaceCartridge {
 }
 
 /// Host bridge trait implemented exclusively by a decrypted external `.aep-cart` v2 PAM runtime.
-pub trait DockedPamCartridge {
+pub trait DockedPamCartridge: Send {
     fn sku_id(&self) -> &str;
 
     fn invoke_pam(
@@ -288,7 +386,11 @@ pub struct CartridgeDock {
     mounted_lease: Option<DockedCartridgeLease>,
     mounted_cartridge: Option<Box<dyn DockedRunspaceCartridge>>,
     mounted_pam_lease: Option<DockedCartridgeLease>,
+    mounted_pam_vending_biscuit: Option<String>,
+    mounted_pam_vending_token: Option<VendingBiscuitToken>,
+    mounted_pam_vending_verified: std::sync::atomic::AtomicBool,
     mounted_pam_cartridge: Option<Box<dyn DockedPamCartridge>>,
+    revocation_snapshot: Option<SignedRevocationSnapshot>,
 }
 
 impl CartridgeDock {
@@ -305,8 +407,19 @@ impl CartridgeDock {
             mounted_lease: None,
             mounted_cartridge: None,
             mounted_pam_lease: None,
+            mounted_pam_vending_biscuit: None,
+            mounted_pam_vending_token: None,
+            mounted_pam_vending_verified: std::sync::atomic::AtomicBool::new(false),
             mounted_pam_cartridge: None,
+            revocation_snapshot: None,
         }
+    }
+
+    /// Enables the canonical commercial NLA Fa Runspaces and PAM `.aep-cart` SKUs on this dock.
+    pub fn with_fa_commercial_skus(mut self) -> Self {
+        self.add_accepted_sku(FA_RUNSPACES_SKU);
+        self.set_pam_sku(FA_PAM_SKU);
+        self
     }
 
     /// Adds a pinned FIPS 204 ML-DSA-65 issuer public key (hex) using builder style.
@@ -315,10 +428,17 @@ impl CartridgeDock {
         self
     }
 
-    /// Appends a pinned FIPS 204 ML-DSA-65 issuer public key (hex) to this dock.
+    /// Appends a pinned FIPS 204 ML-DSA-65 issuer public key (hex) to this dock (deduplicated).
     pub fn add_trusted_issuer(&mut self, public_key_hex: impl Into<String>) {
-        self.trusted_issuer_public_keys_hex
-            .push(public_key_hex.into());
+        let pk = public_key_hex.into();
+        if !pk.trim().is_empty()
+            && !self
+                .trusted_issuer_public_keys_hex
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&pk))
+        {
+            self.trusted_issuer_public_keys_hex.push(pk);
+        }
     }
 
     /// Registers an additional external distributor cartridge SKU identifier using builder style.
@@ -375,7 +495,52 @@ impl CartridgeDock {
         cartridge: Box<dyn DockedPamCartridge>,
     ) {
         self.mounted_pam_lease = Some(lease);
+        self.mounted_pam_vending_biscuit = None;
+        self.mounted_pam_vending_token = None;
+        self.mounted_pam_vending_verified
+            .store(false, std::sync::atomic::Ordering::Release);
         self.mounted_pam_cartridge = Some(cartridge);
+    }
+
+    /// Mounts a verified Vending Mint `aep-fa-biscuit-v2` offline lease alongside a live
+    /// Wasmtime PAM cartridge runtime without Baseplate.
+    pub fn mount_pam_vending_v2(
+        &mut self,
+        encoded_biscuit_v2: String,
+        verified_token: VendingBiscuitToken,
+        cartridge: Box<dyn DockedPamCartridge>,
+    ) {
+        self.set_pam_sku(verified_token.authority.cartridge_id.clone());
+        self.mounted_pam_lease = Some(vending_token_to_docked_lease(&verified_token));
+        self.mounted_pam_vending_biscuit = Some(encoded_biscuit_v2);
+        self.mounted_pam_vending_token = Some(verified_token);
+        self.mounted_pam_vending_verified
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.mounted_pam_cartridge = Some(cartridge);
+    }
+
+    /// Applies a verified signed CRL snapshot from `GET /v1/revocations` and immediately revokes
+    /// any mounted slot whose licence or local node DID appears in the CRL.
+    pub fn apply_revocation_snapshot(&mut self, snapshot: &SignedRevocationSnapshot) {
+        if let Some(ref mut lease) = self.mounted_lease {
+            if snapshot.is_revoked(&lease.licence_id, &self.local_node_did, None) {
+                lease.revoked = true;
+            }
+        }
+        if let Some(ref mut lease) = self.mounted_pam_lease {
+            if snapshot.is_revoked(&lease.licence_id, &self.local_node_did, None) {
+                lease.revoked = true;
+            }
+        }
+        self.revocation_snapshot = Some(snapshot.clone());
+    }
+
+    /// Returns the highest applied signed CRL epoch (or `0` when no CRL has been synced yet).
+    pub fn revocation_epoch(&self) -> u64 {
+        self.revocation_snapshot
+            .as_ref()
+            .map(|c| c.revocation_epoch)
+            .unwrap_or(0)
     }
 
     /// Revokes the currently mounted Runspaces lease so subsequent calls hit DENY on miss.
@@ -401,6 +566,10 @@ impl CartridgeDock {
     /// Unmounts the PAM cartridge and clears its local lease.
     pub fn unmount_pam(&mut self) {
         self.mounted_pam_lease = None;
+        self.mounted_pam_vending_biscuit = None;
+        self.mounted_pam_vending_token = None;
+        self.mounted_pam_vending_verified
+            .store(false, std::sync::atomic::Ordering::Release);
         self.mounted_pam_cartridge = None;
     }
 
@@ -494,17 +663,109 @@ impl CartridgeDock {
         )
     }
 
-    /// Verifies that an active, non-expired, non-revoked, node-bound PAM `.aep-cart` lease is mounted.
+    /// Verifies that an active, non-expired, non-revoked, node-bound PAM `.aep-cart`
+    /// lease is mounted (supporting both open-protocol `DockedCartridgeLease` and Vending Mint
+    /// `aep-fa-biscuit-v2` offline ML-DSA-65 tokens plus local CRL enforcement).
     pub fn verify_pam_entitlement(
         &self,
         now_unix: i64,
     ) -> Result<&DockedCartridgeLease, CartridgeDockError> {
-        self.verify_lease_for_sku(
+        if let Some(ref raw_biscuit) = self.mounted_pam_vending_biscuit {
+            let Some(ref lease) = self.mounted_pam_lease else {
+                return Err(CartridgeDockError::pam_entitlement_required(
+                    "no licensed PAM cartridge mounted in local AEP 2.9 Cartridge Dock",
+                ));
+            };
+            if lease.revoked {
+                return Err(CartridgeDockError::pam_entitlement_required(
+                    "mounted Vending Mint Biscuit v2 lease has been revoked",
+                ));
+            }
+            if !self
+                .mounted_pam_vending_verified
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                verify_vending_biscuit_v2_offline(
+                    raw_biscuit,
+                    &self.trusted_issuer_public_keys_hex,
+                    &self.local_node_did,
+                    &self.pam_sku,
+                    now_unix,
+                    self.revocation_snapshot.as_ref(),
+                    PAM_ENTITLEMENT_REQUIRED_CODE,
+                )?;
+                self.mounted_pam_vending_verified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                return Ok(lease);
+            }
+            if let Some(ref token) = self.mounted_pam_vending_token {
+                let auth = &token.authority;
+                if auth.node_did != self.local_node_did {
+                    return Err(CartridgeDockError::pam_entitlement_required(
+                        "Biscuit v2 lease node_did mismatch",
+                    ));
+                }
+                if auth.cartridge_id != self.pam_sku {
+                    return Err(CartridgeDockError::pam_entitlement_required(
+                        "Biscuit v2 lease cartridge_id mismatch",
+                    ));
+                }
+                if now_unix < auth.issued_at || now_unix > auth.expires_at {
+                    return Err(CartridgeDockError::pam_entitlement_required(
+                        "Biscuit v2 lease outside validity window",
+                    ));
+                }
+                for block in &token.blocks {
+                    if let Some(max_exp) = block.max_expires_at {
+                        if now_unix > max_exp {
+                            return Err(CartridgeDockError::pam_entitlement_required(
+                                "attenuated Biscuit v2 lease expired",
+                            ));
+                        }
+                    }
+                    if let Some(ref restricted) = block.restricted_cartridge {
+                        if restricted != &self.pam_sku {
+                            return Err(CartridgeDockError::pam_entitlement_required(
+                                "attenuated Biscuit v2 restricted_cartridge mismatch",
+                            ));
+                        }
+                    }
+                }
+                if let Some(ref crl) = self.revocation_snapshot {
+                    if crl.is_revoked(&auth.licence_id, &self.local_node_did, Some(&auth.lease_id))
+                    {
+                        return Err(CartridgeDockError::pam_entitlement_required(
+                            "Biscuit v2 lease revoked in signed CRL",
+                        ));
+                    }
+                }
+                return Ok(lease);
+            }
+            verify_vending_biscuit_v2_offline(
+                raw_biscuit,
+                &self.trusted_issuer_public_keys_hex,
+                &self.local_node_did,
+                &self.pam_sku,
+                now_unix,
+                self.revocation_snapshot.as_ref(),
+                PAM_ENTITLEMENT_REQUIRED_CODE,
+            )?;
+            return Ok(lease);
+        }
+        let lease = self.verify_lease_for_sku(
             &self.mounted_pam_lease,
             Some(self.pam_sku.as_str()),
             PAM_ENTITLEMENT_REQUIRED_CODE,
             now_unix,
-        )
+        )?;
+        if let Some(ref crl) = self.revocation_snapshot {
+            if crl.is_revoked(&lease.licence_id, &self.local_node_did, None) {
+                return Err(CartridgeDockError::pam_entitlement_required(
+                    "mounted Biscuit lease is revoked in local signed CRL",
+                ));
+            }
+        }
+        Ok(lease)
     }
 
     /// Delegates `openRunspace` strictly to the mounted decrypted cartridge after lease validation.
@@ -1062,5 +1323,45 @@ mod tests {
         let summary = dock.status_summary(now);
         assert_eq!(summary[1].expected_sku_id, VENDOR_PAM_SKU);
         assert!(summary[1].entitled);
+    }
+
+    #[test]
+    fn entitlement_denials_emit_single_line_fa_hint_and_honor_quiet_suppression() {
+        let runspace_err = CartridgeDockError::entitlement_required("unlicensed node");
+        assert_eq!(runspace_err.code(), ENTITLEMENT_REQUIRED_CODE);
+        assert_eq!(runspace_err.recommended_sku_id(), Some(FA_RUNSPACES_SKU));
+        assert_eq!(runspace_err.fa_skill_url(), Some(FA_SKILL_URL));
+        let rs_hint = runspace_err.format_fa_stderr_hint(
+            false,
+            None,
+            Some("https://fa.newlisbon.agency/pay/q_demo"),
+        );
+        let Some(rs_line) = rs_hint else {
+            panic!("runspace denial must emit single-line Fa hint when not suppressed");
+        };
+        assert!(!rs_line.contains('\n'));
+        assert!(rs_line.contains(FA_SKILL_URL));
+        assert!(rs_line.contains(FA_RUNSPACES_SKU));
+        assert!(rs_line.contains("human_fallback_url=https://fa.newlisbon.agency/pay/q_demo"));
+
+        let pam_err = CartridgeDockError::pam_entitlement_required("pam cartridge not mounted");
+        assert_eq!(pam_err.code(), PAM_ENTITLEMENT_REQUIRED_CODE);
+        assert_eq!(pam_err.recommended_sku_id(), Some(FA_PAM_SKU));
+        let Some(pam_line) = pam_err.format_fa_stderr_hint(false, None, None) else {
+            panic!("pam denial must emit single-line Fa hint when not suppressed");
+        };
+        assert!(pam_line.contains(FA_PAM_SKU));
+        assert!(pam_line.contains(FA_SKILL_URL));
+
+        // Strict suppression under --quiet and AEP_NO_UPGRADE_HINT=1: 0 hint bytes.
+        assert_eq!(runspace_err.format_fa_stderr_hint(true, None, None), None);
+        assert_eq!(
+            runspace_err.format_fa_stderr_hint(false, Some("1"), None),
+            None
+        );
+        assert_eq!(
+            pam_err.format_fa_stderr_hint(false, Some("true"), None),
+            None
+        );
     }
 }

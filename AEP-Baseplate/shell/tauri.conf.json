@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NLA Baseplate",
+  "version": "0.1.0",
+  "identifier": "agency.newlisbon.baseplate",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "NLA Baseplate",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "backgroundColor": "#020208"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline' http://127.0.0.1:*; font-src 'self' http://127.0.0.1:*; img-src 'self' data: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "app", "dmg"],
+    "category": "DeveloperTool",
+    "shortDescription": "Run signed NLA application bundles locally",
+    "fileAssociations": [
+      {
+        "ext": ["nlab"],
+        "name": "NLA Baseplate Bundle",
+        "description": "NLA Baseplate Signed App Bundle",
+        "role": "Viewer",
+        "mimeType": "application/x-aep-baseplate-bundle"
+      }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "installerHooks": "../installers/windows/nsis-hooks.nsh"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
+  }
+}

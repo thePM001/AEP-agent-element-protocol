@@ -32,6 +32,7 @@ members = [
     "AEP-Components/graph-engine/crate",
     "AEP-Components/evidence-ledger/crate",
     "AEP-Components/economics/crate",
+    "AEP-Components/x402-airlock/crate",
     "AEP-Components/intent-ledger/crate",
     "AEP-Components/model-gateway/crate",
     "AEP-Components/evaluation-chain/crate",
@@ -95,6 +96,7 @@ members = [
 # build does not compile it. Build it on purpose with:
 #   cargo build -p multi-base-node-core
 default-members = ["AEP-Base-Node/AEP-Crate"]
+exclude = ["AEP-Baseplate"]
 
 # Lint levels for every member. A file that needs unsafe carries a local allow.
 [workspace.lints.rust]

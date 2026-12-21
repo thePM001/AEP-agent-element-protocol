@@ -1,0 +1,168 @@
+/* NLA Baseplate interface drafts. Visual language of the AEP page and its validation envelope plate,
+   held to one ink: envelope yellow drawn as glowing line art on a flat ink plate. States speak through
+   fill, outline and hatch, never through a second color. A faint scan and bloom give the optic. */
+
+@font-face { font-family: "Space Grotesk"; font-weight: 300 700; font-display: block; src: url(../fonts/space-grotesk.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 100 800; font-display: block; src: url(../fonts/jetbrains-mono.woff2) format("woff2"); }
+@font-face { font-family: "Material Symbols Outlined"; font-weight: 100 700; font-display: block; src: url(../fonts/material-symbols.woff2) format("woff2"); }
+
+:root {
+  --ink: #020208;
+  --plate: #06070B;
+  --paper: #F0F0F0;
+  --y: #F8E56D;
+  --gold: #D4C84A;
+  --line: #F8E56D38;
+  --line2: #F8E56D73;
+  --dim: #F8E56D4d;
+  --halo: 0 0 10px #F8E56Db3, 0 0 28px #F8E56D59;
+  --bloom: 0 0 14px #F8E56D80, 0 0 36px #F8E56D33;
+  --hatch: repeating-linear-gradient(135deg, #F8E56D 0 2px, transparent 2px 7px);
+  --sans: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  font-feature-settings: "tnum" 1;
+}
+/* Optic: a soft bloom from the top and a faint scan over the whole window */
+body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0; background: radial-gradient(ellipse 70% 55% at 50% 0%, #F8E56D12, transparent 70%); }
+body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 60; background: repeating-linear-gradient(0deg, #F8E56D08 0 1px, transparent 1px 3px); }
+body > * { position: relative; z-index: 1; }
+.dots { background-image: radial-gradient(circle, #F8E56D17 1px, transparent 1px); background-size: 22px 22px; }
+
+::-webkit-scrollbar { width: 3px; height: 3px; }
+::-webkit-scrollbar-track { background: #1c1b1b; }
+::-webkit-scrollbar-thumb { background: #3a3939; }
+::-webkit-scrollbar-thumb:hover { background: #524439; }
+
+.ms { font-family: "Material Symbols Outlined"; font-weight: 400; font-style: normal; font-size: 22px; line-height: 1; letter-spacing: normal; text-transform: none; display: inline-block; white-space: nowrap; font-feature-settings: "liga"; font-variation-settings: "FILL" 0, "wght" 300, "GRAD" 0, "opsz" 24; }
+.ms.fill { font-variation-settings: "FILL" 1, "wght" 400, "GRAD" 0, "opsz" 24; }
+
+/* Bar */
+.bar { height: 64px; padding: 0 40px; display: flex; align-items: center; gap: 22px; border-bottom: 1px solid var(--line); box-shadow: 0 1px 18px #F8E56D14; }
+.lockup { display: flex; align-items: center; gap: 12px; }
+.brand-hex { font-family: "Material Symbols Outlined"; font-size: 24px; line-height: 1; color: var(--gold); font-variation-settings: "FILL" 1, "wght" 400, "GRAD" 0, "opsz" 24; filter: drop-shadow(0 0 8px #D4C84Acc); }
+.lockup .name { font-weight: 700; font-size: 13px; letter-spacing: 0.22em; }
+.vsep { width: 1px; height: 22px; background: var(--line); }
+.spacer { flex: 1; }
+.back { width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid var(--line2); border-radius: 4px; color: var(--y); }
+.back .ms { font-size: 20px; }
+.icon-btn { width: 36px; height: 36px; display: grid; place-items: center; color: var(--y); }
+.ms { text-shadow: 0 0 10px #F8E56D80; }
+
+/* Type */
+.kicker { font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: var(--y); text-shadow: 0 0 8px #F8E56D80; }
+.rule { width: 2rem; height: 1px; background: var(--y); flex: none; box-shadow: 0 0 6px var(--y); }
+.head { display: flex; align-items: center; gap: 14px; }
+.title { font-weight: 700; font-size: 44px; line-height: 1; letter-spacing: 0.01em; text-transform: uppercase; color: var(--y); text-shadow: var(--halo); }
+.title.xl { font-size: 76px; }
+.big { font-weight: 700; line-height: 1; letter-spacing: -0.01em; color: var(--paper); text-shadow: 0 0 18px #F8E56D40; }
+.cap { font-weight: 700; font-size: 26px; text-transform: uppercase; color: var(--y); text-shadow: var(--halo); }
+.mono { font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--paper); }
+.mono.y, .mono.g, .mono.o { color: var(--y); text-shadow: 0 0 8px #F8E56D66; }
+/* The one exception to plain text: a denied count or reason reads inverted */
+.mono.r { color: var(--ink); background: var(--y); padding: 2px 7px; border-radius: 2px; font-weight: 700; box-shadow: 0 0 14px #F8E56D80; justify-self: start; align-self: flex-start; }
+
+/* Envelope tile: a drawn frame around a filled block. Filled means on, an outline means off,
+   a hatch means denied. */
+.tile { --t: 96px; width: var(--t); height: calc(var(--t) * 0.92); padding: calc(var(--t) * 0.09); border: 2px solid var(--y); border-radius: calc(var(--t) * 0.075); box-shadow: var(--bloom), inset 0 0 12px #F8E56D33; flex: none; }
+.tile > b { width: 100%; height: 100%; display: grid; place-items: center; background: var(--y); border-radius: 2px; color: var(--ink); font-family: var(--mono); font-weight: 700; box-shadow: 0 0 22px #F8E56D99; }
+.tile > b .ms { color: var(--ink); text-shadow: none; font-size: calc(var(--t) * 0.38); font-variation-settings: "FILL" 1, "wght" 500, "GRAD" 0, "opsz" 48; }
+.tile.off { border-color: var(--dim); box-shadow: none; }
+.tile.off > b { background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--y); }
+.tile.off > b .ms { color: var(--y); text-shadow: 0 0 10px #F8E56D80; font-variation-settings: "FILL" 0, "wght" 300, "GRAD" 0, "opsz" 48; }
+.tile.deny > b { background: var(--ink) var(--hatch); box-shadow: inset 0 0 0 2px var(--y), 0 0 26px #F8E56Db3; color: var(--y); }
+.tile.deny > b span, .tile.deny > b .ms { background: var(--ink); color: var(--y); padding: 2px 6px; text-shadow: 0 0 10px var(--y); }
+.tile.wait { border-style: dashed; box-shadow: 0 0 22px #F8E56Db3, 0 0 48px #F8E56D4d; }
+
+/* Buttons */
+.btn { min-height: 44px; padding: 0 20px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; border-radius: 4px; border: 1px solid transparent; font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--paper); background: none; white-space: nowrap; }
+.btn .ms { font-size: 18px; }
+.btn.solid { background: var(--y); color: var(--ink); box-shadow: var(--bloom); }
+.btn.solid .ms { color: var(--ink); text-shadow: none; }
+.btn.line { border-color: #F8E56D8c; box-shadow: inset 0 0 12px #F8E56D1f; }
+/* Remove: the solid button carries the hatch along its edge so it never reads as a plain yes */
+.btn.red { background: var(--y); color: var(--ink); box-shadow: var(--bloom); border: 0; position: relative; }
+.btn.red .ms { color: var(--ink); text-shadow: none; }
+.btn.red::before { content: ""; position: absolute; inset: -5px; border-radius: 6px; padding: 3px; background: var(--hatch); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.btn.lg { min-height: 52px; padding: 0 28px; font-size: 13px; }
+.btn.sm { min-height: 36px; padding: 0 14px; font-size: 11px; }
+.key { font-family: var(--mono); font-size: 10px; letter-spacing: 0.08em; color: var(--paper); border: 1px solid var(--line2); border-radius: 3px; padding: 3px 6px; }
+
+/* Plates and rows */
+.plate { background: var(--plate); border: 1px solid var(--line2); border-radius: 4px; position: relative; box-shadow: inset 0 0 40px #F8E56D08; }
+.plate.on { border-color: var(--y); box-shadow: 0 0 0 1px #F8E56D59, 0 0 34px #F8E56D33, inset 0 0 40px #F8E56D0f; }
+.row { display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 16px; min-height: 62px; padding: 0 24px; border-top: 1px solid var(--line); }
+.row:first-child { border-top: 0; }
+.row > .ms { color: var(--y); }
+.row .what { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.row .t { font-size: 15px; font-weight: 500; }
+
+/* Switch drawn like a small envelope tile: the block sits right and filled when on */
+.sw { width: 46px; height: 26px; border: 2px solid var(--y); border-radius: 5px; padding: 3px; display: flex; justify-content: flex-end; box-shadow: 0 0 14px #F8E56D73; }
+.sw::after { content: ""; width: 16px; height: 16px; background: var(--y); border-radius: 2px; box-shadow: 0 0 10px var(--y); }
+.sw.off { border-color: var(--dim); justify-content: flex-start; box-shadow: none; }
+.sw.off::after { background: transparent; box-shadow: inset 0 0 0 1px var(--line2); }
+
+/* Status dots: a lit dot is on, a ring is off, a lit dot with a halo ring is asking */
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--y); box-shadow: 0 0 10px var(--y), 0 0 20px #F8E56D80; }
+.dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--y); }
+.dot.ask { box-shadow: 0 0 0 3px var(--ink), 0 0 0 4.5px var(--y), 0 0 18px var(--y); }
+.state { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Tabs */
+.tabs { display: flex; gap: 34px; align-self: stretch; }
+.tabs span { display: flex; align-items: center; font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs .on { color: var(--y); border-bottom-color: var(--y); text-shadow: var(--halo); box-shadow: 0 6px 12px -6px var(--y); }
+
+/* Verdict log, as on the AEP page memory fabric, in one ink: admit is a lit edge, deny is a hatched edge
+   with the verdict inverted */
+.log { display: grid; grid-template-columns: 70px 128px 1fr auto; align-items: baseline; gap: 8px 16px; padding: 15px 16px 15px 19px; font-family: var(--mono); font-size: 12px; background: #F8E56D0d; border-radius: 2px; position: relative; }
+.log::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--y); box-shadow: 0 0 10px var(--y); }
+.log.deny { background: #F8E56D1a; }
+.log.deny::before { width: 8px; background: var(--hatch); box-shadow: none; }
+.log .v { font-weight: 700; letter-spacing: 0.14em; color: var(--y); text-shadow: 0 0 8px #F8E56D99; }
+.log.deny .v { color: var(--ink); background: var(--y); padding: 2px 7px; border-radius: 2px; text-shadow: none; box-shadow: 0 0 14px #F8E56D99; }
+.log .why { grid-column: 3 / 5; color: var(--y); letter-spacing: 0.1em; text-transform: uppercase; font-size: 10.5px; }
+
+/* Arrow connector of the plates */
+.wire { height: 2px; background: var(--y); position: relative; box-shadow: 0 0 10px var(--y), 0 0 22px #F8E56D80; }
+.wire::after { content: ""; position: absolute; right: -2px; top: -6px; border-left: 12px solid var(--y); border-top: 7px solid transparent; border-bottom: 7px solid transparent; filter: drop-shadow(0 0 6px var(--y)); }
+.wire.off { background: var(--dim); box-shadow: none; }
+.wire.off::after { border-left-color: var(--dim); filter: none; }
+
+.ink-glow { filter: drop-shadow(0 0 4px #F8E56Dcc) drop-shadow(0 0 12px #F8E56D66); }
+.scrim { position: fixed; inset: 0; z-index: 5; background: #020208d9; display: grid; place-items: center; }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Motion carries state. Running breathes, stopped is still, asking sends a light around its frame,
+   denied drifts its hatch, anything new arrives with one flash. With reduced motion the static
+   fill, outline and hatch carry the same state. */
+@keyframes breathe { 0%, 100% { box-shadow: 0 0 10px #F8E56D59, 0 0 22px #F8E56D1f, inset 0 0 12px #F8E56D33; } 50% { box-shadow: 0 0 18px #F8E56Dcc, 0 0 44px #F8E56D59, inset 0 0 12px #F8E56D33; } }
+@keyframes breathe-dot { 0%, 100% { box-shadow: 0 0 6px #F8E56D99; } 50% { box-shadow: 0 0 12px var(--y), 0 0 26px #F8E56D99; } }
+@keyframes orbit { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+@keyframes drift { to { background-position: 28px 0; } }
+@keyframes arrive { 0% { opacity: 0; transform: translateY(-8px); background: #F8E56D59; } 40% { opacity: 1; transform: none; background: #F8E56D40; } 100% { } }
+@keyframes flow { from { background-position: -60px 0; } to { background-position: 200px 0; } }
+
+.app .tile:not(.off), .apphead .tile, .item .tile:not(.off), .who .tile { animation: breathe 3.2s ease-in-out infinite; }
+.dot.run { animation: breathe-dot 3.2s ease-in-out infinite; }
+.dot.ask { animation: breathe-dot 0.9s ease-in-out infinite; }
+.ask { position: relative; }
+.plate.ask::after { content: ""; position: absolute; inset: -1px; border-radius: 4px; padding: 2px; pointer-events: none; background: linear-gradient(90deg, transparent, var(--y), transparent) 0 0 / 30% 100% no-repeat; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; filter: drop-shadow(0 0 6px var(--y)); animation: orbit 2.4s linear infinite; }
+.tile.deny > b { animation: drift 1.4s linear infinite; }
+.log.deny::before { animation: drift 1.4s linear infinite; }
+.feed .log:first-child { animation: arrive 0.9s ease-out both; }
+.wire:not(.off) { background: linear-gradient(90deg, var(--y), var(--y)), linear-gradient(90deg, transparent, #FFFFFF, transparent); background-size: 100% 100%, 60px 100%; background-repeat: no-repeat; background-blend-mode: screen; animation: flow 1.6s linear infinite; }
+.sw::after { transition: transform 0.16s ease-out; }

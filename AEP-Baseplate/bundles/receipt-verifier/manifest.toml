@@ -1,0 +1,9 @@
+schema = "nlab.v1"
+name = "receipt-verifier"
+version = "0.1.0"
+publisher = "New Lisbon Agency"
+key_id = "0000000000000000"
+
+[access]
+folders = ["receipts"]
+port = 18430

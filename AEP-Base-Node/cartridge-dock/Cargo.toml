@@ -8,11 +8,30 @@ publish = false
 
 [dependencies]
 aep-lattice-crypto = { path = "../../AEP-Components/lattice-crypto/crate", default-features = false }
+aes-gcm.workspace = true
+base64.workspace = true
 hex.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "net", "macros", "rt-multi-thread"] }
+url = "2"
+wasmparser = "0.254.2"
+wasmtime = { version = "48.0.11", default-features = false, features = ["cranelift", "runtime", "std"] }
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+aep-economics = { path = "../../AEP-Components/economics/crate" }
+aep-x402-airlock = { path = "../../AEP-Components/x402-airlock/crate" }
+axum.workspace = true
+tempfile = "3"
+wat = "1.254.0"
 
 [lints]
 workspace = true

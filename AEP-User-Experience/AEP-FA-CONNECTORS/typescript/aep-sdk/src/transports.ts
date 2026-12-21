@@ -26,11 +26,13 @@ export interface HttpExchangeRequest {
   readonly method: "GET" | "POST";
   readonly url: string;
   readonly path: string;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly body?: unknown;
 }
 
 export interface HttpExchangeResponse {
   readonly status: number;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly body: unknown;
 }
 

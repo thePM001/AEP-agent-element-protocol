@@ -54,12 +54,13 @@ flowchart LR
 
 AEP 2.9 is a reference protocol library: a set of working components a builder attaches to a system. The Base Node is the kernel. Every other folder is a protocol component, a runtime installer or a document.
 
-## Four foundational shells and integration layers
+## Five foundational shells and integration layers
 
-Before the 20 main protocol components, four overarching layers bind AEP 2.9 to live agent sessions, policy hyperlattices, signed extensions and NLA Fa:
+Before the 20 main protocol components, five overarching layers bind AEP 2.9 to desktop plus server WASM hosting, live agent sessions, policy hyperlattices, signed extensions and NLA Fa:
 
 | Layer | What it is | Home folder | README |
 |-------|------------|-------------|--------|
+| NLA Baseplate | Local Apache-2.0 Wasmtime 48 runtime, ML-DSA-65 signed .nlab bundle host, plain-word DENY on miss capability gate, Base Nodelet host bridge, Linux verified installer, Windows NSIS setup (Desktop icon and Start Menu shortcuts) and starter AEP 2.9 plus Receipt Verifier bundles | AEP-Baseplate/ | [README](AEP-Baseplate/README.md) |
 | COSHELL Basic | Bounded Apache-2.0 agent session cell runner (`aep-coshell`) uniting gVisor CAW (11), Base Node dock admission (01), Scanners (12), dynAEP 2.0 (07) and AEP Workspaces (19) with hash-chained local audit logs | `AEP-COSHELL-BASIC/` | [README](AEP-COSHELL-BASIC/README.md) |
 | Hyperlattice Wrap | Policy hyperlattice and custom sub-lattice wrap governing cross-component policy composition and runtime policy envelopes over dynAEP (07) and GAP (06) | `AEP-Components/hyperlattice/` | [README](AEP-Components/hyperlattice/README.md) |
 | AEP Namespace Extensions | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall running inside bounded `aep-wasm-sandbox` memory and fuel limits | `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` | [README](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) |
@@ -745,6 +746,7 @@ Operator guides:
 
 | Doc | Topic |
 |-----|-------|
+| [AEP-Baseplate/README.md](AEP-Baseplate/README.md) | NLA Baseplate runtime, signed .nlab bundles, Linux verified installer, Windows Desktop icon and Start Menu setup and starter AEP 2.9 plus Receipt Verifier bundles |
 | [`AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | Secure deployment guide |
 | [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) | Autonomous operator workflows: GAP v1.3 policies, Pulse routines, skill quarantine, checkpoint undo, UCB mounts and zero-relay mobile pairing |
 | [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | AEP Workspaces deployment guide: topology, lanes, in-sandbox verification and host setup |

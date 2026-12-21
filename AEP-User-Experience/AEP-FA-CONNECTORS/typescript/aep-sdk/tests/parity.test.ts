@@ -1,17 +1,29 @@
-import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   AxHttpTransport,
   CartridgeDockTransport,
+  checkJsonDepth,
   computeIdempotencyKey,
   computeLeaseSealSha256,
   computeMerkleRoot,
   createInMemoryAxExchange,
   type DockedLeaseInfo,
+  encodePaymentRequiredHeader,
+  encodePaymentResponseHeader,
   ENTITLEMENT_REQUIRED_CODE,
+  getHeaderCaseInsensitive,
   hashLeaf,
   hashNode,
+  HEADER_PAYMENT_REQUIRED,
+  HEADER_PAYMENT_RESPONSE,
+  MAX_AEP_KYA_REQUEST_JSON_BYTES,
+  MAX_AEP_WITNESS_RESPONSE_JSON_BYTES,
+  MAX_PAYMENT_RESPONSE_HEADER_B64_BYTES,
   openRunspace,
+  parseAepExtension,
+  parsePaymentRequiredHeader,
+  parsePaymentResponseHeader,
   REQUIRED_FORENSIC_TABLE_BYTES,
   RUNSPACES_CARTRIDGE_SKU,
   RunspaceSdkError,
@@ -19,6 +31,7 @@ import {
   signLeaseEd25519,
   SimulatedDockedCartridge,
   validateUcbVerbArgs,
+  verifyDetachedWitnessSha256,
   verifyReceiptBundle,
 } from "../src/index.js";
 
@@ -299,5 +312,131 @@ describe("@aep/sdk dual-backend parity and entitlement enforcement", () => {
       forensic_table_bytes: REQUIRED_FORENSIC_TABLE_BYTES,
     });
     expect(digest).toBe("b3bf38fc533202a0014b9f520bf5a33ad6b76fff968ec796c52f667ba6a4ef51");
+  });
+
+  it("matches Rust aep-runspace-sdk on x402 v2 headers, compact extensions.aep and HTTP header round-trips", () => {
+    const reqEnv = {
+      x402Version: 2 as const,
+      error: "payment required",
+      resource: {
+        url: "https://api.fa.newlisbon.agency/v1/probe/paid",
+        description: "Paid probe",
+        mimeType: "application/json",
+        serviceName: "NLA Fa",
+        tags: ["aep", "probe"],
+      },
+      accepts: [
+        {
+          scheme: "exact",
+          network: "eip155:8453",
+          amount: "1000",
+          asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          payTo: "0x111122223333444455556666777788889999aabb",
+          maxTimeoutSeconds: 300,
+          extra: {},
+        },
+      ],
+      extensions: {},
+    };
+    const reqB64 = encodePaymentRequiredHeader(reqEnv);
+    const parsedReq = parsePaymentRequiredHeader(reqB64);
+    expect(parsedReq).toEqual(reqEnv);
+
+    // Case-insensitive HTTP header extraction.
+    const hdrs = { "payment-required": reqB64, "X-Trace-Id": "tr-001" };
+    expect(getHeaderCaseInsensitive(hdrs, HEADER_PAYMENT_REQUIRED)).toBe(reqB64);
+    expect(getHeaderCaseInsensitive(hdrs, "x-trace-id")).toBe("tr-001");
+
+    // Compact extensions.aep KYA request parity (<= 512 bytes JSON) and PEM refusal.
+    const kya = {
+      version: "1",
+      identity_mode: "local-issuance",
+      spiffe_id: "spiffe://aep.local/workload/coding-agent-01",
+      cert_sha256: "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+      did: "did:aep:example-node-001",
+      capsule_hash: "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+    };
+    expect(Buffer.byteLength(JSON.stringify(kya), "utf8")).toBeLessThanOrEqual(
+      MAX_AEP_KYA_REQUEST_JSON_BYTES,
+    );
+    const parsedKya = parseAepExtension(kya);
+    expect(parsedKya.kind).toBe("kya_request");
+    if (parsedKya.kind === "kya_request") {
+      expect(parsedKya.value.identity_mode).toBe("local-issuance");
+      expect(parsedKya.value.did).toBe("did:aep:example-node-001");
+    }
+
+    // Optional did omitted cleanly.
+    const kyaNoDid = {
+      version: "1",
+      identity_mode: "local-issuance",
+      spiffe_id: "spiffe://aep.local/workload/coding-agent-01",
+      cert_sha256: "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+      capsule_hash: "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+    };
+    expect(parseAepExtension(kyaNoDid).kind).toBe("kya_request");
+
+    // Raw PEM inside extensions.aep MUST throw.
+    expect(() =>
+      parseAepExtension({
+        ...kyaNoDid,
+        cert_pem: "-----BEGIN CERTIFICATE-----\nMIIBIjAN\n-----END CERTIFICATE-----",
+      }),
+    ).toThrow(RunspaceSdkError);
+
+    // Compact PAYMENT-RESPONSE header <= 2,048 bytes + detached witness SHA-256 verification.
+    const detachedBody = Buffer.from(
+      '{"schema":"aep.evidence.helix.verif.v1","verif_id":"verif-20261221-0001"}',
+      "utf8",
+    );
+    const witnessSha = createHash("sha256").update(detachedBody).digest("hex");
+    const sigB64u = Buffer.alloc(64, 0x5a).toString("base64url");
+    const witnessExt = {
+      version: "1",
+      verif_id: "verif-20261221-0001",
+      helical_turn: 42,
+      merkle_root: "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7000001",
+      witness_sha256: witnessSha,
+      key_id: "fa-witness-ed25519-01",
+      ed25519_sig_b64u: sigB64u,
+      witness_uri: "https://api.fa.newlisbon.agency/v1/witnesses/verif-20261221-0001",
+    };
+    expect(Buffer.byteLength(JSON.stringify(witnessExt), "utf8")).toBeLessThan(
+      MAX_AEP_WITNESS_RESPONSE_JSON_BYTES,
+    );
+    const respEnv = {
+      success: true,
+      transaction: "0xabc123000000000000000000000000000000000000000000000000000000def4",
+      network: "eip155:8453",
+      payer: "0x222233334444555566667777888899990000ccdd",
+      extensions: { aep: witnessExt },
+    };
+    const respB64 = encodePaymentResponseHeader(respEnv);
+    expect(respB64.length).toBeLessThanOrEqual(MAX_PAYMENT_RESPONSE_HEADER_B64_BYTES);
+    expect(getHeaderCaseInsensitive({ "payment-response": respB64 }, HEADER_PAYMENT_RESPONSE)).toBe(
+      respB64,
+    );
+    const parsedResp = parsePaymentResponseHeader(respB64);
+    expect(parsedResp).toEqual(respEnv);
+
+    const parsedExt = parseAepExtension(parsedResp.extensions["aep"]);
+    expect(parsedExt.kind).toBe("witness_response");
+    if (parsedExt.kind === "witness_response") {
+      expect(() => verifyDetachedWitnessSha256(parsedExt.value, detachedBody)).not.toThrow();
+      const flipped = Buffer.from(detachedBody);
+      flipped[0] = (flipped[0] ?? 0) ^ 0x01;
+      expect(() => verifyDetachedWitnessSha256(parsedExt.value, flipped)).toThrow(RunspaceSdkError);
+    }
+
+    // Traversal verif_id and depth-33 JSON MUST be refused.
+    expect(() =>
+      parseAepExtension({
+        ...witnessExt,
+        verif_id: "../escape",
+        witness_uri: "https://api.fa.newlisbon.agency/v1/witnesses/../escape",
+      }),
+    ).toThrow(RunspaceSdkError);
+    const depth33 = Buffer.from(`${'{"a":'.repeat(33)}1${"}".repeat(33)}`, "utf8");
+    expect(() => checkJsonDepth(depth33, 32)).toThrow(RunspaceSdkError);
   });
 });

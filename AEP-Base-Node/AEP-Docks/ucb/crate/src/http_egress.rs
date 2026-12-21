@@ -9,6 +9,8 @@ pub(super) struct EgressBody {
     session_id: Option<String>,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    x402_auth_nonce: Option<String>,
 }
 
 pub(super) fn egress_body_sha256(body: Option<&str>) -> String {
@@ -231,7 +233,7 @@ pub(super) async fn egress_handler(
             );
         }
     }
-    if let Err(e) = check_upstream_url(&route.upstream).and_then(|_| {
+    let upstream_url = match check_upstream_url(&route.upstream).and_then(|_| {
         build_upstream_url(
             &route.upstream,
             route.strip_prefix.as_deref(),
@@ -239,18 +241,54 @@ pub(super) async fn egress_handler(
             &body.path,
         )
     }) {
+        Ok(u) => u,
+        Err(e) => {
+            return egress_deny_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                DenyReport::from_error_and_closed(
+                    &e,
+                    &[ClosedWall::with_class(
+                        "ucb.egress.upstream_url",
+                        "upstream URL refused by egress SSRF gate",
+                        CLASS_SECURITY,
+                    )],
+                ),
+            );
+        }
+    };
+    if let Err(err) = aep_x402_airlock::validate_raw_uri_pre_router(&body.path) {
         return egress_deny_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::BAD_REQUEST,
             DenyReport::from_error_and_closed(
-                &e,
+                &err.to_string(),
                 &[ClosedWall::with_class(
-                    "ucb.egress.upstream_url",
-                    "upstream URL refused by egress SSRF gate",
+                    "ucb.egress.uri_canonical",
+                    "egress path failed fixed-point percent-encoding check",
                     CLASS_SECURITY,
                 )],
             ),
         );
     }
+    let canonical_request_sha256 = match crate::x402_egress::compute_egress_canonical_digest(
+        &body.method,
+        &upstream_url,
+        body.body.as_deref().unwrap_or("").as_bytes(),
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            return egress_deny_response(
+                StatusCode::BAD_REQUEST,
+                DenyReport::from_error_and_closed(
+                    &e,
+                    &[ClosedWall::with_class(
+                        "ucb.egress.uri_canonical",
+                        "canonical egress request digest failed",
+                        CLASS_SECURITY,
+                    )],
+                ),
+            );
+        }
+    };
     // Confined outbound body scan before Base Node Admit or any external connect.
     if let Some(ref text) = body.body {
         if let Err(report) = scan_egress_text(
@@ -302,9 +340,13 @@ pub(super) async fn egress_handler(
             ("path", Value::String(body.path.clone())),
             ("host", Value::String(audit_host(&route.upstream))),
             ("manifest_digest", Value::String(signed.digest.clone())),
-            ("session_id", Value::String(session_id)),
+            ("session_id", Value::String(session_id.clone())),
             ("body_bytes", Value::from(body_bytes)),
             ("body_sha256", Value::String(body_sha256)),
+            (
+                "canonical_request_sha256",
+                Value::String(canonical_request_sha256.clone()),
+            ),
         ]),
     };
     let egress_socket = match state.runtime.lattice.dock_path("validation_engine") {
@@ -359,6 +401,11 @@ pub(super) async fn egress_handler(
             .into_response();
     }
     let bytes = body.body.as_ref().map(|s| s.as_bytes().to_vec());
+    let x402_retry_bytes = if route.x402_enabled {
+        bytes.clone()
+    } else {
+        None
+    };
     let result = proxy_request_isolated(
         route,
         &body.method,
@@ -369,7 +416,183 @@ pub(super) async fn egress_handler(
     )
     .await;
     match result {
-        Ok(resp) => {
+        Ok(mut resp) => {
+            let mut x402_receipt: Option<Value> = None;
+            if route.x402_enabled && resp.status == 402 {
+                let Some(pay_req_hdr) = resp.payment_required_header.clone() else {
+                    return egress_deny_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        DenyReport::from_error_and_closed(
+                            "x402_enabled route returned HTTP 402 without PAYMENT-REQUIRED header",
+                            &[ClosedWall::with_class(
+                                "policy:x402_buyer:header_and_uri",
+                                "missing PAYMENT-REQUIRED header on HTTP 402",
+                                CLASS_SECURITY,
+                            )],
+                        ),
+                    );
+                };
+                let Some(handler) = state.runtime.x402_buyer.clone() else {
+                    return egress_deny_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        DenyReport::from_error_and_closed(
+                            "x402_enabled route has no configured UCB buyer firewall (DENY on miss)",
+                            &[ClosedWall::with_class(
+                                "policy:x402_buyer:signer_isolation",
+                                "x402 buyer firewall unconfigured",
+                                CLASS_SECURITY,
+                            )],
+                        ),
+                    );
+                };
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+                    .unwrap_or(0);
+                let auth_nonce = body
+                    .x402_auth_nonce
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("ucb-{}", &canonical_request_sha256[..24]));
+                let ctx = crate::x402_egress::UcbX402RequestContext {
+                    agent_id: body.agent_id.clone(),
+                    session_id: session_id.clone(),
+                    method: body.method.clone(),
+                    upstream_url: upstream_url.clone(),
+                    outbound_body: x402_retry_bytes.clone().unwrap_or_default(),
+                    payment_required_b64: pay_req_hdr,
+                    auth_nonce,
+                    now_unix,
+                };
+                let route_owned = route.clone();
+                let method_owned = body.method.clone();
+                let path_owned = body.path.clone();
+                let bytes_owned = x402_retry_bytes.clone();
+                let isolated_owned = isolated.clone();
+                let rt_handle = tokio::runtime::Handle::current();
+                let verdict_res = tokio::task::spawn_blocking(move || {
+                    let mut retry_fn = |sig_b64: &str| {
+                        let r = rt_handle.block_on(
+                            crate::egress::proxy_request_with_payment_signature(
+                                &route_owned,
+                                &method_owned,
+                                &path_owned,
+                                bytes_owned.clone(),
+                                inject,
+                                Some(&isolated_owned),
+                                Some(sig_b64),
+                            ),
+                        )?;
+                        Ok(aep_x402_airlock::buyer_firewall::RetryHttpReply {
+                            status: r.status,
+                            content_type: r.content_type,
+                            body: r.body,
+                            payment_response_header: r.payment_response_header,
+                            extension_responses_header: r.extension_responses_header,
+                        })
+                    };
+                    handler.handle_402(&ctx, &mut retry_fn)
+                })
+                .await
+                .map_err(|e| format!("x402 buyer task join error: {e}"))
+                .and_then(|r| r);
+
+                match verdict_res {
+                    Ok(aep_x402_airlock::FirewallVerdict::Settled {
+                        status,
+                        content_type,
+                        body: settled_body,
+                        payment_response,
+                        settled_micro_usd,
+                        auth_nonce,
+                    }) => {
+                        resp.status = status;
+                        resp.content_type = content_type;
+                        resp.body = settled_body;
+                        x402_receipt = Some(obj(vec![
+                            ("verdict", Value::String(String::from("Settled"))),
+                            ("auth_nonce", Value::String(auth_nonce)),
+                            (
+                                "settled_micro_usd",
+                                Value::String(settled_micro_usd.raw().to_string()),
+                            ),
+                            ("transaction", Value::String(payment_response.transaction)),
+                            ("network", Value::String(payment_response.network)),
+                        ]));
+                    }
+                    Ok(aep_x402_airlock::FirewallVerdict::HumanFallbackReturned {
+                        human_fallback_url,
+                        quote_id,
+                        proposed_micro_usd,
+                        max_per_call_micro_usd,
+                    }) => {
+                        return (
+                            StatusCode::PAYMENT_REQUIRED,
+                            Json(crate::x402_egress::human_fallback_json(
+                                &human_fallback_url,
+                                quote_id.as_deref(),
+                                proposed_micro_usd.raw(),
+                                max_per_call_micro_usd.raw(),
+                            )),
+                        )
+                            .into_response();
+                    }
+                    Ok(aep_x402_airlock::FirewallVerdict::Denied {
+                        closed_walls,
+                        reason,
+                    }) => {
+                        let mapped: Vec<ClosedWall> = closed_walls
+                            .into_iter()
+                            .map(|w| ClosedWall::with_class(w.id, w.reason, CLASS_SECURITY))
+                            .collect();
+                        return egress_deny_response(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            DenyReport::from_error_and_closed(&reason, &mapped),
+                        );
+                    }
+                    Ok(aep_x402_airlock::FirewallVerdict::ReleasedDenied { reason, .. }) => {
+                        return egress_deny_response(
+                            StatusCode::CONFLICT,
+                            DenyReport::from_error_and_closed(
+                                &reason,
+                                &[ClosedWall::with_class(
+                                    "x402.nonce_lock",
+                                    reason.clone(),
+                                    CLASS_SECURITY,
+                                )],
+                            ),
+                        );
+                    }
+                    Ok(aep_x402_airlock::FirewallVerdict::UncertainReconcile {
+                        reason, ..
+                    }) => {
+                        return egress_deny_response(
+                            StatusCode::BAD_GATEWAY,
+                            DenyReport::from_error_and_closed(
+                                &reason,
+                                &[ClosedWall::with_class(
+                                    "x402.uncertain_reconcile",
+                                    reason.clone(),
+                                    CLASS_SECURITY,
+                                )],
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        return egress_deny_response(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            DenyReport::from_error_and_closed(
+                                &e,
+                                &[ClosedWall::with_class(
+                                    "x402.buyer_firewall",
+                                    e.clone(),
+                                    CLASS_SECURITY,
+                                )],
+                            ),
+                        );
+                    }
+                }
+            }
             let audit = EgressAudit {
                 agent_id: body.agent_id.clone(),
                 route: route.path_prefix.clone(),
@@ -454,6 +677,11 @@ pub(super) async fn egress_handler(
                         resp.content_type.map(Value::String).unwrap_or(Value::Null),
                     ),
                     ("body_b64", Value::String(encode_base64(&resp.body))),
+                    (
+                        "canonical_request_sha256",
+                        Value::String(canonical_request_sha256),
+                    ),
+                    ("x402_receipt", x402_receipt.unwrap_or(Value::Null)),
                 ])),
             )
                 .into_response()

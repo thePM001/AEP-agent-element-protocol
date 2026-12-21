@@ -59,6 +59,7 @@ pub struct BudgetEnforcer {
     spent: BTreeMap<(BudgetScope, String), MicroUsd>,
     period_starts_ms: BTreeMap<(BudgetScope, String), i64>,
     velocity_events: BTreeMap<String, VecDeque<(i64, MicroUsd)>>,
+    rolling_24h_x402: BTreeMap<String, VecDeque<(i64, MicroUsd)>>,
     governed_blocks: BTreeMap<String, GovernedBlockState>,
     wal: Option<EconomicsWalStore>,
 }
@@ -74,6 +75,7 @@ impl BudgetEnforcer {
             spent: BTreeMap::new(),
             period_starts_ms: BTreeMap::new(),
             velocity_events: BTreeMap::new(),
+            rolling_24h_x402: BTreeMap::new(),
             governed_blocks: BTreeMap::new(),
             wal: None,
         }
@@ -524,5 +526,91 @@ impl BudgetEnforcer {
 
     pub fn velocity_rule(&self) -> Option<&VelocityRule> {
         self.velocity.as_ref()
+    }
+
+    /// Exact sum of x402 buyer spend recorded for `agent_id` inside the rolling 86,400 s
+    /// (`86_400_000 ms`) window ending at `now_ms`.
+    pub fn rolling_24h_spent(&self, agent_id: &str, now_ms: i64) -> MicroUsd {
+        let key = if agent_id.trim().is_empty() {
+            "default"
+        } else {
+            agent_id.trim()
+        };
+        let cutoff = now_ms.saturating_sub(DAY_MS);
+        let Some(events) = self.rolling_24h_x402.get(key) else {
+            return MicroUsd::ZERO;
+        };
+        let mut total = MicroUsd::ZERO;
+        for &(ts, amt) in events {
+            if ts >= cutoff && ts <= now_ms {
+                total = total.saturating_add(amt);
+            }
+        }
+        total
+    }
+
+    /// Pure read-only check of `proposed` against the rolling 86,400 s buyer spend cap.
+    /// Returns the projected rolling total on allow or `EconomicsError::BudgetDenied` on excess.
+    pub fn check_rolling_24h_cap(
+        &self,
+        agent_id: &str,
+        proposed: MicroUsd,
+        rolling_24h_cap: MicroUsd,
+        now_ms: i64,
+    ) -> Result<MicroUsd, EconomicsError> {
+        let current = self.rolling_24h_spent(agent_id, now_ms);
+        let projected = current.saturating_add(proposed);
+        if projected > rolling_24h_cap {
+            return Err(EconomicsError::BudgetDenied(format!(
+                "x402 rolling 86,400 s cap exceeded for agent '{}': {} > {}",
+                agent_id.trim(),
+                projected,
+                rolling_24h_cap
+            )));
+        }
+        Ok(projected)
+    }
+
+    /// Record an x402 buyer spend reservation into the rolling 86,400 s bucket, evicting entries
+    /// older than `now_ms - 86_400_000`.
+    pub fn record_rolling_24h_spend(&mut self, agent_id: &str, amount: MicroUsd, now_ms: i64) {
+        let key = if agent_id.trim().is_empty() {
+            String::from("default")
+        } else {
+            agent_id.trim().to_string()
+        };
+        let cutoff = now_ms.saturating_sub(DAY_MS);
+        let q = self.rolling_24h_x402.entry(key).or_default();
+        while let Some(&(ts, _)) = q.front() {
+            if ts < cutoff {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        q.push_back((now_ms, amount));
+    }
+
+    /// Compensating release of a previously reserved rolling 86,400 s x402 buyer spend amount
+    /// (for example when isolated signing fails before upstream retry).
+    pub fn release_rolling_24h_spend(&mut self, agent_id: &str, amount: MicroUsd) {
+        let key = if agent_id.trim().is_empty() {
+            "default"
+        } else {
+            agent_id.trim()
+        };
+        let Some(q) = self.rolling_24h_x402.get_mut(key) else {
+            return;
+        };
+        let mut remaining = amount.raw();
+        for (_ts, entry) in q.iter_mut().rev() {
+            if remaining == 0 {
+                break;
+            }
+            let take = entry.raw().min(remaining);
+            *entry = MicroUsd::new(entry.raw().saturating_sub(take));
+            remaining = remaining.saturating_sub(take);
+        }
+        q.retain(|(_, amt)| amt.raw() > 0);
     }
 }

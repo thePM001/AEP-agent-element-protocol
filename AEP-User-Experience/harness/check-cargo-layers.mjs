@@ -103,6 +103,7 @@ export const CRATE_LAYERS = {
   'aep-routines': 2,
   'aep-ucm': 2,
   'aep-unbound-field-close': 2,
+  'aep-x402-airlock': 2,
 
   // Layer 3: Base Node kernel, UCB airlock and CAW host
   'aep-base-node': 3,
@@ -130,6 +131,7 @@ const SKIP_DIRS = new Set([
   'node_modules',
   'target',
   'rust',
+  'AEP-Baseplate',
   'dist',
   'build',
   'tests',

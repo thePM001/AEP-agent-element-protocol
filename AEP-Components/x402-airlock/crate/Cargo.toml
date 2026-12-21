@@ -1,0 +1,42 @@
+[package]
+name = "aep-x402-airlock"
+description = "AEP 2.9 Apache-2.0 buyer-side x402 v2 spend firewall: bounded Base64 JSON codecs, fixed-point URI canonicalizer, Draft 2020-12 Bazaar validator, BuyerSpendFsm, 6 WALL_X402_BUYER_* Admit walls and SO_PEERCRED isolated host signer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "aep_x402_airlock"
+path = "src/lib.rs"
+
+[features]
+default = []
+seller-ucb = ["dep:aep-lattice-crypto"]
+
+[dependencies]
+aep-admit = { path = "../../admit/crate" }
+aep-economics = { path = "../../economics/crate" }
+aep-egress-address = { path = "../../egress-address/crate" }
+aep-gap = { path = "../../gap/crate" }
+aep-kernel-types = { path = "../../kernel-types/crate" }
+aep-lattice-crypto = { path = "../../lattice-crypto/crate", optional = true }
+aep-live-entry = { path = "../../live-entry/crate" }
+aep-scanners = { path = "../../scanners/crate" }
+base64.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

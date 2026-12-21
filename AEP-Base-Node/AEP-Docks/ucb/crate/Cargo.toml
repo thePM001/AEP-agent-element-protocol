@@ -13,12 +13,18 @@ path = "src/main.rs"
 name = "aep-ucb-validate"
 path = "src/bin/aep-ucb-validate.rs"
 
+[features]
+default = []
+seller-ucb = ["aep-x402-airlock/seller-ucb"]
+
 [dependencies]
 aep-agentmesh = { path = "../../../../AEP-Components/agentmesh/crate" }
 aep-dock-transport = { path = "../../../../AEP-Components/dock-transport/crate" }
+aep-economics = { path = "../../../../AEP-Components/economics/crate" }
 aep-wall-set-backpressure = { path = "../../../../AEP-Components/wall-set-backpressure/crate" }
 aep-ucb-perimeter-v1 = { path = "../perimeter-v1" }
 aep-egress-address = { path = "../../../../AEP-Components/egress-address/crate" }
+aep-x402-airlock = { path = "../../../../AEP-Components/x402-airlock/crate" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

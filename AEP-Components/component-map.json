@@ -243,7 +243,9 @@
       "home": "AEP-Components/economics",
       "readme": "AEP-Components/economics/README.md",
       "summary": "Exact micro-USD cost estimation, durable hierarchical/velocity budgets, hardened x402 payments and Evidence Ledger, Scanners, dynAEP and GAP Admit integration.",
-      "folders": [],
+      "folders": [
+        "AEP-Components/x402-airlock"
+      ],
       "readiness_level": "Active - Hardening",
       "readiness_percent": 92,
       "readiness_note": "Zero-unsafe pure-Rust aep-economics crate and CLI plus TypeScript parity ship exact integer micro-USD accounting with cache-token pricing, unknown-model DENY on miss, durable WAL hierarchical/velocity budgets, hardened HTTP 402 x402 with Ed25519/ML-DSA-65 AgentMesh verification and SSRF/redaction Scanners guards, Evidence Ledger Double-Helix audit, dynAEP causal/bridge-clock checks, GAP v1.3 collect-all Admit walls, sliding-window fallback, deterministic cost/latency routing, fair concurrency, exact-match cache, golden conformance, proptest proofs, TLC-verified EconomicsGovernance.tla.md and live Layer 20 E2E proof; live external price feed and payment facilitator network remain deployment-configured.",

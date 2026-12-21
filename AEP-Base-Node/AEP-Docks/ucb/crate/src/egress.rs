@@ -26,6 +26,9 @@ pub struct EgressRoute {
     /// Env var name for bearer token. Must pass [`auth_token_env_allowed`].
     #[serde(default)]
     pub auth_token_env: Option<String>,
+    /// Opt-in x402 v2 buyer-side spend firewall interception on upstream HTTP 402.
+    #[serde(default)]
+    pub x402_enabled: bool,
 }
 
 /// CRITICAL: only inject secrets from allowlisted env names.
@@ -215,6 +218,9 @@ pub struct ProxyResponse {
     pub status: u16,
     pub content_type: Option<String>,
     pub body: Vec<u8>,
+    pub payment_required_header: Option<String>,
+    pub payment_response_header: Option<String>,
+    pub extension_responses_header: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +453,31 @@ pub async fn execute_proxy_request(
     inject: bool,
     caller_headers: Option<&HeaderMap>,
 ) -> Result<ProxyResponse, String> {
+    execute_proxy_request_with_payment_signature(
+        client,
+        url,
+        route,
+        method,
+        body,
+        inject,
+        caller_headers,
+        None,
+    )
+    .await
+}
+
+/// Send a pinned egress request with an optional host-signed `PAYMENT-SIGNATURE` x402 v2 header.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_proxy_request_with_payment_signature(
+    client: &reqwest::Client,
+    url: &str,
+    route: &EgressRoute,
+    method: &str,
+    body: Option<Vec<u8>>,
+    inject: bool,
+    caller_headers: Option<&HeaderMap>,
+    payment_signature_header: Option<&str>,
+) -> Result<ProxyResponse, String> {
     let mut req = match method.to_uppercase().as_str() {
         "GET" => client.get(url),
         "POST" => client.post(url),
@@ -464,6 +495,9 @@ pub async fn execute_proxy_request(
         for (k, v) in allowed.iter() {
             req = req.header(k, v);
         }
+    }
+    if let Some(sig) = payment_signature_header {
+        req = req.header(aep_x402_airlock::HEADER_PAYMENT_SIGNATURE, sig);
     }
     if inject {
         if let Some(env_key) = &route.auth_token_env {
@@ -484,16 +518,28 @@ pub async fn execute_proxy_request(
     }
     let res = req.send().await.map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
+    let hdr_str = |name: &str| {
+        res.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
     let content_type = res
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    let payment_required_header = hdr_str(aep_x402_airlock::HEADER_PAYMENT_REQUIRED);
+    let payment_response_header = hdr_str(aep_x402_airlock::HEADER_PAYMENT_RESPONSE);
+    let extension_responses_header = hdr_str(aep_x402_airlock::HEADER_EXTENSION_RESPONSES);
     let body = read_capped(res, WireLimits::default().egress_default_bytes).await?;
     Ok(ProxyResponse {
         status,
         content_type,
         body,
+        payment_required_header,
+        payment_response_header,
+        extension_responses_header,
     })
 }
 
@@ -505,11 +551,35 @@ pub async fn proxy_request_isolated(
     inject: bool,
     caller_headers: Option<&HeaderMap>,
 ) -> Result<ProxyResponse, String> {
+    proxy_request_with_payment_signature(
+        route,
+        method,
+        remainder_path,
+        body,
+        inject,
+        caller_headers,
+        None,
+    )
+    .await
+}
+
+pub async fn proxy_request_with_payment_signature(
+    route: &EgressRoute,
+    method: &str,
+    remainder_path: &str,
+    body: Option<Vec<u8>>,
+    inject: bool,
+    caller_headers: Option<&HeaderMap>,
+    payment_signature_header: Option<&str>,
+) -> Result<ProxyResponse, String> {
     if !evaluate_access(&route.access_rules, method, remainder_path) {
         return Ok(ProxyResponse {
             status: 403,
             content_type: Some("application/json".into()),
             body: br#"{"error":"access denied"}"#.to_vec(),
+            payment_required_header: None,
+            payment_response_header: None,
+            extension_responses_header: None,
         });
     }
     check_upstream_url(&route.upstream)?;
@@ -522,7 +592,17 @@ pub async fn proxy_request_isolated(
     // The joined URL is checked again, its host resolved once and the connection pinned
     // to the checked addresses. Redirects are not followed.
     let (client, url) = pinned_client(&url).await?;
-    execute_proxy_request(&client, &url, route, method, body, inject, caller_headers).await
+    execute_proxy_request_with_payment_signature(
+        &client,
+        &url,
+        route,
+        method,
+        body,
+        inject,
+        caller_headers,
+        payment_signature_header,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -637,6 +717,7 @@ mod tests {
                     strip_prefix: Some("/slack".into()),
                     access_rules: vec![],
                     auth_token_env: Some("AEP_SLACK_BOT_TOKEN".into()),
+                    x402_enabled: false,
                 },
                 EgressRoute {
                     path_prefix: "/ucb/v1/egress/github".into(),
@@ -644,6 +725,7 @@ mod tests {
                     strip_prefix: None,
                     access_rules: vec![],
                     auth_token_env: Some("AEP_GITHUB_TOKEN".into()),
+                    x402_enabled: false,
                 },
             ],
         };
@@ -750,6 +832,7 @@ mod tests {
                 path: "/ext/items".into(),
             }],
             auth_token_env: None,
+            x402_enabled: false,
         };
         let mut caller_headers = HeaderMap::new();
         caller_headers.insert("x-ucb-api-key", "ucb_top_secret_token".parse().unwrap());

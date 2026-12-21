@@ -211,10 +211,83 @@ pub(super) fn file_stamp(path: &Path) -> FileStamp {
     }
 }
 
+use std::collections::HashSet;
+
+#[derive(Debug, Default)]
+pub(super) struct RevocationIndex {
+    serials: HashSet<String>,
+    fingerprints: HashSet<String>,
+}
+
+impl RevocationIndex {
+    fn from_store(store: &RevocationStore) -> Self {
+        let mut serials = HashSet::with_capacity(store.entries.len());
+        let mut fingerprints = HashSet::with_capacity(store.entries.len());
+        for entry in &store.entries {
+            let norm_serial = RevocationStore::normalize_hex(&entry.serial_hex);
+            if !norm_serial.is_empty() {
+                serials.insert(norm_serial);
+            }
+            let norm_fp = RevocationStore::normalize_hex(&entry.cert_fingerprint);
+            if !norm_fp.is_empty() {
+                fingerprints.insert(norm_fp);
+            }
+        }
+        Self {
+            serials,
+            fingerprints,
+        }
+    }
+
+    #[inline]
+    fn is_already_normalized_hex(raw: &str) -> bool {
+        !raw.is_empty() && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
+    #[inline]
+    fn contains_serial(&self, serial_hex: &str) -> bool {
+        if self.serials.is_empty() || serial_hex.is_empty() {
+            return false;
+        }
+        if Self::is_already_normalized_hex(serial_hex) {
+            return self.serials.contains(serial_hex);
+        }
+        let norm = RevocationStore::normalize_hex(serial_hex);
+        !norm.is_empty() && self.serials.contains(&norm)
+    }
+
+    #[inline]
+    fn contains_fingerprint(&self, cert_fingerprint: &str) -> bool {
+        if self.fingerprints.is_empty() || cert_fingerprint.is_empty() {
+            return false;
+        }
+        if Self::is_already_normalized_hex(cert_fingerprint) {
+            return self.fingerprints.contains(cert_fingerprint);
+        }
+        let norm = RevocationStore::normalize_hex(cert_fingerprint);
+        !norm.is_empty() && self.fingerprints.contains(&norm)
+    }
+
+    #[inline]
+    fn is_revoked(&self, serial_hex: Option<&str>, cert_fingerprint: Option<&str>) -> bool {
+        serial_hex.is_some_and(|s| self.contains_serial(s))
+            || cert_fingerprint.is_some_and(|f| self.contains_fingerprint(f))
+    }
+}
+
+#[derive(Debug)]
+struct WatchPaths {
+    data_dir: PathBuf,
+    ca_path: PathBuf,
+    bundle_path: PathBuf,
+    rev_path: PathBuf,
+    crl_path: PathBuf,
+}
+
 #[derive(Debug)]
 pub(super) struct CachedClientVerifier {
     inner: Arc<dyn ClientCertVerifier>,
-    revocations: RevocationStore,
+    revocation_index: Arc<RevocationIndex>,
     revocation_error: Option<String>,
     ca_stamp: FileStamp,
     bundle_stamp: FileStamp,
@@ -227,7 +300,7 @@ pub(super) struct CachedClientVerifier {
 /// revocations immediately without daemon restart.
 #[derive(Debug)]
 pub struct HotReloadingClientVerifier {
-    data_dir: Option<PathBuf>,
+    watch: Option<WatchPaths>,
     state: RwLock<CachedClientVerifier>,
 }
 
@@ -275,11 +348,12 @@ impl HotReloadingClientVerifier {
             modified_ns: 0,
             ino: 0,
         };
+        let revocation_index = Arc::new(RevocationIndex::from_store(&revocations));
         Ok(Self {
-            data_dir: None,
+            watch: None,
             state: RwLock::new(CachedClientVerifier {
                 inner,
-                revocations,
+                revocation_index,
                 revocation_error: None,
                 ca_stamp: empty.clone(),
                 bundle_stamp: empty.clone(),
@@ -300,36 +374,42 @@ impl HotReloadingClientVerifier {
         let crl_path = crl_pem_path(data_dir);
 
         let revocations = load_revocation_store(data_dir)?;
+        let revocation_index = Arc::new(RevocationIndex::from_store(&revocations));
         let crl_pem = read_optional_crl_pem(&crl_path)?;
         let inner = build_webpki_client_verifier(initial_ca_bundle_pem, crl_pem.as_deref())?;
+        let ca_stamp = file_stamp(&ca_path);
+        let bundle_stamp = file_stamp(&bundle_path);
+        let revoked_stamp = file_stamp(&rev_path);
+        let crl_stamp = file_stamp(&crl_path);
         Ok(Self {
-            data_dir: Some(data_dir.to_path_buf()),
+            watch: Some(WatchPaths {
+                data_dir: data_dir.to_path_buf(),
+                ca_path,
+                bundle_path,
+                rev_path,
+                crl_path,
+            }),
             state: RwLock::new(CachedClientVerifier {
                 inner,
-                revocations,
+                revocation_index,
                 revocation_error: None,
-                ca_stamp: file_stamp(&ca_path),
-                bundle_stamp: file_stamp(&bundle_path),
-                revoked_stamp: file_stamp(&rev_path),
-                crl_stamp: file_stamp(&crl_path),
+                ca_stamp,
+                bundle_stamp,
+                revoked_stamp,
+                crl_stamp,
             }),
         })
     }
 
     fn refresh_if_changed(&self) {
-        let Some(data_dir) = self.data_dir.as_deref() else {
+        let Some(watch) = self.watch.as_ref() else {
             return;
         };
-        let tls_dir = data_dir.join("agentmesh").join("tls");
-        let ca_path = tls_dir.join("ca.pem");
-        let bundle_path = tls_dir.join("ca-bundle.pem");
-        let rev_path = revocation_store_path(data_dir);
-        let crl_path = crl_pem_path(data_dir);
 
-        let ca_s = file_stamp(&ca_path);
-        let bundle_s = file_stamp(&bundle_path);
-        let rev_s = file_stamp(&rev_path);
-        let crl_s = file_stamp(&crl_path);
+        let ca_s = file_stamp(&watch.ca_path);
+        let bundle_s = file_stamp(&watch.bundle_path);
+        let rev_s = file_stamp(&watch.rev_path);
+        let crl_s = file_stamp(&watch.crl_path);
 
         let unchanged = match self.state.read() {
             Ok(g) => {
@@ -343,10 +423,10 @@ impl HotReloadingClientVerifier {
         if unchanged {
             return;
         }
-        let ca_pem = if bundle_path.exists() {
-            fs::read_to_string(&bundle_path).ok()
+        let ca_pem = if watch.bundle_path.exists() {
+            fs::read_to_string(&watch.bundle_path).ok()
         } else {
-            fs::read_to_string(&ca_path).ok()
+            fs::read_to_string(&watch.ca_path).ok()
         };
         let record_err = |msg: String| {
             if let Ok(mut g) = self.state.write() {
@@ -361,14 +441,15 @@ impl HotReloadingClientVerifier {
             record_err("CA bundle unreadable during reload".into());
             return;
         };
-        let revocations = match load_revocation_store(data_dir) {
+        let revocations = match load_revocation_store(&watch.data_dir) {
             Ok(store) => store,
             Err(e) => {
                 record_err(format!("revocation store reload failed: {e}"));
                 return;
             }
         };
-        let crl_pem = match read_optional_crl_pem(&crl_path) {
+        let revocation_index = Arc::new(RevocationIndex::from_store(&revocations));
+        let crl_pem = match read_optional_crl_pem(&watch.crl_path) {
             Ok(c) => c,
             Err(e) => {
                 record_err(format!("CRL reload failed: {e}"));
@@ -379,7 +460,7 @@ impl HotReloadingClientVerifier {
             Ok(inner) => {
                 let next = CachedClientVerifier {
                     inner,
-                    revocations,
+                    revocation_index,
                     revocation_error: None,
                     ca_stamp: ca_s,
                     bundle_stamp: bundle_s,
@@ -396,7 +477,7 @@ impl HotReloadingClientVerifier {
         }
     }
 
-    fn snapshot(&self) -> Result<(Arc<dyn ClientCertVerifier>, RevocationStore), RustlsError> {
+    fn snapshot(&self) -> Result<(Arc<dyn ClientCertVerifier>, Arc<RevocationIndex>), RustlsError> {
         self.refresh_if_changed();
         let g = self.state.read().map_err(|_| {
             RustlsError::InvalidCertificate(CertificateError::UnknownRevocationStatus)
@@ -406,8 +487,49 @@ impl HotReloadingClientVerifier {
                 CertificateError::UnknownRevocationStatus,
             ));
         }
-        Ok((g.inner.clone(), g.revocations.clone()))
+        Ok((Arc::clone(&g.inner), Arc::clone(&g.revocation_index)))
     }
+
+    /// Check whether `cert_fingerprint` is revoked using the cached hot-reloading revocation index.
+    /// Returns `Err` (`DENY on miss`) if `revoked.json` or `crl.pem` failed to reload.
+    pub fn is_fingerprint_revoked(&self, cert_fingerprint: &str) -> Result<bool, TlsIdentityError> {
+        let (_, revocation_index) = self.snapshot().map_err(|e| {
+            TlsIdentityError::Other(format!("revocation status unavailable (DENY on miss): {e}"))
+        })?;
+        Ok(revocation_index.contains_fingerprint(cert_fingerprint))
+    }
+
+    /// Verify a local-issuance [`crate::spiffe_workload::WorkloadX509Svid`] against the cached
+    /// hot-reloading CA bundle, CRL and `revoked.json` (`DENY on miss` on any reload error,
+    /// revocation, expired validity window or chain mismatch).
+    pub fn verify_workload_svid(
+        &self,
+        svid: &crate::spiffe_workload::WorkloadX509Svid,
+        now_unix: u64,
+    ) -> Result<(), TlsIdentityError> {
+        let (_, revocation_index) = self.snapshot().map_err(|e| {
+            TlsIdentityError::Other(format!("revocation status unavailable (DENY on miss): {e}"))
+        })?;
+        if revocation_index.contains_fingerprint(&svid.cert_fingerprint) {
+            return Err(TlsIdentityError::Other(String::from(
+                "AgentMesh local issuance workload SVID is revoked (DENY on miss)",
+            )));
+        }
+        let end_entity = CertificateDer::from(svid.x509_svid_der.as_slice());
+        self.verify_client_cert(
+            &end_entity,
+            &[],
+            UnixTime::since_unix_epoch(Duration::from_secs(now_unix)),
+        )
+        .map(|_| ())
+        .map_err(TlsIdentityError::Rustls)
+    }
+}
+
+/// Extract the first DER-encoded X.509 certificate bytes from a PEM string.
+pub fn first_cert_der_from_pem(pem: &str) -> Result<Vec<u8>, TlsIdentityError> {
+    let certs = parse_certs(pem)?;
+    Ok(certs[0].as_ref().to_vec())
 }
 
 impl ClientCertVerifier for HotReloadingClientVerifier {
@@ -526,5 +648,45 @@ mod sec040_tests {
 
         // Invalid CRL in build_webpki_client_verifier -> Err.
         assert!(build_webpki_client_verifier(&ca, Some("BAD-PEM")).is_err());
+    }
+
+    #[test]
+    fn revocation_lookup_256_entries_hot_path_denies_revoked_and_measures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = now_unix();
+        let (ca, _ca_key) = ensure_mesh_ca(dir.path(), now).expect("ca");
+        let mut store = RevocationStore::default();
+        for i in 0u32..256 {
+            store.entries.push(crate::revocation::RevocationEntry {
+                serial_hex: format!("{i:032x}"),
+                cert_fingerprint: format!("{i:064x}"),
+                agent_id: format!("AG-REV-{i:04}"),
+                revoked_at_unix: now,
+                reason: String::from("key_compromise"),
+            });
+        }
+        fs::write(
+            revocation_store_path(dir.path()),
+            serde_json::to_vec(&store).expect("rev store json"),
+        )
+        .expect("save rev store");
+        let verifier =
+            HotReloadingClientVerifier::from_data_dir(dir.path(), &ca).expect("verifier");
+        let hit_fp = format!("{:064x}", 255u32);
+        let miss_fp = "ff".repeat(32);
+        assert!(verifier.is_fingerprint_revoked(&hit_fp).expect("hit"));
+        assert!(!verifier.is_fingerprint_revoked(&miss_fp).expect("miss"));
+
+        let t0 = std::time::Instant::now();
+        let mut hit_count = 0usize;
+        for i in 0usize..10_000 {
+            let probe = if i % 2 == 0 { &miss_fp } else { &hit_fp };
+            if verifier.is_fingerprint_revoked(probe).expect("probe") {
+                hit_count += 1;
+            }
+        }
+        let elapsed_us = t0.elapsed().as_micros();
+        assert_eq!(hit_count, 5_000);
+        println!("METRIC agentmesh_revocation_lookup_10k_us={elapsed_us}");
     }
 }

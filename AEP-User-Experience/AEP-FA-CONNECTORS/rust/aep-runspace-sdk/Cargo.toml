@@ -11,6 +11,7 @@ name = "aep_runspace_sdk"
 path = "src/lib.rs"
 
 [dependencies]
+base64.workspace = true
 hex.workspace = true
 ring = "0.17"
 serde.workspace = true

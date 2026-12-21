@@ -1,0 +1,46 @@
+package aep:baseplate@0.1.0;
+
+/// Shapes shared by the host and every app.
+interface types {
+  record header {
+    name: string,
+    value: string,
+  }
+
+  record request {
+    method: string,
+    path: string,
+    headers: list<header>,
+    body: list<u8>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<header>,
+    body: list<u8>,
+  }
+}
+
+/// Files inside the folders the user granted. A folder is named in the manifest of the app.
+/// A folder that was not granted, an absolute path or a path that leaves the folder is refused.
+interface files {
+  read: func(folder: string, path: string) -> result<list<u8>, string>;
+  write: func(folder: string, path: string, data: list<u8>) -> result<_, string>;
+}
+
+/// One line into the log of the app.
+interface log {
+  info: func(message: string);
+}
+
+/// The app answers HTTP requests that the host receives on the granted port.
+interface http-handler {
+  use types.{request, response};
+  handle: func(req: request) -> response;
+}
+
+world app {
+  import files;
+  import log;
+  export http-handler;
+}

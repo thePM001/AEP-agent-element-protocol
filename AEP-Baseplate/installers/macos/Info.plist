@@ -1,0 +1,63 @@
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>NLA Baseplate</string>
+  <key>CFBundleDisplayName</key>
+  <string>NLA Baseplate</string>
+  <key>CFBundleIdentifier</key>
+  <string>agency.newlisbon.baseplate</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleExecutable</key>
+  <string>baseplate-shell</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>NLA Baseplate Bundle</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>agency.newlisbon.nlab</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>nlab</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>agency.newlisbon.nlab</string>
+      <key>UTTypeDescription</key>
+      <string>NLA Baseplate Signed App Bundle</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>nlab</string>
+        </array>
+        <key>public.mime-type</key>
+        <array>
+          <string>application/x-aep-baseplate-bundle</string>
+        </array>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

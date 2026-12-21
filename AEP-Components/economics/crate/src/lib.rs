@@ -18,12 +18,15 @@ pub mod cache;
 pub mod concurrency;
 pub mod dynaep_guard;
 pub mod estimator;
+pub mod fa_escalation;
 pub mod fallback;
 pub mod pricing;
 pub mod scanner_guard;
 pub mod store;
 pub mod types;
 pub mod x402;
+pub mod x402_buyer_airgap;
+pub mod x402_v2;
 
 pub use admit_walls::{
     compile_economics_walls, evaluate_economics_admit, load_economics_gap_policy,
@@ -49,6 +52,12 @@ pub use estimator::{
     estimate_cost, estimate_cost_from_usage, estimate_tokens, verify_ucm_cost_receipt,
     EstimateInput, UcmCostReceipt,
 };
+pub use fa_escalation::{
+    format_cli_fa_escalation_hint, format_entitlement_stderr_hint, hint_for_error_text,
+    is_upgrade_hint_suppressed, EntitlementDenial, ENV_NO_UPGRADE_HINT,
+    ERROR_PAM_ENTITLEMENT_REQUIRED, ERROR_RUNSPACE_ENTITLEMENT_REQUIRED, FA_SKILL_URL,
+    FA_X402_DISCOVERY_URL, SKU_PAM_CARTRIDGE, SKU_RUNSPACES_CARTRIDGE,
+};
 pub use fallback::{CircuitState, FallbackConfig, FallbackManager, ProviderHealth};
 pub use pricing::{catalog_key, split_model_id, ModelMapper, PriceCatalog};
 pub use scanner_guard::{
@@ -67,6 +76,20 @@ pub use x402::{
     SettlementFacilitator, SignatureFormat, X402AuthorizedPayment, X402Config, X402Gateway,
     X402Metrics, X402PaymentChallenge, X402Session, X402SettleResponse, X402VerifyRequest,
     X402VerifyResponse,
+};
+pub use x402_buyer_airgap::{
+    decode_payment_required_v2, decode_payment_signature_v2, encode_payment_required_v2,
+    encode_payment_signature_v2, validate_accept_option_v2, AirgappedBuyerSignRequest,
+    AirgappedExternalPaymentSigner, BuyerLinearPaymentCoordinator, BuyerPaymentCapGrade,
+    X402V2AcceptOption, X402V2PaymentRequired, X402V2PaymentResponse, X402V2PaymentSignature,
+    X402V2ResourceInfo, BASE_MAINNET_CAIP2, BASE_USDC_CONTRACT, HEADER_PAYMENT_REQUIRED_V2,
+    HEADER_PAYMENT_RESPONSE_V2, HEADER_PAYMENT_SIGNATURE_V2, MAX_PAYMENT_SIGNATURE_HEADER_BYTES,
+    X402_V2_VERSION,
+};
+pub use x402_v2::{
+    load_x402_buyer_gap_policy, parse_x402_buyer_gap_policy, X402BuyerPolicy,
+    MAX_X402_V2_HEADER_BYTES, MAX_X402_V2_JSON_DEPTH, PATH_ECONOMICS_X402_PAY,
+    ROLLING_24H_WINDOW_MS, ROLLING_24H_WINDOW_SECS,
 };
 
 #[cfg(test)]

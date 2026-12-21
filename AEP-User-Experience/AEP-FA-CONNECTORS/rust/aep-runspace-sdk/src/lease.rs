@@ -295,6 +295,7 @@ mod tests {
                 HttpRequest {
                     method: "GET".into(),
                     path: "/ok".into(),
+                    headers: std::collections::BTreeMap::new(),
                     body: None,
                 },
             )
@@ -305,6 +306,7 @@ mod tests {
             HttpRequest {
                 method: "GET".into(),
                 path: "/big".into(),
+                headers: std::collections::BTreeMap::new(),
                 body: None,
             },
         );

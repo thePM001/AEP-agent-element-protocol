@@ -26,6 +26,7 @@ wasm-kernel = [
 ]
 
 [dependencies]
+aep-cartridge-dock = { path = "../cartridge-dock" }
 aep-kernel-types = { path = "../../AEP-Components/kernel-types/crate" }
 aep-lattice-channel = { path = "../../AEP-Components/lattice-channels/crate" }
 aep-lattice-crypto = { path = "../../AEP-Components/lattice-crypto/crate" }
@@ -36,7 +37,9 @@ aep-lattice-memory = { path = "../../AEP-Components/lattice-memory/crate" }
 aep-live-entry = { path = "../../AEP-Components/live-entry/crate" }
 aep-admit-live-dock = { path = "../../AEP-Components/admit-live-dock/crate" }
 aep-admit = { path = "../../AEP-Components/admit/crate" }
+aep-economics = { path = "../../AEP-Components/economics/crate" }
 aep-envelope = { path = "../../AEP-Components/envelope/crate" }
+aep-x402-airlock = { path = "../../AEP-Components/x402-airlock/crate" }
 aep-evaluation-chain = { path = "../../AEP-Components/evaluation-chain/crate" }
 aep-one-live-evaluation = { path = "../../AEP-Components/one-live-evaluation/crate" }
 aep-dock-request-poison = { path = "../../AEP-Components/dock-request-poison/crate" }
@@ -77,6 +80,7 @@ libc = "0.2"
 
 [dev-dependencies]
 aep-kernel-types = { path = "../../AEP-Components/kernel-types/crate" }
+base64 = "0.22"
 wasm-encoder = "0.254.2"
 wat = "1.254.0"
 

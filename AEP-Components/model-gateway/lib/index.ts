@@ -25,6 +25,7 @@ export * from "./providers/anthropic.js";
 export * from "./providers/openai.js";
 export * from "./providers/ollama.js";
 export * from "./providers/custom.js";
+export * from "./providers/venice.js";
 export * from "./adapters/base-node-admit.js";
 export * from "./adapters/policy-gate.js";
 export * from "./adapters/session-guard.js";

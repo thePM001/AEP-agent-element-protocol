@@ -31,6 +31,9 @@ pub(crate) mod test_support;
 pub mod tls;
 pub mod translator;
 pub mod validate_process;
+pub mod x402_egress;
+#[cfg(feature = "seller-ucb")]
+pub mod x402_seller;
 
 pub const UCB_VERSION: &str = "2.9";
 pub const BRIDGE_ID: &str = "ucb/2.9";

@@ -1,0 +1,86 @@
+name: baseplate
+
+# Continuous integration and release packaging for AEP-Baseplate (NLA Baseplate).
+# Builds and verifies the standalone Wasmtime 48 workspace on Linux and provides
+# tagged or manual Windows NSIS packaging for AEP-Baseplate-Setup.exe.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "AEP-Baseplate/**"
+      - ".github/workflows/baseplate.yml"
+  pull_request:
+    paths:
+      - "AEP-Baseplate/**"
+      - ".github/workflows/baseplate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseplate-linux:
+    name: Baseplate Linux test and reproducible archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: AEP-Baseplate
+
+      - name: Run full AEP-Baseplate test suite
+        run: cargo test --manifest-path AEP-Baseplate/Cargo.toml --locked
+
+      - name: Build release CLI and reproducible Linux archive
+        run: |
+          cargo build --release --locked --manifest-path AEP-Baseplate/Cargo.toml -p baseplate-cli
+          bash AEP-Baseplate/tools/build-linux-release.sh AEP-Baseplate/target/release/baseplate dist-baseplate-linux
+          cp AEP-Baseplate/crates/baseplate-core/tests/fixtures/aep.component.wasm dist-baseplate-linux/
+          cp AEP-Baseplate/crates/baseplate-core/tests/fixtures/receipt-verifier.component.wasm dist-baseplate-linux/
+          (cd dist-baseplate-linux && sha256sum aep-baseplate-linux-x86_64.tar.gz aep.component.wasm receipt-verifier.component.wasm > SHA256SUMS)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aep-baseplate-linux-x86_64
+          path: dist-baseplate-linux/
+          retention-days: 14
+
+  baseplate-windows:
+    name: Baseplate Windows NSIS setup (manual or tag)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Build Windows CLI and Tauri shell binaries
+        run: |
+          cargo build --release --locked --manifest-path AEP-Baseplate/Cargo.toml -p baseplate-cli
+          cargo build --release --manifest-path AEP-Baseplate/shell/Cargo.toml
+
+      - name: Package AEP-Baseplate-Setup.exe with NSIS
+        shell: pwsh
+        run: |
+          Copy-Item AEP-Baseplate/target/release/baseplate.exe AEP-Baseplate/installers/windows/baseplate.exe
+          Copy-Item AEP-Baseplate/shell/target/release/baseplate-shell.exe AEP-Baseplate/installers/windows/baseplate-shell.exe
+          makensis AEP-Baseplate/installers/windows/aep-baseplate.nsi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aep-baseplate-windows-x86_64
+          path: AEP-Baseplate/installers/windows/AEP-Baseplate-Setup.exe
+          retention-days: 14

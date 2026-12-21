@@ -7,6 +7,8 @@
 // Extra_walls is AdmitWall id. One Admit function. Drop conversion from a second admit_collect_all.
 // Collect-all Deny for empty action_path runs before Apply. process_event must not mutate LiveEntry then return Event.
 // A template target_id is not a skip. Every opened frame runs collect-all Admit then Apply.
+pub mod x402_walls;
+
 use aep_admit_budget_window::{BudgetCharge, BudgetLedger};
 use aep_envelope::{
     admit_with_extra, apply_admit, closed_reasons, dest_dock_from_opened_frame, load_lattice_file,
@@ -20,8 +22,10 @@ pub use aep_envelope::{
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+pub use x402_walls::{X402WallProvider, X402_PAY_ACTION_PATH};
 const TYPE_TO_PREFIX: &[(&str, &str)] = &[
     ("shell", "SH"),
     ("panel", "PN"),
@@ -157,6 +161,8 @@ pub struct LiveEntry {
     max_proven_scenes: usize,
     /// When true, only operator-registered scenes may inhabit snapshot.proven_scene_ids.
     proven_scenes_locked: bool,
+    /// Optional Economics + buyer-side x402 v2 firewall provider wired for `economics:x402:pay`.
+    pub x402_buyer_gate: Option<Arc<dyn X402WallProvider>>,
 }
 impl Default for LiveEntry {
     fn default() -> Self {
@@ -186,6 +192,17 @@ impl LiveEntry {
             budget_charge: None,
             max_proven_scenes: MAX_PROVEN_SCENES,
             proven_scenes_locked: false,
+            x402_buyer_gate: None,
+        }
+    }
+    /// Attach Economics and x402 v2 buyer firewall policy provider evaluated on `economics:x402:pay`.
+    pub fn configure_x402_buyer_firewall(&mut self, gate: Arc<dyn X402WallProvider>) {
+        self.x402_buyer_gate = Some(gate);
+    }
+    /// Record settled x402 buyer spend into the rolling 86,400 s bucket on the configured provider.
+    pub fn record_x402_rolling_spend(&self, agent_id: &str, amount_micro_usd: u128, now_ms: i64) {
+        if let Some(gate) = self.x402_buyer_gate.as_ref() {
+            gate.record_x402_rolling_spend(agent_id, amount_micro_usd, now_ms);
         }
     }
     pub fn from_yaml(text: &str) -> Result<Self, LiveEntryError> {
@@ -360,7 +377,7 @@ impl LiveEntry {
         mut event: Value,
         record: &mut dyn FnMut() -> Result<(), AdmitWall>,
     ) -> ProcessOut {
-        let pending_extra = std::mem::take(&mut self.extra_walls);
+        let mut pending_extra = std::mem::take(&mut self.extra_walls);
         let pending_charge = self.budget_charge.take();
         // The signer bound by attach_live_walls holds for this one event only.
         let opened_agent_id = std::mem::take(&mut self.opened_agent_id);
@@ -402,6 +419,17 @@ impl LiveEntry {
         // The agent_id of the event text is read only when no frame was opened.
         if !opened_agent_id.is_empty() {
             action.agent_id = opened_agent_id;
+        }
+        if action_path == X402_PAY_ACTION_PATH
+            && !x402_walls::has_compiled_x402_walls(&pending_extra)
+        {
+            let x402_extra = x402_walls::compile_x402_pay_extra_walls(
+                self.x402_buyer_gate.as_deref(),
+                &event,
+                &action.agent_id,
+                self.snapshot.bridge_ts_ms,
+            );
+            pending_extra.extend(x402_extra);
         }
         // One live admit call. The one live closer is aep_envelope::admit_with_extra and
         // this facade carries the extra dock walls into it and then reads its result.
@@ -1494,5 +1522,85 @@ mod tests {
             && matches!(r_mb, ProcessOut::Reject(_))
             && matches!(r_skin, ProcessOut::Reject(_));
         assert!(if fault { !ok } else { ok });
+    }
+
+    #[test]
+    fn x402_pay_enforces_deny_on_miss_and_provider_extra_walls_preserving_15_core_walls() {
+        assert_eq!(aep_envelope::CORE_WALL_IDS.len(), 15);
+        let x402_yaml = "actions:\n  economics:x402:pay:\n    category: agent_action\n    parents: []\n    children: []\n    agent_permission: [\"agent-a\"]\n";
+        let mut le = LiveEntry::from_yaml(x402_yaml).expect("yaml");
+        le.set_clock_ms(1_000_000);
+        le.register_scene("scene-x402").expect("scene");
+        le.bind_opened_dock("validation_engine");
+
+        let ev = serde_json::json!({
+            "type": "CUSTOM",
+            "action_path": "economics:x402:pay",
+            "agent_id": "agent-a",
+            "timestamp": 1_000_000,
+            "target_id": "scene-x402",
+            "dest_dock": "validation_engine",
+            "_sequenceNumber": 1,
+            "payload": { "proposed_micro_usd": 10000 }
+        });
+        // Without a configured provider, economics:x402:pay MUST DENY on miss.
+        match le.process_event(ev.clone()) {
+            ProcessOut::Reject(rej) => {
+                let ids: Vec<&str> = rej.closed.iter().map(|w| w.id.as_str()).collect();
+                assert!(ids.contains(&x402_walls::WALL_ECONOMICS_POLICY_LOADED_ID));
+                assert!(ids.contains(&x402_walls::WALL_X402_BUYER_PER_CALL_CAP_ID));
+            }
+            ProcessOut::Event(_) => panic!("unconfigured economics:x402:pay must deny on miss"),
+        }
+
+        struct TestWallProvider {
+            close_cap: bool,
+        }
+        impl X402WallProvider for TestWallProvider {
+            fn compile_x402_pay_walls(
+                &self,
+                _event: &Value,
+                _agent_id: &str,
+                _now_ms: i64,
+            ) -> Vec<AdmitWall> {
+                if self.close_cap {
+                    vec![
+                        AdmitWall::open(x402_walls::WALL_ECONOMICS_POLICY_LOADED_ID),
+                        AdmitWall::close(
+                            x402_walls::WALL_X402_BUYER_PER_CALL_CAP_ID,
+                            "over per-call cap",
+                        ),
+                    ]
+                } else {
+                    vec![
+                        AdmitWall::open(x402_walls::WALL_ECONOMICS_POLICY_LOADED_ID),
+                        AdmitWall::open(x402_walls::WALL_X402_BUYER_PER_CALL_CAP_ID),
+                    ]
+                }
+            }
+            fn record_x402_rolling_spend(
+                &self,
+                _agent_id: &str,
+                _amount_micro_usd: u128,
+                _ms: i64,
+            ) {
+            }
+        }
+
+        le.configure_x402_buyer_firewall(Arc::new(TestWallProvider { close_cap: false }));
+        assert!(matches!(le.process_event(ev.clone()), ProcessOut::Event(_)));
+
+        le.configure_x402_buyer_firewall(Arc::new(TestWallProvider { close_cap: true }));
+        let mut ev2 = ev;
+        ev2["_sequenceNumber"] = serde_json::json!(2);
+        match le.process_event(ev2) {
+            ProcessOut::Reject(rej) => {
+                assert!(rej
+                    .closed
+                    .iter()
+                    .any(|w| w.id == x402_walls::WALL_X402_BUYER_PER_CALL_CAP_ID));
+            }
+            ProcessOut::Event(_) => panic!("closed provider wall must reject"),
+        }
     }
 }

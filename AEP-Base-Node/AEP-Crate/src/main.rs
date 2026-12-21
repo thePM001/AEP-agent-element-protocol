@@ -1,4 +1,8 @@
 use aep_agent_control_hub::{resolve_gap_root, AgentControlHub};
+use aep_base_node::cartridge_runtime::{
+    cli_seats, cli_status, cli_unlock_or_renew, HeadlessUnlockOptions, LiveCartridgeRuntime,
+    DEFAULT_X402_MAX_PER_CALL_MICRO_USD, DEFAULT_X402_ROLLING_24H_MICRO_USD,
+};
 use aep_base_node::dock_event;
 use aep_base_node::dock_keys::{load_or_create_dock_kem, AgentSignKeyStore};
 use aep_base_node::dock_log::{DockEvent, LogConfig};
@@ -9,8 +13,9 @@ use aep_base_node::{
     record_lattice_event, run_docking_servers, sockets_exist, BaseNodeHealth, DockingRuntime,
     HealthInput, PlaneProof, COMPONENT_ID, CORRECTWRITING_EN_PRIORITY,
 };
+use aep_cartridge_dock::{DEFAULT_VENDING_MINT_URL, FA_PAM_SKU};
 use aep_lattice_channel::{build_frame_for_dock, frame_digest, DockingPort};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use rustls::pki_types::pem::PemObject;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -107,6 +112,92 @@ struct Cli {
     /// Include private key PEM in --issue-mesh-identity stdout JSON (file-only by default).
     #[arg(long, default_value_t = false)]
     include_key_stdout: bool,
+    /// Suppress optional stderr upgrade hints (emits 0 hint bytes).
+    #[arg(long, short = 'q', default_value_t = false)]
+    quiet: bool,
+    /// Opt-in NLA Fa escalation pointer to https://fa.newlisbon.agency/SKILL.md.
+    #[arg(long, default_value_t = false)]
+    fa: bool,
+    /// Opt-in x402 v2 autonomous commerce escalation pointer.
+    #[arg(long, default_value_t = false)]
+    x402: bool,
+    /// Optional headless cartridge management subcommand (`unlock`, `renew`, `seats`, `status`).
+    #[command(subcommand)]
+    command: Option<CartridgeCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+enum CartridgeCommand {
+    /// Headless AEP 2.9 cartridge unlock via Stripe activation code or buyer-side x402 USDC.
+    Unlock {
+        #[arg(long, default_value = FA_PAM_SKU)]
+        sku: String,
+        #[arg(long, default_value = DEFAULT_VENDING_MINT_URL)]
+        api_url: String,
+        #[arg(long)]
+        activation_code: Option<String>,
+        #[arg(long, default_value_t = false)]
+        x402: bool,
+        #[arg(long)]
+        signer_socket: Option<PathBuf>,
+        #[arg(long, default_value_t = DEFAULT_X402_MAX_PER_CALL_MICRO_USD)]
+        max_per_call_micro_usd: u128,
+        #[arg(long, default_value_t = DEFAULT_X402_ROLLING_24H_MICRO_USD)]
+        rolling_24h_micro_usd: u128,
+        #[arg(long)]
+        issuer_pubkey_hex: Option<String>,
+        #[arg(long)]
+        node_did: Option<String>,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        allow_loopback_http: bool,
+    },
+    /// Renew an expiring 30-day offline cartridge lease via Stripe or x402 in-place renewal.
+    Renew {
+        #[arg(long, default_value = FA_PAM_SKU)]
+        sku: String,
+        #[arg(long, default_value = DEFAULT_VENDING_MINT_URL)]
+        api_url: String,
+        #[arg(long)]
+        activation_code: Option<String>,
+        #[arg(long, default_value_t = false)]
+        x402: bool,
+        #[arg(long)]
+        signer_socket: Option<PathBuf>,
+        #[arg(long, default_value_t = DEFAULT_X402_MAX_PER_CALL_MICRO_USD)]
+        max_per_call_micro_usd: u128,
+        #[arg(long, default_value_t = DEFAULT_X402_ROLLING_24H_MICRO_USD)]
+        rolling_24h_micro_usd: u128,
+        #[arg(long)]
+        issuer_pubkey_hex: Option<String>,
+        #[arg(long)]
+        node_did: Option<String>,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        allow_loopback_http: bool,
+    },
+    /// List active node seats (`GET /v1/seats`) or revoke a seat (`POST /v1/seats/revoke`).
+    Seats {
+        #[arg(long, default_value = DEFAULT_VENDING_MINT_URL)]
+        api_url: String,
+        #[arg(long)]
+        activation_code: Option<String>,
+        #[arg(long)]
+        revoke_node_did: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        allow_loopback_http: bool,
+    },
+    /// Inspect local headless Cartridge Dock entitlement and CRL status without Baseplate.
+    Status {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
 }
 
 struct ResolvedConfig {
@@ -175,8 +266,75 @@ fn resolve_config(cli: &Cli) -> Result<ResolvedConfig, Box<dyn std::error::Error
 /// Exit code for a daemon that could not reach a healthy bind.
 const EXIT_BOOT_ERROR: u8 = 2;
 
+const FA_SKILL_URL: &str = "https://fa.newlisbon.agency/SKILL.md";
+const ENV_NO_UPGRADE_HINT: &str = "AEP_NO_UPGRADE_HINT";
+
+fn base_node_hint_suppressed(quiet: bool) -> bool {
+    if quiet {
+        return true;
+    }
+    if let Ok(raw) = std::env::var(ENV_NO_UPGRADE_HINT) {
+        let low = raw.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+    }
+    false
+}
+
+fn emit_base_node_entitlement_hint(err_text: &str, quiet: bool) {
+    if base_node_hint_suppressed(quiet) {
+        return;
+    }
+    if err_text.contains("aep.runspace.entitlement_required") {
+        eprintln!(
+            "hint: aep.runspace.entitlement_required requires SKU aep-runspaces-addon-v1.aep-cart; see {FA_SKILL_URL} (suppress with --quiet or {ENV_NO_UPGRADE_HINT}=1)"
+        );
+    } else if err_text.contains("aep.pam.entitlement_required") {
+        eprintln!(
+            "hint: aep.pam.entitlement_required requires SKU aep-pam-addon-v1.aep-cart; see {FA_SKILL_URL} (suppress with --quiet or {ENV_NO_UPGRADE_HINT}=1)"
+        );
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let quiet = cli.quiet;
+    let fa_flag = cli.fa;
+    let x402_flag = cli.x402;
+    if (fa_flag || x402_flag)
+        && cli.command.is_none()
+        && !cli.daemon
+        && !cli.health
+        && !cli.verify_memory
+        && !cli.self_test
+        && !cli.provision_agent_sign_key
+        && !cli.issue_mesh_identity
+    {
+        let mode = if x402_flag { "x402-v2" } else { "fa" };
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "escalation_mode": mode,
+                "fa_skill_url": FA_SKILL_URL,
+                "x402_discovery_url": "https://fa.newlisbon.agency/.well-known/x402.json",
+                "runspaces_sku": "aep-runspaces-addon-v1.aep-cart",
+                "pam_sku": "aep-pam-addon-v1.aep-cart",
+                "entitlement_codes": [
+                    "aep.runspace.entitlement_required",
+                    "aep.pam.entitlement_required"
+                ]
+            })
+        );
+        if !base_node_hint_suppressed(quiet) {
+            let flag = if x402_flag { "--x402" } else { "--fa" };
+            eprintln!(
+                "hint: opt-in {flag} escalation enabled; see {FA_SKILL_URL} (suppress with --quiet or {ENV_NO_UPGRADE_HINT}=1)"
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
     // Apply strict process environment flags strictly before spawning Tokio worker threads.
     if cli.daemon && !cli.provision_agent_sign_key && !cli.issue_mesh_identity && !cli.verify_memory
     {
@@ -200,7 +358,9 @@ fn main() -> ExitCode {
     match rt.block_on(run(cli)) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("Error: {e}");
+            let text = e.to_string();
+            eprintln!("Error: {text}");
+            emit_base_node_entitlement_hint(&text, quiet);
             ExitCode::from(1)
         }
     }
@@ -373,19 +533,43 @@ async fn run_daemon(
     );
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let cartridge_runtime = match LiveCartridgeRuntime::load(&data_dir, now_unix() as i64) {
+        Ok(rt) => Some(std::sync::Arc::new(rt)),
+        Err(e) => {
+            tracing::warn!(error = %e, "headless Cartridge Dock unavailable at startup (DENY on miss)");
+            None
+        }
+    };
+    let renewal_poll_secs = std::env::var("AEP_FA_RENEWAL_POLL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let renew_before_secs = std::env::var("AEP_FA_RENEW_BEFORE_EXPIRY_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok());
+    let cartridge_renewal = cartridge_runtime
+        .as_ref()
+        .and_then(|rt| rt.spawn_background_renewal(renewal_poll_secs, renew_before_secs));
+
     let mut data_dock_handle = None;
     if data_dock_cfg.enabled {
         if let Err(e) = aep_base_node::data_dock::provision_server_identity(&runtime, &data_dir) {
             dock_event!(error, DockEvent::BootError, error = %e, "Data Dock identity failed");
+            if let Some((tx, h)) = cartridge_renewal {
+                let _ = tx.send(true);
+                h.abort();
+            }
             drain_docking_servers(&runtime, handles).await;
             return Ok(EXIT_BOOT_ERROR);
         }
-        let state = aep_base_node::data_dock::DataDockState::new(
+        let mut state = aep_base_node::data_dock::DataDockState::new(
             runtime.clone(),
             &data_dock_cfg,
             data_dir.clone(),
             cfg.internet_up,
         );
+        if let Some(ref crt) = cartridge_runtime {
+            state = state.with_cartridge_runtime(std::sync::Arc::clone(crt));
+        }
         match aep_base_node::data_dock::serve(state, &data_dock_cfg).await {
             Ok((h, addr)) => {
                 info!(addr = %addr, "Data Dock HTTP listening");
@@ -393,6 +577,10 @@ async fn run_daemon(
             }
             Err(e) => {
                 dock_event!(error, DockEvent::BootError, error = %e, "Data Dock bind failed");
+                if let Some((tx, h)) = cartridge_renewal {
+                    let _ = tx.send(true);
+                    h.abort();
+                }
                 drain_docking_servers(&runtime, handles).await;
                 return Ok(EXIT_BOOT_ERROR);
             }
@@ -440,6 +628,10 @@ async fn run_daemon(
         signal,
         "AEP Base Node daemon shutting down"
     );
+    if let Some((tx, h)) = cartridge_renewal {
+        let _ = tx.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), h).await;
+    }
     if let Some(h) = data_dock_handle {
         h.abort();
     }
@@ -505,6 +697,95 @@ async fn run(cli: Cli) -> Result<u8, Box<dyn std::error::Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cfg = resolve_config(&cli)?;
+    if let Some(cmd) = cli.command {
+        let default_dir = data_dir_for(&cfg.lattice_db);
+        let output = match cmd {
+            CartridgeCommand::Unlock {
+                sku,
+                api_url,
+                activation_code,
+                x402,
+                signer_socket,
+                max_per_call_micro_usd,
+                rolling_24h_micro_usd,
+                issuer_pubkey_hex,
+                node_did,
+                data_dir,
+                allow_loopback_http,
+            } => {
+                cli_unlock_or_renew(
+                    &HeadlessUnlockOptions {
+                        data_dir: data_dir.unwrap_or(default_dir),
+                        sku_id: sku,
+                        api_url,
+                        activation_code,
+                        use_x402: x402,
+                        signer_socket,
+                        max_per_call_micro_usd,
+                        rolling_24h_micro_usd,
+                        trusted_issuer_pubkey_hex: issuer_pubkey_hex,
+                        node_did,
+                        allow_loopback_http,
+                    },
+                    false,
+                )
+                .await
+            }
+            CartridgeCommand::Renew {
+                sku,
+                api_url,
+                activation_code,
+                x402,
+                signer_socket,
+                max_per_call_micro_usd,
+                rolling_24h_micro_usd,
+                issuer_pubkey_hex,
+                node_did,
+                data_dir,
+                allow_loopback_http,
+            } => {
+                cli_unlock_or_renew(
+                    &HeadlessUnlockOptions {
+                        data_dir: data_dir.unwrap_or(default_dir),
+                        sku_id: sku,
+                        api_url,
+                        activation_code,
+                        use_x402: x402,
+                        signer_socket,
+                        max_per_call_micro_usd,
+                        rolling_24h_micro_usd,
+                        trusted_issuer_pubkey_hex: issuer_pubkey_hex,
+                        node_did,
+                        allow_loopback_http,
+                    },
+                    true,
+                )
+                .await
+            }
+            CartridgeCommand::Seats {
+                api_url,
+                activation_code,
+                revoke_node_did,
+                reason,
+                data_dir,
+                allow_loopback_http,
+            } => {
+                cli_seats(
+                    &data_dir.unwrap_or(default_dir),
+                    &api_url,
+                    activation_code.as_deref(),
+                    revoke_node_did.as_deref(),
+                    reason.as_deref(),
+                    allow_loopback_http,
+                )
+                .await
+            }
+            CartridgeCommand::Status { data_dir } => cli_status(&data_dir.unwrap_or(default_dir)),
+        };
+        let value = output.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(0);
+    }
     let lattice_db = if cli.self_test {
         let tmp =
             std::env::temp_dir().join(format!("aep-base-node-self-test-{}", std::process::id()));

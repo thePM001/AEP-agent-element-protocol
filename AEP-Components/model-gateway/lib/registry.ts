@@ -6,16 +6,34 @@ import { AnthropicAdapter } from "./providers/anthropic.js";
 import { OpenAIAdapter } from "./providers/openai.js";
 import { OllamaAdapter } from "./providers/ollama.js";
 import { CustomAdapter } from "./providers/custom.js";
+import { VeniceAdapter, type VeniceAdapterOptions } from "./providers/venice.js";
+
+export interface ProviderRegistryOptions {
+  /** Opt-in Venice AI adapter or configuration. Off by default unless explicitly supplied. */
+  venice?: VeniceAdapter | VeniceAdapterOptions;
+}
 
 export class ProviderRegistry {
   private adapters: Map<ModelProvider, ProviderAdapter> = new Map();
 
-  constructor() {
-    // Register built-in adapters
+  constructor(options?: ProviderRegistryOptions) {
+    // Register the four built-in adapters; Venice AI remains strictly opt-in (off by default).
     this.register(new AnthropicAdapter());
     this.register(new OpenAIAdapter());
     this.register(new OllamaAdapter());
     this.register(new CustomAdapter());
+    if (options?.venice) {
+      this.enableVenice(options.venice);
+    }
+  }
+
+  /**
+   * Explicitly opt in to the Venice AI SIGN-IN-WITH-X / DIEM provider adapter.
+   */
+  enableVenice(venice: VeniceAdapter | VeniceAdapterOptions): VeniceAdapter {
+    const adapter = venice instanceof VeniceAdapter ? venice : new VeniceAdapter(venice);
+    this.register(adapter);
+    return adapter;
   }
 
   /**

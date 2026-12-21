@@ -236,6 +236,9 @@ fn migrate_action_lattice_schema(conn: &Connection) -> rusqlite::Result<()> {
             Some("idx_action_lattice_frame_digest missing after CREATE".into()),
         ));
     }
+    // Unpruned STRICT SQLite tables for buyer/seller x402 v2 nonce locks and rolling 86,400 s spend
+    // (exempt from the 200,000-row prune_action_lattice_events cap).
+    crate::x402_store::migrate_x402_tables(conn)?;
     Ok(())
 }
 

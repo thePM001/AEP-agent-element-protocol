@@ -19,6 +19,8 @@ paths = [
     '''(?:^|/)AEP-Components/scanners/rules/scan-rule-table\.json$''',
     # The MCP output inspection tests of the retired Go CAW feed a truncated PEM header to the inspector.
     '''(?:^|/)NOSHIP/CAW-LEGACY/internal/mcpinspect/[^/]+_test\.go$''',
+    # Compiled Cargo build metadata of the third-party pkcs8 crate embeds PEM header parser constants.
+    '''(?:^|/)rust/target/.*\.rmeta$''',
 ]
 
 [[allowlists]]

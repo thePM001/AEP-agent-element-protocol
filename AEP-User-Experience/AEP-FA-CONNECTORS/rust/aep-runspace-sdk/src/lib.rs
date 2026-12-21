@@ -9,6 +9,7 @@ pub mod lease;
 pub mod merkle;
 pub mod transports;
 pub mod types;
+pub mod x402;
 
 pub use lease::{
     canonical_lease_bytes, compute_lease_seal_sha256, sign_lease_ed25519, validate_session_id,
@@ -27,6 +28,17 @@ pub use types::{
     ProjectedVerbDescriptor, ProposeBatchRequest, ProposeBatchResponse, RunspaceEdition,
     RunspaceSdkError, StepReceiptEntry, TeardownResponse, ENTITLEMENT_REQUIRED_CODE,
     REQUIRED_FORENSIC_TABLE_BYTES, RUNSPACES_CARTRIDGE_SKU,
+};
+pub use x402::{
+    check_x402_json_depth, encode_payment_required_header, encode_payment_response_header,
+    parse_aep_extension, parse_aep_kya_request, parse_aep_witness_response,
+    parse_payment_required_header, parse_payment_response_header, verify_detached_witness_sha256,
+    AepExtension, AepKyaRequestExtension, AepWitnessResponseExtension, X402Accept,
+    X402PaymentRequired, X402PaymentResponse, X402Resource, AEP_EXTENSION_VERSION,
+    AGENTMESH_IDENTITY_MODE_LOCAL_ISSUANCE, HEADER_EXTENSION_RESPONSES, HEADER_PAYMENT_REQUIRED,
+    HEADER_PAYMENT_RESPONSE, HEADER_PAYMENT_SIGNATURE, MAX_AEP_KYA_REQUEST_JSON_BYTES,
+    MAX_AEP_WITNESS_RESPONSE_JSON_BYTES, MAX_PAYMENT_RESPONSE_HEADER_B64_BYTES,
+    MAX_X402_HEADER_BYTES, MAX_X402_JSON_DEPTH, X402_VERSION_V2,
 };
 
 /// Unified product client operating identically over native AEP 3.0 AX and

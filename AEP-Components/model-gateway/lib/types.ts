@@ -11,6 +11,7 @@ export const ModelProviderSchema = z.enum([
   "openai",
   "ollama",
   "custom",
+  "venice",
 ]);
 
 export type ModelProvider = z.infer<typeof ModelProviderSchema>;

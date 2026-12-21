@@ -138,6 +138,14 @@ pub enum EconomicsError {
     ConcurrencyDenied(String),
     #[error("storage error: {0}")]
     Storage(String),
+    #[error("{code}: {detail} (sku={sku_id}, skill={fa_skill_url})")]
+    EntitlementRequired {
+        code: String,
+        sku_id: String,
+        detail: String,
+        fa_skill_url: String,
+        human_fallback_url: Option<String>,
+    },
 }
 
 /// Price per million tokens stored in exact integer micro-USD per million tokens.

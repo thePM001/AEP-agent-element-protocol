@@ -81,6 +81,8 @@ pub struct UcbRuntime {
     pub grader: crate::grader::ProposerGrader,
     /// The last health snapshot. Requests read it; only the refresh task writes it.
     pub health: RwLock<Value>,
+    /// Optional opt-in x402 v2 buyer spend firewall handler invoked when `route.x402_enabled = true`.
+    pub x402_buyer: Option<Arc<dyn crate::x402_egress::UcbX402BuyerHandler>>,
 }
 
 /// The health refresh runs one lattice ping this often.
@@ -121,7 +123,17 @@ impl UcbRuntime {
             validator: ValidatorProcess::beside_current_exe(),
             grader: crate::grader::ProposerGrader::default(),
             health,
+            x402_buyer: None,
         })
+    }
+
+    /// Attach an opt-in x402 v2 buyer spend firewall handler for egress routes declaring `x402_enabled = true`.
+    pub fn with_x402_buyer(
+        mut self,
+        handler: Arc<dyn crate::x402_egress::UcbX402BuyerHandler>,
+    ) -> Self {
+        self.x402_buyer = Some(handler);
+        self
     }
 
     /// Enforce `UCB_REQUIRE_CONFINEMENT=1` at startup: refuse to boot when seccomp

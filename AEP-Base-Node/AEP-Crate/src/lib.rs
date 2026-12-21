@@ -9,6 +9,7 @@ pub mod docking;
 #[cfg(test)]
 mod docking_fixtures;
 // docking/ holds the facade children freshness, pulse, rate, serve and apply.
+pub mod cartridge_runtime;
 pub mod caw_kernel_dock;
 pub mod correctwriting_en;
 pub mod data_dock;
@@ -21,6 +22,7 @@ pub mod task_manifest;
 #[cfg(feature = "wasm-kernel")]
 pub mod wasm_kernel;
 pub mod wasm_kernel_config;
+pub mod x402_store;
 
 use aep_agentmesh::{create_bundle, AgentMeshBundle, AgentMeshError, LedgerMeshRecord};
 use aep_lattice_channel::{

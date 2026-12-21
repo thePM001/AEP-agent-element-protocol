@@ -1,0 +1,17 @@
+[package]
+name = "baseplate-aep-bundle"
+description = "AEP 2.9 signed NLA Baseplate WASM component bundle implementing world aep:baseplate/app@0.1.0"
+version = "2.9.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+
+[workspace]

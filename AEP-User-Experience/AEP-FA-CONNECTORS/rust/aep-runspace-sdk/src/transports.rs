@@ -72,14 +72,64 @@ pub enum AxTransportMode {
 pub struct HttpRequest {
     pub method: String,
     pub path: String,
+    pub headers: BTreeMap<String, String>,
     pub body: Option<Value>,
+}
+
+impl HttpRequest {
+    /// Construct an `HttpRequest` with an empty header map.
+    pub fn new(method: impl Into<String>, path: impl Into<String>, body: Option<Value>) -> Self {
+        Self {
+            method: method.into(),
+            path: path.into(),
+            headers: BTreeMap::new(),
+            body,
+        }
+    }
+
+    /// Attach an HTTP header to the request envelope.
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
 }
 
 /// Minimal HTTP response envelope returned by `HttpRoundTripper`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
+    pub headers: BTreeMap<String, String>,
     pub body: Value,
+}
+
+impl HttpResponse {
+    /// Case-insensitive HTTP header lookup.
+    pub fn header_ci(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Parse `PAYMENT-REQUIRED` header when present on an HTTP 402 response.
+    pub fn parse_payment_required(
+        &self,
+    ) -> Result<Option<crate::x402::X402PaymentRequired>, RunspaceSdkError> {
+        match self.header_ci(crate::x402::HEADER_PAYMENT_REQUIRED) {
+            None => Ok(None),
+            Some(raw) => crate::x402::parse_payment_required_header(raw).map(Some),
+        }
+    }
+
+    /// Parse `PAYMENT-RESPONSE` header when present on an HTTP 2xx response.
+    pub fn parse_payment_response(
+        &self,
+    ) -> Result<Option<crate::x402::X402PaymentResponse>, RunspaceSdkError> {
+        match self.header_ci(crate::x402::HEADER_PAYMENT_RESPONSE) {
+            None => Ok(None),
+            Some(raw) => crate::x402::parse_payment_response_header(raw).map(Some),
+        }
+    }
 }
 
 /// Synchronous HTTP round-tripper trait supporting loopback TCP or in-memory test servers.
@@ -136,8 +186,33 @@ impl HttpRoundTripper for LoopbackHttpRoundTripper {
             .body
             .map(|v| serde_json::to_string(&v).unwrap_or_default())
             .unwrap_or_default();
+        let mut extra_headers = String::new();
+        for (name, value) in &req.headers {
+            if name.trim().is_empty()
+                || name.contains('\r')
+                || name.contains('\n')
+                || name.contains(':')
+                || value.contains('\r')
+                || value.contains('\n')
+            {
+                return Err(RunspaceSdkError::InvalidRequest(String::from(
+                    "HTTP header contains forbidden CR/LF or colon characters",
+                )));
+            }
+            let lower = name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "host" | "content-type" | "content-length" | "connection"
+            ) {
+                continue;
+            }
+            extra_headers.push_str(name);
+            extra_headers.push_str(": ");
+            extra_headers.push_str(value);
+            extra_headers.push_str("\r\n");
+        }
         let raw_req = format!(
-            "{} {} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            "{} {} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{payload}",
             req.method,
             req.path,
             payload.len()
@@ -169,14 +244,27 @@ impl HttpRoundTripper for LoopbackHttpRoundTripper {
                 detail: "malformed HTTP response".into(),
             });
         };
-        let status = head
-            .lines()
+        let mut lines = head.lines();
+        let status = lines
             .next()
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|code| code.parse::<u16>().ok())
             .unwrap_or(500);
+        let mut headers = BTreeMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                if !key.is_empty() {
+                    headers.insert(key, v.trim().to_string());
+                }
+            }
+        }
         let body: Value = serde_json::from_str(body_str.trim()).unwrap_or_else(|_| json!({}));
-        Ok(HttpResponse { status, body })
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
     }
 }
 
@@ -207,6 +295,7 @@ impl<R: HttpRoundTripper> AxHttpTransport<R> {
             HttpRequest {
                 method: method.into(),
                 path: path.into(),
+                headers: BTreeMap::new(),
                 body,
             },
         )?;
@@ -845,6 +934,7 @@ impl HttpRoundTripper for InMemoryAxServer {
                 other => {
                     return Ok(HttpResponse {
                         status: 200,
+                        headers: BTreeMap::new(),
                         body: json!({
                             "jsonrpc": "2.0",
                             "id": 1,
@@ -855,6 +945,7 @@ impl HttpRoundTripper for InMemoryAxServer {
             };
             return Ok(HttpResponse {
                 status: 200,
+                headers: BTreeMap::new(),
                 body: json!({ "jsonrpc": "2.0", "id": 1, "result": result }),
             });
         }
@@ -864,6 +955,7 @@ impl HttpRoundTripper for InMemoryAxServer {
                 .map_err(|e| RunspaceSdkError::InvalidRequest(e.to_string()))?;
             return Ok(HttpResponse {
                 status: 200,
+                headers: BTreeMap::new(),
                 body: serde_json::to_value(core.open(&parsed)).unwrap_or_default(),
             });
         }
@@ -872,6 +964,7 @@ impl HttpRoundTripper for InMemoryAxServer {
             if let Some(sid) = rest.strip_suffix("/project") {
                 return Ok(HttpResponse {
                     status: 200,
+                    headers: BTreeMap::new(),
                     body: serde_json::to_value(core.project(sid)?).unwrap_or_default(),
                 });
             }
@@ -881,6 +974,7 @@ impl HttpRoundTripper for InMemoryAxServer {
                         .map_err(|e| RunspaceSdkError::InvalidRequest(e.to_string()))?;
                 return Ok(HttpResponse {
                     status: 200,
+                    headers: BTreeMap::new(),
                     body: serde_json::to_value(core.dry_run(sid, &parsed)?).unwrap_or_default(),
                 });
             }
@@ -890,12 +984,14 @@ impl HttpRoundTripper for InMemoryAxServer {
                         .map_err(|e| RunspaceSdkError::InvalidRequest(e.to_string()))?;
                 return Ok(HttpResponse {
                     status: 200,
+                    headers: BTreeMap::new(),
                     body: serde_json::to_value(core.invoke(sid, &parsed)?).unwrap_or_default(),
                 });
             }
             if let Some(sid) = rest.strip_suffix("/teardown") {
                 return Ok(HttpResponse {
                     status: 200,
+                    headers: BTreeMap::new(),
                     body: serde_json::to_value(core.teardown(sid)?).unwrap_or_default(),
                 });
             }
@@ -903,6 +999,7 @@ impl HttpRoundTripper for InMemoryAxServer {
 
         Ok(HttpResponse {
             status: 404,
+            headers: BTreeMap::new(),
             body: json!({ "error": format!("unknown route {}", req.path) }),
         })
     }

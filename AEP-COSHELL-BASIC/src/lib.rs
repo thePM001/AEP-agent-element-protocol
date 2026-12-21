@@ -12,7 +12,10 @@ pub mod caw;
 pub mod cell;
 pub mod dynaep;
 pub mod hibernate;
+pub mod pam_hook;
 pub mod workspace;
+#[cfg(feature = "x402-firewall")]
+pub mod x402_proxy;
 
 pub use hibernate::{BranchedCellReceipt, CoshellHibernator, HibernationReceipt};
 

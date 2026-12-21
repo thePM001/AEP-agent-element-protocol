@@ -137,9 +137,11 @@ async fn serve_plain_with_limits(
         tokio::spawn(async move {
             let _permit = permit;
             let io = TokioIo::new(stream);
+            let guarded =
+                tower::Layer::layer(&aep_ucb::x402_egress::PreRouterUriGuardLayer, router);
             let svc = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
-                let router = router.clone();
-                async move { router.oneshot(req).await }
+                let guarded = guarded.clone();
+                async move { guarded.oneshot(req).await }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -186,14 +188,16 @@ async fn serve_tls_with_limits(
                 .and_then(aep_ucb::tls::peer_cert_sha256_hex)
                 .map(aep_ucb::tls::PeerCertFingerprint);
             let io = TokioIo::new(tls_stream);
+            let guarded =
+                tower::Layer::layer(&aep_ucb::x402_egress::PreRouterUriGuardLayer, router);
             let svc = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
-                let router = router.clone();
+                let guarded = guarded.clone();
                 let peer_fp = peer_fp.clone();
                 async move {
                     if let Some(fp) = peer_fp {
                         req.extensions_mut().insert(fp);
                     }
-                    router.oneshot(req).await
+                    guarded.oneshot(req).await
                 }
             });
             let _ = hyper::server::conn::http1::Builder::new()

@@ -74,6 +74,30 @@ impl Resolver for SystemResolver {
     }
 }
 
+/// Request context handed to a live PAM verdict hook on `aep-caw-egress`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PamEgressRequest {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub route: String,
+    pub method: String,
+}
+
+/// Deterministic PAM verdict returned for an admitted egress route (`DENY on miss`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PamEgressDecision {
+    Allow { ocap_lease_id: Option<String> },
+    Deny { reason: String },
+    EntitlementRequired { code: String, detail: String },
+}
+
+/// Live host hook allowing an open-source AEP 2.9 Cartridge Dock running Wasmtime PAM
+/// cartridges to enforce PAM verdicts on `aep-caw-egress` without MITM on opaque HTTPS CONNECT.
+pub trait PamEgressHook: Send + Sync {
+    fn evaluate_egress(&self, req: &PamEgressRequest) -> PamEgressDecision;
+}
+
 /// What a proxy needs to judge and to dial.
 #[derive(Clone)]
 pub struct ProxyConfig {
@@ -89,6 +113,8 @@ pub struct ProxyConfig {
     pub idle_timeout: Duration,
     /// Maximum concurrent connection worker threads.
     pub max_concurrent_connections: usize,
+    /// Optional live PAM verdict hook backed by a mounted Wasmtime cartridge dock.
+    pub pam_verdict_hook: Option<Arc<dyn PamEgressHook>>,
 }
 
 impl ProxyConfig {
@@ -101,7 +127,14 @@ impl ProxyConfig {
             connect_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(300),
             max_concurrent_connections: DEFAULT_MAX_CONCURRENT_CONNECTIONS,
+            pam_verdict_hook: None,
         }
+    }
+
+    /// Attaches a live PAM verdict hook evaluated after route admission and before upstream relay.
+    pub fn with_pam_verdict_hook(mut self, hook: Arc<dyn PamEgressHook>) -> Self {
+        self.pam_verdict_hook = Some(hook);
+        self
     }
 }
 
@@ -126,6 +159,10 @@ pub enum Refusal {
     Address(String),
     /// No checked address took the connection.
     Dial(String),
+    /// Live docked PAM cartridge refused the egress action.
+    PamDenied(String),
+    /// Live docked PAM cartridge lacked a valid entitlement lease (`aep.pam.entitlement_required`).
+    PamEntitlementRequired(String),
 }
 
 impl Refusal {
@@ -141,6 +178,8 @@ impl Refusal {
             Self::Lookup(_) => "lookup",
             Self::Address(_) => "address",
             Self::Dial(_) => "dial",
+            Self::PamDenied(_) => "pam-denied",
+            Self::PamEntitlementRequired(_) => "pam-entitlement-required",
         }
     }
 
@@ -156,9 +195,12 @@ impl Refusal {
     #[cfg(unix)]
     fn detail(&self) -> String {
         match self {
-            Self::Malformed(text) | Self::Lookup(text) | Self::Address(text) | Self::Dial(text) => {
-                text.clone()
-            }
+            Self::Malformed(text)
+            | Self::Lookup(text)
+            | Self::Address(text)
+            | Self::Dial(text)
+            | Self::PamDenied(text)
+            | Self::PamEntitlementRequired(text) => text.clone(),
             Self::DenyRoute(route) => format!("route {route}"),
             Self::HeadTooLarge => format!("the request head is larger than {MAX_HEAD_BYTES} bytes"),
             Self::NoRoute => "no route names this destination".to_string(),
@@ -455,6 +497,29 @@ fn admit(
         RouteDecision::Deny(DenyReason::AddressLiteral) => return Err(Refusal::AddressLiteral),
         RouteDecision::Deny(DenyReason::InvalidHost) => return Err(Refusal::InvalidHost),
     };
+    if let Some(ref hook) = config.pam_verdict_hook {
+        let pam_req = PamEgressRequest {
+            scheme: match request.scheme {
+                Scheme::Http => String::from("http"),
+                Scheme::Https => String::from("https"),
+            },
+            host: host.clone(),
+            port: request.port,
+            route: route.clone(),
+            method: if request.forward_head.is_some() {
+                String::from("HTTP")
+            } else {
+                String::from("CONNECT")
+            },
+        };
+        match hook.evaluate_egress(&pam_req) {
+            PamEgressDecision::Allow { .. } => {}
+            PamEgressDecision::Deny { reason } => return Err(Refusal::PamDenied(reason)),
+            PamEgressDecision::EntitlementRequired { code, detail } => {
+                return Err(Refusal::PamEntitlementRequired(format!("{code}: {detail}")));
+            }
+        }
+    }
     let answer = config
         .resolver
         .resolve(&host, request.port)
@@ -1268,5 +1333,94 @@ mod tests {
         record_event(&tx, &dropped, ev.clone());
         record_event(&tx, &dropped, ev);
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn pam_verdict_hook_gates_egress_before_dns_or_dial() {
+        struct StaticPamHook(std::sync::Mutex<PamEgressDecision>);
+        impl PamEgressHook for StaticPamHook {
+            fn evaluate_egress(&self, _req: &PamEgressRequest) -> PamEgressDecision {
+                match self.0.lock() {
+                    Ok(g) => g.clone(),
+                    Err(_) => PamEgressDecision::EntitlementRequired {
+                        code: String::from("aep.pam.entitlement_required"),
+                        detail: String::from("lock poisoned"),
+                    },
+                }
+            }
+        }
+
+        let (address, _server) = destination();
+        let dir = std::env::temp_dir().join(format!("caw-egress-{}-pam", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = dir.join("egress.sock");
+
+        let hook = Arc::new(StaticPamHook(std::sync::Mutex::new(
+            PamEgressDecision::EntitlementRequired {
+                code: String::from("aep.pam.entitlement_required"),
+                detail: String::from("no active PAM lease"),
+            },
+        )));
+        struct FixedPamResolver(SocketAddr);
+        impl Resolver for FixedPamResolver {
+            fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<SocketAddr>, String> {
+                Ok(vec![self.0])
+            }
+        }
+        let mut config = ProxyConfig::new(gateway(address.port()))
+            .with_pam_verdict_hook(hook.clone() as Arc<dyn PamEgressHook>);
+        config.resolver = Arc::new(FixedPamResolver(address));
+        config.address_policy.allow_loopback = true;
+        config.idle_timeout = Duration::from_secs(2);
+        let proxy = match EgressProxy::start(&socket, config) {
+            Ok(p) => p,
+            Err(e) => panic!("proxy start: {e}"),
+        };
+
+        let ask_once = |sock: &Path| -> String {
+            let mut client = match UnixStream::connect(sock) {
+                Ok(s) => s,
+                Err(e) => panic!("connect: {e}"),
+            };
+            let req = format!(
+                "GET http://docs.example.com:{}/check HTTP/1.1\r\nHost: docs.example.com\r\n\r\n",
+                address.port()
+            );
+            if let Err(e) = client.write_all(req.as_bytes()) {
+                panic!("write: {e}");
+            }
+            let _ = client.shutdown(Shutdown::Write);
+            let mut reply = String::new();
+            let _ = client.read_to_string(&mut reply);
+            reply
+        };
+
+        // 1. Entitlement required -> HTTP 403 with aep.pam.entitlement_required.
+        let r1 = ask_once(&socket);
+        assert!(r1.starts_with("HTTP/1.1 403 Forbidden"), "{r1}");
+        assert!(r1.contains("aep.pam.entitlement_required"), "{r1}");
+
+        // 2. PAM deny -> HTTP 403 pam-denied.
+        if let Ok(mut g) = hook.0.lock() {
+            *g = PamEgressDecision::Deny {
+                reason: String::from("high-risk egress denied"),
+            };
+        }
+        let r2 = ask_once(&socket);
+        assert!(r2.starts_with("HTTP/1.1 403 Forbidden"), "{r2}");
+        assert!(r2.contains("pam-denied"), "{r2}");
+
+        // 3. PAM allow -> forwarded to upstream server.
+        if let Ok(mut g) = hook.0.lock() {
+            *g = PamEgressDecision::Allow {
+                ocap_lease_id: Some(String::from("lic-pam-01")),
+            };
+        }
+        let r3 = ask_once(&socket);
+        assert!(r3.starts_with("HTTP/1.1 200 OK"), "{r3}");
+
+        let _ = proxy.finish();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

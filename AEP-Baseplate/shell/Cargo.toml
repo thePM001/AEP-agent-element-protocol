@@ -1,0 +1,25 @@
+[package]
+name = "baseplate-shell"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "NLA Baseplate desktop shell: Tauri 2 window, tray menu, per-app shortcuts and .nlab handler"
+
+[lib]
+name = "baseplate_shell_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "baseplate-shell"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+
+[dependencies]
+baseplate-core = { path = "../crates/baseplate-core" }
+baseplate-service = { path = "../crates/baseplate-service" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.10", features = ["tray-icon"] }

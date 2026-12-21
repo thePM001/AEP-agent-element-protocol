@@ -12,6 +12,13 @@ publish = false
 default = []
 # Opt-in ONNX GLiNER-2 / GLiNER2.5-Decide verification forwarded to aep-dynaep.
 onnx-gliner2 = ["aep-dynaep/onnx-gliner2"]
+# Opt-in host-terminated plaintext-over-Unix-socket x402 v2 buyer spend firewall.
+x402-firewall = [
+    "dep:aep-agentmesh",
+    "dep:aep-live-entry",
+    "dep:aep-envelope",
+    "dep:reqwest",
+]
 
 [lib]
 name = "aep_coshell"
@@ -22,22 +29,35 @@ name = "aep-coshell"
 path = "src/main.rs"
 
 [dependencies]
+aep-agentmesh = { path = "../AEP-Components/agentmesh/crate", optional = true }
+aep-cartridge-dock = { path = "../AEP-Base-Node/cartridge-dock" }
 aep-caw-dock = { path = "../AEP-CAWs-RustGvisor/aep-caw-dock" }
 aep-caw-egress = { path = "../AEP-CAWs-RustGvisor/aep-caw-egress" }
 aep-caw-policy = { path = "../AEP-CAWs-RustGvisor/aep-caw-policy" }
 aep-caw-runtime = { path = "../AEP-CAWs-RustGvisor/aep-caw-runtime" }
 aep-dynaep = { path = "../AEP-Components/dynAEP/crate", default-features = false }
+aep-economics = { path = "../AEP-Components/economics/crate" }
 aep-egress-address = { path = "../AEP-Components/egress-address/crate" }
+aep-envelope = { path = "../AEP-Components/envelope/crate", optional = true }
+aep-live-entry = { path = "../AEP-Components/live-entry/crate", optional = true }
 aep-scanners = { path = "../AEP-Components/scanners/crate" }
 aep-workspaces = { path = "../AEP-Workspaces/crate" }
+aep-x402-airlock = { path = "../AEP-Components/x402-airlock/crate" }
 hex = { workspace = true }
+reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 
 [dev-dependencies]
+aep-lattice-crypto = { path = "../AEP-Components/lattice-crypto/crate" }
+aes-gcm = { workspace = true }
+axum = { workspace = true }
+base64 = "0.22"
 tempfile = "3"
+wat = "1.254.0"
 
 [lints]
 workspace = true
