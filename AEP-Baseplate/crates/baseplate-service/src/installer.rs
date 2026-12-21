@@ -43,10 +43,6 @@ pub fn verify_windows_nsi(script: &str) -> Result<(), Vec<String>> {
             "missing background service registration step",
         ),
         (
-            "Exec \"$INSTDIR\\baseplate-shell.exe\"",
-            "missing automatic launch of NLA Baseplate after install",
-        ),
-        (
             "/SILENT",
             "missing /SILENT unattended installer flag handling",
         ),
@@ -63,7 +59,20 @@ pub fn verify_windows_nsi(script: &str) -> Result<(), Vec<String>> {
             "missing Windows setup EXE Icon directive",
         ),
     ];
-    collect_missing(script, required)
+    let mut missing = match collect_missing(script, required) {
+        Ok(()) => Vec::new(),
+        Err(v) => v,
+    };
+    let has_auto_launch = script.contains("Exec \"$INSTDIR\\baseplate-shell.exe\"")
+        || script.contains("ExecShell \"open\" \"$INSTDIR\\baseplate-shell.exe\"");
+    if !has_auto_launch {
+        missing.push("missing automatic launch of NLA Baseplate after install".to_string());
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
 }
 
 /// Verify that the macOS `.pkg` installer artifacts (`Info.plist`, `distribution.xml` and
