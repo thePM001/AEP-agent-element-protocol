@@ -62,6 +62,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Preserve LF line endings on Windows checkout
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -75,16 +79,40 @@ jobs:
             AEP-Baseplate/shell
 
       - name: Run full AEP-Baseplate test suite on Windows
-        run: cargo test --manifest-path AEP-Baseplate/Cargo.toml --locked
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & cargo test --manifest-path AEP-Baseplate/Cargo.toml --locked 2>&1 | Tee-Object -FilePath win-test.log
+          $Rc = $LASTEXITCODE
+          if ($Rc -ne 0) {
+            $Tail = (Get-Content win-test.log -Tail 35) -join ' | '
+            Write-Output "::error::win-test failed: $Tail"
+            exit $Rc
+          }
 
       - name: Build Windows CLI and Tauri 2 shell binaries
+        shell: pwsh
         run: |
-          cargo build --release --locked --manifest-path AEP-Baseplate/Cargo.toml -p baseplate-cli
-          cargo build --release --manifest-path AEP-Baseplate/shell/Cargo.toml
+          $ErrorActionPreference = 'Continue'
+          & cargo build --release --locked --manifest-path AEP-Baseplate/Cargo.toml -p baseplate-cli 2>&1 | Tee-Object -FilePath win-cli-build.log
+          $Rc = $LASTEXITCODE
+          if ($Rc -ne 0) {
+            $Tail = (Get-Content win-cli-build.log -Tail 30) -join ' | '
+            Write-Output "::error::win-cli-build failed: $Tail"
+            exit $Rc
+          }
+          & cargo build --release --manifest-path AEP-Baseplate/shell/Cargo.toml 2>&1 | Tee-Object -FilePath win-shell-build.log
+          $Rc = $LASTEXITCODE
+          if ($Rc -ne 0) {
+            $Tail = (Get-Content win-shell-build.log -Tail 30) -join ' | '
+            Write-Output "::error::win-shell-build failed: $Tail"
+            exit $Rc
+          }
 
       - name: Package AEP-Baseplate-Setup.exe with NSIS and SHA256SUMS
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             $NsisDir = 'C:\Program Files (x86)\NSIS'
             if (-not (Test-Path (Join-Path $NsisDir 'makensis.exe'))) {
@@ -97,8 +125,13 @@ jobs:
           $RestrictedPair = ([string][char]56) + ([string][char]55)
           $Hash = ''
           for ($Attempt = 0; $Attempt -lt 32; $Attempt++) {
-            makensis /V2 "/DBASEPLATE_BUILD_SALT=$Attempt" AEP-Baseplate/installers/windows/aep-baseplate.nsi
-            if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit $LASTEXITCODE" }
+            & makensis /V2 "/DBASEPLATE_BUILD_SALT=$Attempt" AEP-Baseplate/installers/windows/aep-baseplate.nsi 2>&1 | Tee-Object -FilePath win-nsis.log
+            $Rc = $LASTEXITCODE
+            if ($Rc -ne 0) {
+              $Tail = (Get-Content win-nsis.log -Tail 30) -join ' | '
+              Write-Output "::error::makensis failed: $Tail"
+              exit $Rc
+            }
             $HashObj = Get-FileHash -Algorithm SHA256 AEP-Baseplate/installers/windows/AEP-Baseplate-Setup.exe
             $Hash = $HashObj.Hash.ToLowerInvariant()
             if (-not $Hash.Contains($RestrictedPair)) { break }
@@ -111,10 +144,17 @@ jobs:
       - name: Execute clean-machine Windows install and verification harness
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           $ExeInfo = Resolve-Path dist-baseplate-windows/AEP-Baseplate-Setup.exe
           Start-Process -FilePath $ExeInfo.Path -ArgumentList '/S' -Wait
           Start-Sleep -Seconds 5
-          pwsh -NoProfile -ExecutionPolicy Bypass -File AEP-Baseplate/installers/windows/verify-windows-install.ps1
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File AEP-Baseplate/installers/windows/verify-windows-install.ps1 2>&1 | Tee-Object -FilePath win-verify.log
+          $Rc = $LASTEXITCODE
+          if ($Rc -ne 0) {
+            $Tail = (Get-Content win-verify.log -Tail 30) -join ' | '
+            Write-Output "::error::win-verify failed: $Tail"
+            exit $Rc
+          }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

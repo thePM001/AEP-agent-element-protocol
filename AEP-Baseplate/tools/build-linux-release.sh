@@ -18,6 +18,7 @@ if [ ! -x "${BIN_PATH}" ]; then
 fi
 
 mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/aep-baseplate-release.XXXXXX")"
 trap 'rm -rf "${STAGE}"' EXIT
 
