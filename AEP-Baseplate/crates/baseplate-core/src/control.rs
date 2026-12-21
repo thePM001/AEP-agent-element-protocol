@@ -199,6 +199,73 @@ pub fn serve_control_with_max_workers(
     })
 }
 
+pub fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Stage a `.nlab` bundle file into an already-running loopback Baseplate control server
+/// (`POST /api/pending-bundle`) authenticated with the per-boot token in `home_root/.control-token`.
+/// Returns the Allow-screen URL (`http://<addr>/#/allow`) on HTTP 200.
+pub fn stage_pending_bundle_over_loopback(
+    home_root: &std::path::Path,
+    addr: &str,
+    bundle_path: &std::path::Path,
+) -> Result<String, CoreError> {
+    use std::io::Read;
+    if addr.is_empty() || addr.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(CoreError::Io(
+            "invalid control address (DENY on miss)".into(),
+        ));
+    }
+    let parsed: SocketAddr = addr
+        .parse()
+        .map_err(|_| CoreError::Io(format!("{addr} is no socket address (DENY on miss)")))?;
+    if !parsed.ip().is_loopback() {
+        return Err(CoreError::Io(format!(
+            "{addr} is not a loopback address (DENY on miss)"
+        )));
+    }
+    let bytes = std::fs::read(bundle_path)?;
+    let source_raw = bundle_path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "bundle.nlab".to_string());
+    let source = percent_encode_query(&source_raw);
+    let mut stream = TcpStream::connect_timeout(&parsed, Duration::from_secs(5))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let token_hdr = crate::read_to_string_nofollow(&home_root.join(".control-token"), 4096)
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && !t.bytes().any(|b| b <= 0x20 || b == 0x7f))
+        .map(|t| format!("x-baseplate-token: {t}\r\n"))
+        .unwrap_or_default();
+    let path = format!("/api/pending-bundle?source={source}");
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nhost: {addr}\r\nx-baseplate: 1\r\n{token_hdr}content-length: {}\r\nconnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&bytes)?;
+    let mut raw = Vec::new();
+    stream.take(256 * 1024).read_to_end(&mut raw)?;
+    let text = String::from_utf8_lossy(&raw);
+    let status_line = text.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or(status_line);
+        return Err(CoreError::Io(format!("pending bundle refused: {body}")));
+    }
+    Ok(format!("http://{addr}/#/allow"))
+}
+
 fn connection(
     sup: &Arc<Supervisor>,
     stream: TcpStream,

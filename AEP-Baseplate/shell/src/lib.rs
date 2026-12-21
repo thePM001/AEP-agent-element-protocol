@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use baseplate_core::control::{serve_control, ControlHandle, DEFAULT_ADDR};
+use baseplate_core::control::{
+    serve_control, stage_pending_bundle_over_loopback, ControlHandle, DEFAULT_ADDR,
+};
 use baseplate_core::supervisor::Supervisor;
 use baseplate_core::Home;
 use baseplate_service::assoc::{allow_screen_url, parse_open_bundle_arg, parse_open_url_arg};
@@ -27,9 +29,18 @@ struct ShellState {
 }
 
 fn resolve_user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+    }
 }
 
 fn sync_app_shortcuts(supervisor: &Supervisor, control_url: &str) {
@@ -127,8 +138,16 @@ pub fn run() {
     sync_app_shortcuts(&supervisor, &control_url);
 
     let start_url = if let Some(bundle_path) = initial_bundle {
-        if stage_bundle_file(&supervisor, &bundle_path).is_ok() {
-            allow_screen_url(&control_url)
+        if control_handle.is_some() {
+            if stage_bundle_file(&supervisor, &bundle_path).is_ok() {
+                allow_screen_url(&control_url)
+            } else {
+                control_url.clone()
+            }
+        } else if let Ok(allow_url) =
+            stage_pending_bundle_over_loopback(supervisor.home().root(), DEFAULT_ADDR, &bundle_path)
+        {
+            allow_url
         } else {
             control_url.clone()
         }
@@ -150,7 +169,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let tray_menu = build_tray_menu(&handle, &supervisor)?;
             let nav_base = control_url.clone();
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
                 .on_menu_event(move |app, event| {
                     let id = event.id().as_ref();
@@ -162,8 +181,11 @@ pub fn run() {
                         let url = format!("{}/#/app/{name}", nav_base.trim_end_matches('/'));
                         navigate_main(app, &url);
                     }
-                })
-                .build(app)?;
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder.build(app)?;
             navigate_main(&handle, &start_url);
             Ok(())
         })

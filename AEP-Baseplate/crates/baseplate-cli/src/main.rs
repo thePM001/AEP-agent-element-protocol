@@ -1,14 +1,13 @@
 //! `baseplate`: the command of NLA Baseplate. It reaches the same actions as the interface.
 
-use std::io::{BufRead, IsTerminal, Read, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use baseplate_bundle::{pack, validate_egress_host, Manifest, PublisherKey};
 use baseplate_caps::{asked_items, AccessItem};
 use baseplate_core::{serve, Home};
-use baseplate_service::assoc::{allow_screen_url, install_nlab_association};
+use baseplate_service::assoc::install_nlab_association;
 use baseplate_service::service::{
     install_service_files, render_service_descriptor, service_status, uninstall_service_files,
     Platform, ServiceConfig,
@@ -580,7 +579,11 @@ fn resolve_user_home(explicit: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = explicit {
         return Ok(dir);
     }
-    if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+    #[cfg(windows)]
+    let env_home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let env_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(h) = env_home {
         return Ok(PathBuf::from(h));
     }
     anyhow::bail!("HOME or USERPROFILE is not set")
@@ -594,56 +597,17 @@ fn resolve_binary(explicit: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 fn percent_encode_query(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    baseplate_core::control::percent_encode_query(input)
 }
 
 fn open_bundle_in_allow(bundle: &PathBuf, addr: &str) -> Result<()> {
     if addr.is_empty() || addr.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         anyhow::bail!("invalid control address (DENY on miss)");
     }
-    let bytes = std::fs::read(bundle).with_context(|| format!("reading {}", bundle.display()))?;
-    let source_raw = bundle
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "bundle.nlab".to_string());
-    let source = percent_encode_query(&source_raw);
-    let mut stream = TcpStream::connect(addr)
-        .with_context(|| format!("connecting to running Baseplate at http://{addr}"))?;
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
-    let token_hdr = Home::from_env()
-        .ok()
-        .and_then(|h| {
-            baseplate_core::read_to_string_nofollow(&h.root().join(".control-token"), 4096).ok()
-        })
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty() && !t.bytes().any(|b| b <= 0x20 || b == 0x7f))
-        .map(|t| format!("x-baseplate-token: {t}\r\n"))
-        .unwrap_or_default();
-    let path = format!("/api/pending-bundle?source={source}");
-    let head = format!(
-        "POST {path} HTTP/1.1\r\nhost: {addr}\r\nx-baseplate: 1\r\n{token_hdr}content-length: {}\r\nconnection: close\r\n\r\n",
-        bytes.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(&bytes)?;
-    let mut raw = Vec::new();
-    stream.take(256 * 1024).read_to_end(&mut raw)?;
-    let text = String::from_utf8_lossy(&raw);
-    let status_line = text.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") {
-        let body = text.split("\r\n\r\n").nth(1).unwrap_or(status_line);
-        anyhow::bail!("pending bundle refused: {body}");
-    }
-    println!("{}", allow_screen_url(&format!("http://{addr}")));
+    let home = Home::from_env()?;
+    let allow_url =
+        baseplate_core::control::stage_pending_bundle_over_loopback(home.root(), addr, bundle)?;
+    println!("{allow_url}");
     Ok(())
 }
 
@@ -891,6 +855,14 @@ mod tests {
             percent_encode_query("a b&x=1\r\nHost: evil"),
             "a%20b%26x%3D1%0D%0AHost%3A%20evil"
         );
+        assert_eq!(
+            percent_encode_query("C:\\Users\\a b.nlab"),
+            "C%3A%5CUsers%5Ca%20b.nlab"
+        );
+        assert_eq!(
+            percent_encode_query("bundle?foo=bar#frag"),
+            "bundle%3Ffoo%3Dbar%23frag"
+        );
     }
 
     #[test]
@@ -900,6 +872,9 @@ mod tests {
         let default_addr = baseplate_core::control::DEFAULT_ADDR;
         assert!(open_bundle_in_allow(&dummy, &format!("{default_addr}\r\nX-Test: 1")).is_err());
         assert!(open_bundle_in_allow(&dummy, &format!("{default_addr} extra")).is_err());
+        assert!(open_bundle_in_allow(&dummy, &format!("{default_addr}\tbad")).is_err());
+        assert!(open_bundle_in_allow(&dummy, &format!("{default_addr}\0nul")).is_err());
+        assert!(open_bundle_in_allow(&dummy, "203.0.113.10:8400").is_err());
     }
 
     #[cfg(unix)]

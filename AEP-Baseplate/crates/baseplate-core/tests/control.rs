@@ -1196,6 +1196,46 @@ fn pending_bundle_opens_allow_screen_and_confirms_install() {
 }
 
 #[test]
+fn loopback_pending_bundle_handoff_stages_and_refuses_non_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let key = PublisherKey::generate();
+    home.trust(&key.public().to_bytes()).unwrap();
+    let sup = Supervisor::new(home);
+    let control = serve_control(sup.clone(), "127.0.0.1:0").unwrap();
+    let addr = control.addr();
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let bundle_bytes = bundle(&key, port);
+    let bundle_file = dir.path().join("my demo app.nlab");
+    std::fs::write(&bundle_file, &bundle_bytes).unwrap();
+
+    let non_loopback = baseplate_core::control::stage_pending_bundle_over_loopback(
+        dir.path(),
+        "203.0.113.10:8400",
+        &bundle_file,
+    );
+    assert!(non_loopback.is_err());
+
+    let allow_url = baseplate_core::control::stage_pending_bundle_over_loopback(
+        dir.path(),
+        &addr.to_string(),
+        &bundle_file,
+    )
+    .unwrap();
+    assert_eq!(allow_url, format!("http://{addr}/#/allow"));
+
+    let fetched = call(addr, "GET", "/api/pending-bundle", &[], b"");
+    assert_eq!(fetched.status, 200);
+    assert_eq!(fetched.json()["pending"]["name"], "hello");
+    assert_eq!(fetched.json()["pending"]["source"], "my demo app.nlab");
+
+    control.stop();
+}
+
+#[test]
 fn updates_verify_endpoint_allows_signed_and_refuses_wrong_signature() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();

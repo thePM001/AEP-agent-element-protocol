@@ -224,9 +224,14 @@ pub fn render_windows_service_ps1(cfg: &ServiceConfig) -> Result<String, Service
     Ok(format!(
         "$ErrorActionPreference = 'Stop'\n\
 $Bin = '{bin}'\n\
+$InstallDir = Split-Path -Parent $Bin\n\
+$ShellBin = Join-Path $InstallDir 'baseplate-shell.exe'\n\
+$DisplayIcon = if (Test-Path $ShellBin) {{ $ShellBin }} else {{ $Bin }}\n\
+$UninstallExe = Join-Path $InstallDir 'uninstall.exe'\n\
+$UninstallCmd = '\"' + $UninstallExe + '\"'\n\
 $HomeDir = '{home}'\n\
 $Addr = '{addr}'\n\
-$Action = New-ScheduledTaskAction -Execute $Bin -Argument \"serve --addr $Addr\"\n\
+$Action = New-ScheduledTaskAction -Execute $Bin -Argument \"serve --addr $Addr\" -WorkingDirectory $InstallDir\n\
 $Trigger = New-ScheduledTaskTrigger -AtLogOn\n\
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3\n\
 Register-ScheduledTask -TaskName 'NlaBaseplateService' -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null\n\
@@ -235,9 +240,9 @@ New-Item -Path $UninstallKey -Force | Out-Null\n\
 Set-ItemProperty -Path $UninstallKey -Name 'DisplayName' -Value '{display}'\n\
 Set-ItemProperty -Path $UninstallKey -Name 'DisplayVersion' -Value '{version}'\n\
 Set-ItemProperty -Path $UninstallKey -Name 'Publisher' -Value 'New Lisbon Agency'\n\
-Set-ItemProperty -Path $UninstallKey -Name 'InstallLocation' -Value (Split-Path -Parent $Bin)\n\
-Set-ItemProperty -Path $UninstallKey -Name 'UninstallString' -Value (Join-Path (Split-Path -Parent $Bin) 'uninstall.exe')\n\
-Set-ItemProperty -Path $UninstallKey -Name 'DisplayIcon' -Value $Bin\n\
+Set-ItemProperty -Path $UninstallKey -Name 'InstallLocation' -Value $InstallDir\n\
+Set-ItemProperty -Path $UninstallKey -Name 'UninstallString' -Value $UninstallCmd\n\
+Set-ItemProperty -Path $UninstallKey -Name 'DisplayIcon' -Value $DisplayIcon\n\
 Set-ItemProperty -Path $UninstallKey -Name 'BaseplateHome' -Value $HomeDir\n"
     ))
 }

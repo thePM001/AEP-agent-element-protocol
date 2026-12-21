@@ -4030,6 +4030,7 @@ fn sample_cpu_pct() -> f64 {
     (pct * 10.0).round() / 10.0
 }
 
+#[cfg(unix)]
 fn read_df_mount(target: &Path) -> Option<Value> {
     let out = Command::new("/usr/bin/df")
         .env_clear()
@@ -4071,6 +4072,11 @@ fn read_df_mount(target: &Path) -> Option<Value> {
         "avail_gb": ((avail_kb / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
         "used_pct": pct,
     }))
+}
+
+#[cfg(not(unix))]
+fn read_df_mount(_target: &Path) -> Option<Value> {
+    None
 }
 
 fn cached_disks(home_root: &Path) -> Vec<Value> {

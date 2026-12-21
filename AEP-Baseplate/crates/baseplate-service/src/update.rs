@@ -338,7 +338,12 @@ pub fn apply_verified_update(
         fs::create_dir_all(parent)?;
     }
     let staged = binary_path.with_extension("new");
-    fs::write(&staged, &update.payload)?;
+    {
+        use std::io::Write;
+        let mut out = fs::File::create(&staged)?;
+        out.write_all(&update.payload)?;
+        out.sync_all()?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -347,9 +352,17 @@ pub fn apply_verified_update(
         fs::set_permissions(&staged, perms)?;
     }
 
+    // On Windows a running `.exe` cannot be overwritten in place, but it can be renamed aside
+    // to a sibling `.bak` path before renaming the staged update into place.
     let backup = if binary_path.exists() {
         let bak = binary_path.with_extension("bak");
-        fs::copy(binary_path, &bak)?;
+        if bak.exists() {
+            let _ = fs::remove_file(&bak);
+        }
+        if fs::rename(binary_path, &bak).is_err() {
+            fs::copy(binary_path, &bak)?;
+            let _ = fs::remove_file(binary_path);
+        }
         Some(bak)
     } else {
         None
@@ -358,7 +371,9 @@ pub fn apply_verified_update(
     if let Err(err) = fs::rename(&staged, binary_path) {
         let _ = fs::remove_file(&staged);
         if let Some(bak) = &backup {
-            let _ = fs::copy(bak, binary_path);
+            if fs::rename(bak, binary_path).is_err() {
+                let _ = fs::copy(bak, binary_path);
+            }
         }
         return Err(UpdateError::Io(format!(
             "failed to replace {}: {err}",

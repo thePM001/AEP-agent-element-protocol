@@ -310,3 +310,124 @@ fn windows_macos_linux_installers_and_tauri_shell_meet_baseplate_030_contract() 
             .unwrap_or(false)
     }));
 }
+
+#[test]
+fn windows_service_ps1_quotes_uninstall_string_and_uses_shell_display_icon() {
+    let dir = tempdir().unwrap();
+    let cfg = ServiceConfig::new(
+        r"C:\Users\Alice\AppData\Local\NLA Baseplate\baseplate.exe",
+        r"C:\Users\Alice\AppData\Local\NLA Baseplate\home",
+    );
+    let ps1_path = install_service_files(Platform::Windows, dir.path(), &cfg).unwrap();
+    let body = fs::read_to_string(&ps1_path).unwrap();
+    assert!(body.contains(r"$ShellBin = Join-Path $InstallDir 'baseplate-shell.exe'"));
+    assert!(body.contains(r#"$UninstallCmd = '"' + $UninstallExe + '"'"#));
+    assert!(body.contains("-WorkingDirectory $InstallDir"));
+}
+
+#[test]
+fn signed_self_update_handles_sequential_upgrades_and_rename_aside_backup() {
+    let dir = tempdir().unwrap();
+    let bin_path = dir.path().join("baseplate-shell.exe");
+    fs::write(&bin_path, b"MZ-baseplate-0.1.0").unwrap();
+
+    let key = PublisherKey::generate();
+    let trusted = vec![key.public()];
+    let target = "x86_64-pc-windows-msvc";
+
+    let v2 = b"MZ-baseplate-0.2.0";
+    let m2 = UpdateManifest::for_payload("0.2.0", target, "New Lisbon Agency", key.public().key_id(), v2);
+    let a2 = pack_update(&m2, v2, &key).unwrap();
+    let r2 = apply_verified_update(&a2, &trusted, "0.1.0", target, &bin_path).unwrap();
+    assert_eq!(fs::read(&bin_path).unwrap(), v2);
+    assert_eq!(fs::read(r2.backup_path.as_ref().unwrap()).unwrap(), b"MZ-baseplate-0.1.0");
+
+    let v3 = b"MZ-baseplate-0.3.0";
+    let m3 = UpdateManifest::for_payload("0.3.0", target, "New Lisbon Agency", key.public().key_id(), v3);
+    let a3 = pack_update(&m3, v3, &key).unwrap();
+    let r3 = apply_verified_update(&a3, &trusted, "0.2.0", target, &bin_path).unwrap();
+    assert_eq!(fs::read(&bin_path).unwrap(), v3);
+    assert_eq!(fs::read(r3.backup_path.as_ref().unwrap()).unwrap(), v2);
+}
+
+#[test]
+fn shell_icons_and_tauri_bundle_icon_config_are_valid_binary_assets() {
+    let root = repo_root();
+    let tauri_conf = fs::read_to_string(root.join("shell/tauri.conf.json")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&tauri_conf).unwrap();
+    let icons = parsed["bundle"]["icon"]
+        .as_array()
+        .expect("bundle.icon array in shell/tauri.conf.json");
+    assert!(icons.len() >= 3);
+
+    for rel in ["icons/32x32.png", "icons/128x128.png", "icons/icon.png", "icons/icon.ico"] {
+        assert!(icons.iter().any(|v| v.as_str() == Some(rel)), "missing {rel}");
+        if rel.ends_with(".png") {
+            let full = root.join("shell").join(rel);
+            let bytes = fs::read(&full).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+    }
+
+    let ico = baseplate_service::installer::generate_windows_ico_bytes();
+    assert!(ico.len() >= 22 && &ico[0..4] == b"\x00\x00\x01\x00");
+    assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 4);
+    let build_rs = fs::read_to_string(root.join("shell/build.rs")).unwrap();
+    assert!(build_rs.contains("ensure_windows_ico"));
+    let shell_lib = fs::read_to_string(root.join("shell/src/lib.rs")).unwrap();
+    assert!(shell_lib.contains("stage_pending_bundle_over_loopback"));
+    assert!(shell_lib.contains("default_window_icon"));
+}
+
+#[test]
+fn verify_windows_nsi_refuses_missing_silent_icon_version_or_path_entries() {
+    let root = repo_root();
+    let nsi = fs::read_to_string(root.join("installers/windows/aep-baseplate.nsi")).unwrap();
+    verify_windows_nsi(&nsi).expect("clean Windows NSIS script must pass all 16 checks");
+    for dropped in ["/SILENT", "VIProductVersion", "Environment", "Icon "] {
+        let broken = nsi.replace(dropped, "REMOVED_TOKEN");
+        assert!(verify_windows_nsi(&broken).is_err());
+    }
+}
+
+#[test]
+fn windows_verify_ps1_checks_uninstall_shortcuts_assoc_service_path_and_autostart() {
+    let root = repo_root();
+    let ps1 = fs::read_to_string(root.join("installers/windows/verify-windows-install.ps1")).unwrap();
+    for needle in [
+        "UninstallString",
+        "DisplayIcon",
+        "baseplate-shell",
+        "NLA Baseplate.lnk",
+        "--open-bundle",
+        "NlaBaseplateService",
+        "GetEnvironmentVariable('Path', 'User')",
+        "update verify",
+    ] {
+        assert!(ps1.contains(needle), "missing {needle}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn build_windows_release_script_validates_syntax_and_refuses_non_pe_binaries() {
+    use std::process::Command;
+    let root = repo_root();
+    let script = root.join("tools/build-windows-release.sh");
+    assert!(Command::new("bash").arg("-n").arg(&script).output().unwrap().status.success());
+
+    let dir = tempdir().unwrap();
+    let bad_bin = dir.path().join("not-a-pe.exe");
+    fs::write(&bad_bin, b"\x7fELFnot-windows-pe").unwrap();
+    assert!(!Command::new("bash").arg(&script).arg("--verify-pe").arg(&bad_bin).output().unwrap().status.success());
+
+    let mut good_pe = vec![0u8; 128];
+    good_pe[0] = b'M';
+    good_pe[1] = b'Z';
+    good_pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+    good_pe[64..68].copy_from_slice(b"PE\0\0");
+    good_pe[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+    let good_bin = dir.path().join("valid-amd64.exe");
+    fs::write(&good_bin, &good_pe).unwrap();
+    assert!(Command::new("bash").arg(&script).arg("--verify-pe").arg(&good_bin).output().unwrap().status.success());
+}

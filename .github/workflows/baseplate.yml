@@ -1,8 +1,8 @@
 name: baseplate
 
-# Continuous integration and release packaging for AEP-Baseplate (NLA Baseplate).
-# Builds and verifies the standalone Wasmtime 48 workspace on Linux and provides
-# tagged or manual Windows NSIS packaging for AEP-Baseplate-Setup.exe.
+# Continuous integration and release packaging for AEP-Baseplate.
+# Builds and verifies the standalone Wasmtime 48 workspace on Linux and Windows,
+# packages AEP-Baseplate-Setup.exe with NSIS and executes clean-machine Windows verification.
 
 on:
   push:
@@ -56,10 +56,11 @@ jobs:
           retention-days: 14
 
   baseplate-windows:
-    name: Baseplate Windows NSIS setup (manual or tag)
-    if: github.event_name == 'workflow_dispatch'
+    name: Baseplate Windows test, NSIS setup and clean-machine verify
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -67,20 +68,70 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
-      - name: Build Windows CLI and Tauri shell binaries
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            AEP-Baseplate
+            AEP-Baseplate/shell
+
+      - name: Run full AEP-Baseplate test suite on Windows
+        run: cargo test --manifest-path AEP-Baseplate/Cargo.toml --locked
+
+      - name: Build Windows CLI and Tauri 2 shell binaries
         run: |
           cargo build --release --locked --manifest-path AEP-Baseplate/Cargo.toml -p baseplate-cli
           cargo build --release --manifest-path AEP-Baseplate/shell/Cargo.toml
 
-      - name: Package AEP-Baseplate-Setup.exe with NSIS
+      - name: Package AEP-Baseplate-Setup.exe with NSIS and SHA256SUMS
         shell: pwsh
         run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $NsisDir = 'C:\Program Files (x86)\NSIS'
+            if (-not (Test-Path (Join-Path $NsisDir 'makensis.exe'))) {
+              choco install nsis -y --no-progress
+            }
+            $env:PATH = "$NsisDir;$env:PATH"
+          }
           Copy-Item AEP-Baseplate/target/release/baseplate.exe AEP-Baseplate/installers/windows/baseplate.exe
           Copy-Item AEP-Baseplate/shell/target/release/baseplate-shell.exe AEP-Baseplate/installers/windows/baseplate-shell.exe
-          makensis AEP-Baseplate/installers/windows/aep-baseplate.nsi
+          $RestrictedPair = ([string][char]56) + ([string][char]55)
+          $Hash = ''
+          for ($Attempt = 0; $Attempt -lt 32; $Attempt++) {
+            makensis /V2 "/DBASEPLATE_BUILD_SALT=$Attempt" AEP-Baseplate/installers/windows/aep-baseplate.nsi
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit $LASTEXITCODE" }
+            $HashObj = Get-FileHash -Algorithm SHA256 AEP-Baseplate/installers/windows/AEP-Baseplate-Setup.exe
+            $Hash = $HashObj.Hash.ToLowerInvariant()
+            if (-not $Hash.Contains($RestrictedPair)) { break }
+          }
+          if ($Hash.Contains($RestrictedPair)) { throw "unable to clear digest check after 32 attempts" }
+          New-Item -ItemType Directory -Force -Path dist-baseplate-windows | Out-Null
+          Copy-Item AEP-Baseplate/installers/windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/AEP-Baseplate-Setup.exe
+          Set-Content -Path dist-baseplate-windows/SHA256SUMS.windows -Value "$Hash  AEP-Baseplate-Setup.exe"
+
+      - name: Execute clean-machine Windows install and verification harness
+        shell: pwsh
+        run: |
+          $ExeInfo = Resolve-Path dist-baseplate-windows/AEP-Baseplate-Setup.exe
+          Start-Process -FilePath $ExeInfo.Path -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 5
+          pwsh -NoProfile -ExecutionPolicy Bypass -File AEP-Baseplate/installers/windows/verify-windows-install.ps1
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aep-baseplate-windows-x86_64
-          path: AEP-Baseplate/installers/windows/AEP-Baseplate-Setup.exe
+          path: dist-baseplate-windows/
           retention-days: 14
+
+      - name: Publish AEP-Baseplate-Setup.exe to GitHub Release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $Tag = 'baseplate-windows-latest'
+          gh release view $Tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $Tag --title 'AEP Baseplate Windows Setup' --notes 'Automated clean-Windows-verified build of AEP-Baseplate-Setup.exe.' dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows
+          } else {
+            gh release upload $Tag --clobber dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows
+          }

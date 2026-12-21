@@ -109,14 +109,21 @@ pub struct Home {
 }
 
 impl Home {
-    /// `BASEPLATE_HOME` if set, else `~/.local/share/aep-baseplate`.
+    /// Resolve the home folder from environment variables.
+    ///
+    /// Order:
+    /// 1. `BASEPLATE_HOME` (if set and non-empty).
+    /// 2. On Windows: `%LOCALAPPDATA%\NLA Baseplate\home`, then `%USERPROFILE%\AppData\Local\NLA Baseplate\home`, then `HOME`.
+    /// 3. On Unix: `$HOME/.local/share/aep-baseplate`.
     pub fn from_env() -> Result<Self, CoreError> {
-        if let Some(dir) = std::env::var_os("BASEPLATE_HOME") {
-            return Self::open(PathBuf::from(dir));
-        }
-        let home =
-            std::env::var_os("HOME").ok_or_else(|| CoreError::Io("HOME is not set".into()))?;
-        Self::open(PathBuf::from(home).join(".local/share/aep-baseplate"))
+        let dir = resolve_home_dir_with(
+            cfg!(windows),
+            std::env::var_os("BASEPLATE_HOME"),
+            std::env::var_os("LOCALAPPDATA"),
+            std::env::var_os("USERPROFILE"),
+            std::env::var_os("HOME"),
+        )?;
+        Self::open(dir)
     }
 
     /// Open or create a home folder.
@@ -462,11 +469,11 @@ impl Home {
                 let src = self.rotated_log_path(name, idx);
                 let dst = self.rotated_log_path(name, idx + 1);
                 if matches!(fs::symlink_metadata(&src), Ok(m) if m.file_type().is_file()) {
-                    let _ = fs::rename(&src, &dst);
+                    let _ = replace_file_cross_platform(&src, &dst);
                 }
             }
             let first = self.rotated_log_path(name, 1);
-            if fs::rename(path, &first).is_err() {
+            if replace_file_cross_platform(path, &first).is_err() {
                 let _ = fs::OpenOptions::new().write(true).truncate(true).open(path);
             }
         }
@@ -770,9 +777,165 @@ pub(crate) fn write_atomic_mode(path: &Path, data: &[u8], mode: u32) -> Result<(
         return Err(err.into());
     }
     drop(file);
-    if let Err(err) = fs::rename(&tmp, path) {
+    if let Err(err) = replace_file_cross_platform(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
     Ok(())
+}
+
+/// Pure, cross-platform home directory resolver supporting Windows (`LOCALAPPDATA` / `USERPROFILE`)
+/// and Unix (`HOME`) with `BASEPLATE_HOME` override.
+pub fn resolve_home_dir_with(
+    is_windows: bool,
+    baseplate_home: Option<std::ffi::OsString>,
+    local_appdata: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Result<PathBuf, CoreError> {
+    if let Some(dir) = baseplate_home.filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    if is_windows {
+        if let Some(local) = local_appdata.filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(local).join("NLA Baseplate").join("home"));
+        }
+        if let Some(profile) = userprofile.filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join("NLA Baseplate")
+                .join("home"));
+        }
+        if let Some(h) = home.filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(h).join(".local").join("share").join("aep-baseplate"));
+        }
+        return Err(CoreError::Io(
+            "LOCALAPPDATA, USERPROFILE and HOME are not set".into(),
+        ));
+    }
+    let home = home
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| CoreError::Io("HOME is not set".into()))?;
+    Ok(PathBuf::from(home).join(".local").join("share").join("aep-baseplate"))
+}
+
+/// Replace `dst` with `src` across Unix and Windows (clearing read-only attributes and
+/// moving an existing destination aside on Windows if direct rename returns an error).
+pub(crate) fn replace_file_cross_platform(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(first_err) => {
+            if !dst.exists() {
+                return Err(first_err);
+            }
+            if let Ok(meta) = fs::metadata(dst) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(dst, perms);
+                }
+            }
+            let seq = TMP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+            let displaced = dst.with_extension(format!("old.{}.{seq}", std::process::id()));
+            if fs::rename(dst, &displaced).is_ok() {
+                match fs::rename(src, dst) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&displaced);
+                        Ok(())
+                    }
+                    Err(err) => {
+                        let _ = fs::rename(&displaced, dst);
+                        Err(err)
+                    }
+                }
+            } else {
+                let _ = fs::remove_file(dst);
+                fs::rename(src, dst)
+            }
+        }
+        #[cfg(not(windows))]
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod windows_portability_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn windows_home_prefers_baseplate_home_then_localappdata_then_userprofile() {
+        let explicit = resolve_home_dir_with(
+            true,
+            Some(OsString::from(r"D:\CustomBaseplate")),
+            Some(OsString::from(r"C:\Users\alice\AppData\Local")),
+            Some(OsString::from(r"C:\Users\alice")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(explicit, PathBuf::from(r"D:\CustomBaseplate"));
+
+        let from_local = resolve_home_dir_with(
+            true,
+            None,
+            Some(OsString::from(r"C:\Users\alice\AppData\Local")),
+            Some(OsString::from(r"C:\Users\alice")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            from_local,
+            PathBuf::from(r"C:\Users\alice\AppData\Local")
+                .join("NLA Baseplate")
+                .join("home")
+        );
+
+        let from_profile = resolve_home_dir_with(
+            true,
+            None,
+            None,
+            Some(OsString::from(r"C:\Users\alice")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            from_profile,
+            PathBuf::from(r"C:\Users\alice")
+                .join("AppData")
+                .join("Local")
+                .join("NLA Baseplate")
+                .join("home")
+        );
+
+        let missing = resolve_home_dir_with(true, None, None, None, None).unwrap_err();
+        assert!(missing.to_string().contains("LOCALAPPDATA"));
+    }
+
+    #[test]
+    fn unix_home_uses_home_or_explicit_override_and_rejects_empty() {
+        let from_home = resolve_home_dir_with(
+            false,
+            Some(OsString::new()),
+            Some(OsString::from("/ignored")),
+            None,
+            Some(OsString::from("/home/alice")),
+        )
+        .unwrap();
+        assert_eq!(
+            from_home,
+            PathBuf::from("/home/alice/.local/share/aep-baseplate")
+        );
+        assert!(resolve_home_dir_with(false, None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn write_atomic_mode_overwrites_existing_file_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("state.toml");
+        write_atomic_mode(&target, b"v1", 0o600).unwrap();
+        write_atomic_mode(&target, b"v2-updated", 0o600).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v2-updated");
+    }
 }

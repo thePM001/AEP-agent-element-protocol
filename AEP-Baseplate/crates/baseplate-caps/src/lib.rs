@@ -308,14 +308,32 @@ impl FolderGate {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("folder for {path} cannot be made: {e}"))?;
         }
-        let tmp = file.with_extension("baseplate-tmp");
-        let mut out =
-            fs::File::create(&tmp).map_err(|e| format!("{path} cannot be written: {e}"))?;
-        out.write_all(data)
-            .map_err(|e| format!("{path} cannot be written: {e}"))?;
-        out.sync_all()
-            .map_err(|e| format!("{path} cannot be written: {e}"))?;
-        fs::rename(&tmp, &file).map_err(|e| format!("{path} cannot be written: {e}"))
+        static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file_name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("data");
+        let tmp = file.with_file_name(format!(
+            ".{file_name}.{}.{seq}.baseplate-tmp",
+            std::process::id()
+        ));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut out = fs::File::create(&tmp)?;
+            out.write_all(data)?;
+            out.sync_all()?;
+            drop(out);
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{path} cannot be written: {e}"));
+        }
+        if let Err(e) = fs::rename(&tmp, &file) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{path} cannot be written: {e}"));
+        }
+        Ok(())
     }
 }
 
@@ -473,5 +491,29 @@ mod tests {
         assert!(gate
             .check_resolved_ip("104.16.132.229".parse().unwrap())
             .is_ok());
+    }
+
+    #[test]
+    fn folder_write_closes_temp_handle_and_overwrites_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let grants = Grants::from_items(&[AccessItem::Folder("data".into())]);
+        let gate = FolderGate::new(dir.path(), &grants);
+        gate.write("data", "state.bin", b"first-payload").unwrap();
+        gate.write("data", "state.bin", b"second-payload-longer")
+            .unwrap();
+        assert_eq!(
+            gate.read("data", "state.bin").unwrap(),
+            b"second-payload-longer"
+        );
+        let leftovers: Vec<_> = fs::read_dir(dir.path().join("data"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .contains(".baseplate-tmp")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
     }
 }
