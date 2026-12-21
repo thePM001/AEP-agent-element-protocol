@@ -38,6 +38,10 @@ Path: `AEP-User-Experience/examples/end-to-end-run/`
 
 A single documented run that walks every layer twice. The refuse path runs first and every layer fails closed. The pass path runs second and the same layers allow, with a ledger row at the end. The transcript of the run is committed beside the note.
 
+Path: [AEP-User-Experience/examples/weight-reprogram-mini-demo/](examples/weight-reprogram-mini-demo/README.md)
+
+An offline zero-GPU synthetic Safetensors example exercising all five Mini Weightspace Re-Programming verbs (probe, propose, evaluate, commit and rollback) with real CPU linear-projection evaluation and verified 0-bit-drift rollback.
+
 ## AEP Workspaces
 
 Path: [`AEP-Workspaces/`](../AEP-Workspaces/README.md)
@@ -70,6 +74,12 @@ Guide: [`docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](docs/AUTONOMOUS-OPERATOR-WORKFL
 
 Complete architecture and Base Node Hub `/v1/*` API documentation for the five AEP 2.9 autonomous operator workflow primitives: canonical GAP v1.3 workflow policies, Intent-backed Pulse routines (`aep-routines`), cryptographic skill and WASM quarantine (`aep-skill-quarantine`), deterministic verifiable checkpoint rollback (`aep-recovery`), dotfile-free UCB local mounts with opaque `cap:secret:` handles and zero-relay AgentMesh local issuance mobile QR pairing (`aep-agentmesh-local-issuance`).
 
+## Mini Weightspace Re-Programming
+
+Guide: [docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md](docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md)
+
+Complete operator guide for clean-room CPU Safetensors weight editing governed by user-configurable GAP v1.3 bounds, three classical CPU operators, three-role Base Node Admit governance, deterministic holdout plus refusal-canary evaluation, read-only gVisor CAW probing, the standalone aep-weight-mini CLI and the zero-GPU example at [examples/weight-reprogram-mini-demo/README.md](examples/weight-reprogram-mini-demo/README.md).
+
 ## Legacy 2.9 harness
 
 Retained at repo root for reference only.
@@ -92,6 +102,7 @@ Retained at repo root for reference only.
 |----------|--------|-------|
 | [`docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md`](docs/AEP-2.9-SECURE-DEPLOYMENT-GUIDE.md) | 01 AEP Base Node with 02, 08, 11 and 13 | Secure deployment of the whole stack |
 | [`docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) | 01, 02, 05, 06, 09, 10, 13, 14, 16 and 17 | Governed Pulse routines, skill quarantine, checkpoint undo, UCB mounts with opaque secret handles and zero-relay mobile QR pairing |
+| [docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md](docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md) | 01, 04, 06, 09, 10, 11, 12 and 17 | Clean-room CPU Safetensors weight editing under user GAP v1.3 bounds, three-role governance, local evaluator, CAW probe profile and zero-GPU example |
 | [`docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | 01, 06, 11, 19 and 20 | Default generic AEP Workspaces usage, lane design and host deployment |
 | [`docs/DATA-DOCK.md`](docs/DATA-DOCK.md) | 01 AEP Base Node | The HTTP JSON surface for admitted records |
 | [`docs/ERROR-CATALOG.md`](docs/ERROR-CATALOG.md) | 04 Admit Gate | The public deny dialect with every refusal reason |
