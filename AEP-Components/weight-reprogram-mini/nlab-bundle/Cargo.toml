@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "baseplate-weight-reprogram-mini"
+version = "2.9.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

@@ -59,8 +59,18 @@ try {
   Remove-Item -Force -ErrorAction SilentlyContinue $TmpBad
 }
 
-$Proc = Get-Process -Name 'baseplate-shell' -ErrorAction SilentlyContinue
+$Proc = $null
+for ($Try = 0; $Try -lt 20; $Try++) {
+  $Proc = Get-Process -Name 'baseplate-shell' -ErrorAction SilentlyContinue
+  if ($Proc) { break }
+  Start-Sleep -Milliseconds 500
+}
 if (-not $Proc) { throw "NLA Baseplate did not auto-open after install" }
 
 Write-Output "BASEPLATE-030 WINDOWS VERIFY PASS"
+foreach ($P in $Proc) {
+  & taskkill.exe /F /T /PID $P.Id 2>$null | Out-Null
+}
 Stop-Process -Name 'baseplate-shell' -Force -ErrorAction SilentlyContinue
+Stop-Process -Name 'msedgewebview2' -Force -ErrorAction SilentlyContinue
+Stop-Process -Name 'baseplate' -Force -ErrorAction SilentlyContinue

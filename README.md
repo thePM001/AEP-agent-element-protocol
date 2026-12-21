@@ -677,10 +677,20 @@ All numeric ceilings (layer allowlists, frozen prefixes, modified element counts
 | Three classical CPU operators and activation probe validator | subtract_direction, scale_slice and sparse_patch | Enforces user GAP norm bounds and binds direction edits to a host-sealed ProbeReceipt | [Operator Guide](AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md) |
 | Five-verb Base Node governance and three-role separation | aep-admit, aep-permissions, 1000 ms Pulse, aep-scanners and aep-evidence-ledger | Separates weight_proposer, weight_verifier and weight_committer with sliding-window quotas and hash-chained receipts | [Operator Guide](AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md) |
 | Deterministic local evaluator, CAW profile, CLI and zero-GPU demo | aep-weight-mini CLI, caw-profile/read-only-probe.yaml and aep-weight-reprogram-mini-demo | Enforces target repair, holdout floor and 1.0 refusal-canary pass rate before atomic commit | [Demo README](AEP-User-Experience/examples/weight-reprogram-mini-demo/README.md) |
+| Drop-in NLA Baseplate .nlab bundle (zero Baseplate edits) | nlab-bundle/weight-reprogram-mini.component.wasm plus manifest.toml and build-nlab.sh | Packs into an ML-DSA-65 signed .nlab bundle and installs into unmodified NLA Baseplate with folder-only grants and zero egress | [Bundle README](AEP-Components/weight-reprogram-mini/nlab-bundle/README.md) |
 
 Quick start:
 
 ```bash
+# Pack, ML-DSA-65 sign and add directly to unmodified NLA Baseplate
+baseplate keygen ./weight-mini-publisher && baseplate trust add ./weight-mini-publisher.pub
+baseplate pack --manifest AEP-Components/weight-reprogram-mini/nlab-bundle/manifest.toml \
+  --component AEP-Components/weight-reprogram-mini/nlab-bundle/weight-reprogram-mini.component.wasm \
+  --key ./weight-mini-publisher.key --out ./weight-reprogram-mini.nlab
+baseplate add ./weight-reprogram-mini.nlab \
+  --allow folder:checkpoints --allow folder:staging --allow port:18431
+baseplate serve
+
 # Run all 59 crate tests (including 100-cycle 0-bit-drift rollback and W1..W4 negative walls)
 cargo test --offline -p aep-weight-reprogram-mini
 
@@ -691,7 +701,7 @@ cargo run --offline -p aep-weight-reprogram-mini-demo
 cargo build --offline -p aep-weight-reprogram-mini --bin aep-weight-mini
 ```
 
-See [AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md](AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md) for GAP policy tuning, local Ollama or llama.cpp workflows, CAW read-only probing and complete CLI usage.
+See [AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md](AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md) for GAP policy tuning, drop-in Baseplate .nlab installation, local llama.cpp Safetensors workflows, CAW read-only probing and complete CLI usage.
 
 ## Shared parts
 

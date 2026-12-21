@@ -96,7 +96,29 @@ The local evaluator supports two deterministic modes:
 1. Manifest mode evaluates pre-computed target repair, general holdout and refusal-canary scores emitted by a local inference runner against the active GAP policy floors.
 2. Linear-suite mode computes real CPU matrix-vector projections directly on the base and candidate Safetensors tensors over target, holdout and refusal-canary probe vectors with zero external dependencies.
 
-When collecting activation summaries from a local inference engine such as Ollama or llama.cpp, launch the probe script inside the read-only gVisor CAW profile at [AEP-Components/weight-reprogram-mini/caw-profile/read-only-probe.yaml](../../AEP-Components/weight-reprogram-mini/caw-profile/read-only-probe.yaml). That profile mounts the base checkpoint directory read-only, denies all network egress and allows writing only the compact JSON probe summary file.
+When collecting activation summaries from a local inference engine such as llama.cpp or a local Safetensors runner, launch the probe script inside the read-only gVisor CAW profile at [AEP-Components/weight-reprogram-mini/caw-profile/read-only-probe.yaml](../../AEP-Components/weight-reprogram-mini/caw-profile/read-only-probe.yaml). That profile mounts the base checkpoint directory read-only, denies all network egress and allows writing only the compact JSON probe summary file.
+
+## Add to NLA Baseplate as a drop-in .nlab bundle
+
+Operators running NLA Baseplate can install Mini Weightspace Re-Programming without modifying a single line of Baseplate. The self-contained ML-DSA-65 signed WASI component bundle ships under [AEP-Components/weight-reprogram-mini/nlab-bundle/README.md](../../AEP-Components/weight-reprogram-mini/nlab-bundle/README.md) with zero outbound network egress and serves an obsidian-and-gold workbench on port 18431.
+
+```bash
+# Pack, sign and install directly into unmodified NLA Baseplate (zero Rust compile needed)
+baseplate keygen ./weight-mini-publisher
+baseplate trust add ./weight-mini-publisher.pub
+baseplate pack \
+  --manifest AEP-Components/weight-reprogram-mini/nlab-bundle/manifest.toml \
+  --component AEP-Components/weight-reprogram-mini/nlab-bundle/weight-reprogram-mini.component.wasm \
+  --key ./weight-mini-publisher.key \
+  --out ./weight-reprogram-mini.nlab
+baseplate add ./weight-reprogram-mini.nlab \
+  --allow folder:checkpoints \
+  --allow folder:staging \
+  --allow port:18431
+baseplate serve
+```
+
+On desktop systems with NLA Baseplate installed, double-clicking weight-reprogram-mini.nlab opens the Baseplate Allow screen directly so operators review folder and port grants before activation. To rebuild and sign with your own publisher key, invoke build-nlab.sh inside AEP-Components/weight-reprogram-mini/nlab-bundle/.
 
 ## Standalone CLI and zero-GPU example
 

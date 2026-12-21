@@ -22,12 +22,16 @@ All five lifecycle actions (weight_mini:probe, weight_mini:propose, weight_mini:
 
 Duplicate AEP-Policy-System/reference/weight-reprogram-mini.gap and adjust allowed_tensors, frozen_prefixes, bounds, budget or evaluator thresholds for your checkpoint. Pass your custom file to the CLI with the policy flag. Missing fields always trigger DENY on miss.
 
-## Local inference integration (Ollama or llama.cpp)
+## Add directly to NLA Baseplate (.nlab bundle)
+
+Users can pack, ML-DSA-65 sign and add Mini Weightspace Re-Programming straight into an unmodified NLA Baseplate runtime from the shipped WASI component in nlab-bundle/weight-reprogram-mini.component.wasm with zero edits to Baseplate crates or binaries. See [nlab-bundle/README.md](nlab-bundle/README.md) for the pack, trust, add and serve commands or rebuilding from Rust source.
+
+## Local inference integration (llama.cpp and local Safetensors)
 
 1. Launch your local activation probe script inside the read-only CAW gVisor profile at caw-profile/read-only-probe.yaml so the base checkpoint remains read-only with network egress denied.
 2. Feed the resulting JSON activation summary into aep-weight-mini probe, then propose a bounded edit using the returned probe_id.
 3. Execute your local holdout and refusal-canary suite against the staged candidate Safetensors checkpoint, pass the evaluation JSON into aep-weight-mini evaluate under actor weight_verifier, then promote with aep-weight-mini commit under actor weight_committer.
-4. Reload your local Safetensors checkpoint in llama.cpp or Ollama. If any unexpected behavior appears, invoke aep-weight-mini rollback to restore exact base SHA-256 bytes with 0 bit drift.
+4. Reload your local Safetensors checkpoint in llama.cpp or your local inference runner. If any unexpected behavior appears, invoke aep-weight-mini rollback to restore exact base SHA-256 bytes with 0 bit drift.
 
 ## Runnable zero-GPU example
 

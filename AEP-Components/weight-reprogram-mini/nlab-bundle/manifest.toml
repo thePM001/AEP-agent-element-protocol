@@ -1,0 +1,9 @@
+schema = "nlab.v1"
+name = "weight-reprogram-mini"
+version = "2.9.0"
+publisher = "New Lisbon Agency"
+key_id = "0000000000000000"
+
+[access]
+folders = ["checkpoints", "staging"]
+port = 18431

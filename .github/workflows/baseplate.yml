@@ -144,18 +144,38 @@ jobs:
           Set-Content -Path dist-baseplate-windows/SHA256SUMS.windows -Value "$Hash  AEP-Baseplate-Setup.exe"
 
       - name: Execute clean-machine Windows install and verification harness
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           $ExeInfo = Resolve-Path dist-baseplate-windows/AEP-Baseplate-Setup.exe
-          Start-Process -FilePath $ExeInfo.Path -ArgumentList '/S' -Wait
-          Start-Sleep -Seconds 5
-          & pwsh -NoProfile -ExecutionPolicy Bypass -File AEP-Baseplate/installers/windows/verify-windows-install.ps1 2>&1 | Tee-Object -FilePath win-verify.log
-          $Rc = $LASTEXITCODE
-          if ($Rc -ne 0) {
-            $Tail = (Get-Content win-verify.log -Tail 30) -join ' | '
-            Write-Output "::error::win-verify failed: $Tail"
-            exit $Rc
+          try {
+            $InstProc = Start-Process -FilePath $ExeInfo.Path -ArgumentList '/S' -PassThru
+            if (-not $InstProc.WaitForExit(90000)) {
+              $Running = (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'baseplate|powershell|msedgewebview' } | ForEach-Object { "$($_.ProcessName):$($_.Id)" }) -join ', '
+              & taskkill.exe /F /T /PID $InstProc.Id 2>$null | Out-Null
+              Write-Output "::error::installer timed out after 90s; processes=[$Running]"
+              exit 124
+            }
+            if ($InstProc.ExitCode -ne 0) {
+              Write-Output "::error::installer exited with code $($InstProc.ExitCode)"
+              exit $InstProc.ExitCode
+            }
+            Start-Sleep -Seconds 3
+            & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File AEP-Baseplate/installers/windows/verify-windows-install.ps1 2>&1 | Tee-Object -FilePath win-verify.log
+            $Rc = $LASTEXITCODE
+            if ($Rc -ne 0) {
+              $Tail = (Get-Content win-verify.log -Tail 30) -join ' | '
+              Write-Output "::error::win-verify failed: $Tail"
+              exit $Rc
+            }
+          } finally {
+            & taskkill.exe /F /T /IM baseplate-shell.exe 2>$null | Out-Null
+            & taskkill.exe /F /T /IM msedgewebview2.exe 2>$null | Out-Null
+            & taskkill.exe /F /T /IM baseplate.exe 2>$null | Out-Null
+            Stop-Process -Name 'baseplate-shell' -Force -ErrorAction SilentlyContinue
+            Stop-Process -Name 'msedgewebview2' -Force -ErrorAction SilentlyContinue
+            Stop-Process -Name 'baseplate' -Force -ErrorAction SilentlyContinue
           }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -172,12 +192,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           $Tag = 'baseplate-windows-latest'
-          & gh release view $Tag 2>$null | Out-Null
+          $Repo = '${{ github.repository }}'
+          & gh release view $Tag --repo $Repo 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            & gh release create $Tag --title 'AEP Baseplate Windows Setup' --notes 'Automated clean-Windows-verified build of AEP-Baseplate-Setup.exe.' dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows 2>&1 | Tee-Object -FilePath win-release.log
+            & gh release create $Tag --repo $Repo --title 'AEP Baseplate Windows Setup' --notes 'Automated clean-Windows-verified build of AEP-Baseplate-Setup.exe.' dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows 2>&1 | Tee-Object -FilePath win-release.log
             $Rc = $LASTEXITCODE
           } else {
-            & gh release upload $Tag --clobber dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows 2>&1 | Tee-Object -FilePath win-release.log
+            & gh release upload $Tag --repo $Repo --clobber dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows 2>&1 | Tee-Object -FilePath win-release.log
             $Rc = $LASTEXITCODE
           }
           if ($Rc -ne 0) {

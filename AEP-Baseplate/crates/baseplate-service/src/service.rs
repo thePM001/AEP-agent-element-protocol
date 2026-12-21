@@ -232,7 +232,7 @@ $UninstallCmd = '\"' + $UninstallExe + '\"'\n\
 $HomeDir = '{home}'\n\
 $Addr = '{addr}'\n\
 $Action = New-ScheduledTaskAction -Execute $Bin -Argument \"serve --addr $Addr\" -WorkingDirectory $InstallDir\n\
-$Trigger = New-ScheduledTaskTrigger -AtLogOn\n\
+$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME\n\
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3\n\
 Register-ScheduledTask -TaskName 'NlaBaseplateService' -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null\n\
 $UninstallKey = 'HKCU:\\{WINDOWS_UNINSTALL_KEY}'\n\

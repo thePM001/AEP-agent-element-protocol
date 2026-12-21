@@ -4,6 +4,7 @@
 
 Unicode true
 !include "FileFunc.nsh"
+!include "WinMessages.nsh"
 
 !define APP_NAME "NLA Baseplate"
 !define APP_VERSION "0.1.0"
@@ -79,22 +80,24 @@ Section "Install"
   WriteRegStr HKCU "Software\Classes\NlaBaseplate.Bundle\shell\open\command" "" '"$INSTDIR\baseplate-shell.exe" --open-bundle "%1"'
 
   ; 3b. Register $INSTDIR on HKCU\Environment Path and broadcast environment change
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$d = $\'$INSTDIR$\'; $$p = [Environment]::GetEnvironmentVariable($\'Path$\', $\'User$\'); $$parts = @(); if ($$p) { $$parts = @($$p -split $\';$\' | Where-Object { $$_ -and ($$_ -ne $$d) }) }; [Environment]::SetEnvironmentVariable($\'Path$\', (($$parts + $$d) -join $\';$\'), $\'User$\')"'
+  nsExec::ExecToLog /TIMEOUT=25000 'powershell.exe -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -Command "$$d = $\'$INSTDIR$\'; $$p = [Environment]::GetEnvironmentVariable($\'Path$\', $\'User$\'); $$parts = @(); if ($$p) { $$parts = @($$p -split $\';$\' | Where-Object { $$_ -and ($$_ -ne $$d) }) }; [Microsoft.Win32.Registry]::SetValue($\'HKEY_CURRENT_USER\Environment$\', $\'Path$\', (($$parts + $$d) -join $\';$\'), [Microsoft.Win32.RegistryValueKind]::ExpandString)"'
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
 
   ; 4. Register background service
-  nsExec::ExecToLog '"$INSTDIR\baseplate.exe" service install --platform windows --binary "$INSTDIR\baseplate.exe"'
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$LOCALAPPDATA\NLA Baseplate\service\register-baseplate-service.ps1"'
+  nsExec::ExecToLog /TIMEOUT=25000 '"$INSTDIR\baseplate.exe" service install --platform windows --binary "$INSTDIR\baseplate.exe"'
+  nsExec::ExecToLog /TIMEOUT=25000 'powershell.exe -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -File "$LOCALAPPDATA\NLA Baseplate\service\register-baseplate-service.ps1"'
 
   ; 5. Open NLA Baseplate automatically after install (unless /NOSTART was passed)
   StrCmp $NO_AUTO_START "1" +2 0
-    Exec "$INSTDIR\baseplate-shell.exe"
+    ExecShell "open" "$INSTDIR\baseplate-shell.exe"
 SectionEnd
 
 Section "Uninstall"
-  nsExec::ExecToLog 'taskkill /F /IM baseplate-shell.exe'
-  nsExec::ExecToLog 'taskkill /F /IM baseplate.exe'
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Unregister-ScheduledTask -TaskName NlaBaseplateService -Confirm:$$false -ErrorAction SilentlyContinue"'
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$d = $\'$INSTDIR$\'; $$p = [Environment]::GetEnvironmentVariable($\'Path$\', $\'User$\'); if ($$p) { $$kept = @($$p -split $\';$\' | Where-Object { $$_ -and ($$_ -ne $$d) }); [Environment]::SetEnvironmentVariable($\'Path$\', ($$kept -join $\';$\'), $\'User$\') }"'
+  nsExec::ExecToLog /TIMEOUT=15000 'taskkill /F /T /IM baseplate-shell.exe'
+  nsExec::ExecToLog /TIMEOUT=15000 'taskkill /F /T /IM baseplate.exe'
+  nsExec::ExecToLog /TIMEOUT=25000 'powershell.exe -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -Command "Unregister-ScheduledTask -TaskName NlaBaseplateService -Confirm:$$false -ErrorAction SilentlyContinue"'
+  nsExec::ExecToLog /TIMEOUT=25000 'powershell.exe -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -Command "$$d = $\'$INSTDIR$\'; $$p = [Environment]::GetEnvironmentVariable($\'Path$\', $\'User$\'); if ($$p) { $$kept = @($$p -split $\';$\' | Where-Object { $$_ -and ($$_ -ne $$d) }); [Microsoft.Win32.Registry]::SetValue($\'HKEY_CURRENT_USER\Environment$\', $\'Path$\', ($$kept -join $\';$\'), [Microsoft.Win32.RegistryValueKind]::ExpandString) }"'
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
   Delete "$DESKTOP\NLA Baseplate.lnk"
   RMDir /r "$SMPROGRAMS\NLA Baseplate"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
