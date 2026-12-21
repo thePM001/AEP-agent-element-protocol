@@ -2,6 +2,12 @@
 
 This file is the EXTERNAL changelog. Public product notes for the AEP 2.9 public tree live here. Internal ticket-close records remain on the INTERNAL changelog and do not ride this tree.
 
+## [2.9.0] - 2026-12-21 - Mini Weightspace Re-Programming Component, User-Configurable GAP v1.3 Bounds and Zero-GPU Demo
+AEP 2.9 adds AEP-Components/weight-reprogram-mini (crate aep-weight-reprogram-mini at Cargo Layer 2) plus AEP-Policy-System/reference/weight-reprogram-mini.gap and a runnable zero-GPU example (AEP-User-Experience/examples/weight-reprogram-mini-demo) enabling controlled, reversible CPU Safetensors weight editing under existing Base Node Admit walls with zero unsafe Rust blocks.
+
+- AEP-Components/weight-reprogram-mini/crate delivers a pure-Rust F32/F16/BF16 Safetensors codec with symlink and traversal refusal, an uncompressed SHA-256 verified rollback journal proving 0 bit drift across 100 apply and rollback cycles, three classical CPU operators (subtract_direction, scale_slice and sparse_patch), an untrusted JSON activation-probe validator, collect-all AEP 2.9 Admit walls under the 1000 ms Base Node Pulse hold, 3-role permission separation (weight_proposer, weight_verifier and weight_committer), sliding-window quotas, Evidence Ledger hash chaining, deterministic local holdout plus refusal-canary evaluation, a read-only gVisor CAW probe profile and the standalone aep-weight-mini CLI.
+- All numeric modification bounds live declaratively inside AEP-Policy-System/reference/weight-reprogram-mini.gap with safe initial defaults and DENY on miss when any required bound is omitted or violated. Four fault-injected negative-control walls (W1 layer scope, W2 covering probe receipt, W3 role separation plus passing evaluation receipt and W4 norm plus budget caps) are linked in PUBLIC_CLAIMS.md (CL-26) and THREAT_MODEL.md (AD-20).
+
 ## [2.9.0] - 2026-12-21 - Open-Protocol Wire Alignment Across Cartridge Dock, CLI Escalation Hints and x402 Airlock
 AEP 2.9 standardizes open-protocol cartridge SKUs, activation headers, offline lease schemas and x402 fixture paths across AEP-Base-Node, AEP-COSHELL-BASIC, AEP-Components/economics, AEP-Components/evidence-ledger and AEP-Components/x402-airlock so public builds carry zero non-public identifiers while negotiating open-protocol v2 leases and signed CRLs cleanly over x-aep-protocol.
 

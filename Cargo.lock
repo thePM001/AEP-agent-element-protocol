@@ -1168,6 +1168,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-weight-reprogram-mini"
+version = "2.9.0"
+dependencies = [
+ "aep-admit",
+ "aep-base-node-pulse",
+ "aep-evidence-ledger",
+ "aep-permissions",
+ "aep-scanners",
+ "clap",
+ "gap-schema-profile-v13",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aep-weight-reprogram-mini-demo"
+version = "2.9.0"
+dependencies = [
+ "aep-weight-reprogram-mini",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "aep-workspaces"
 version = "2.9.0"
 dependencies = [

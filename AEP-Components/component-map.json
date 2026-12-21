@@ -287,7 +287,8 @@
       "readme": "AEP-Components/model-gateway/README.md",
       "summary": "The governed route for model calls to several providers, with checks on the stream.",
       "folders": [
-        "AEP-Components/streaming"
+        "AEP-Components/streaming",
+        "AEP-Components/weight-reprogram-mini"
       ],
       "readiness_level": "Active - Hardening",
       "readiness_percent": 88,

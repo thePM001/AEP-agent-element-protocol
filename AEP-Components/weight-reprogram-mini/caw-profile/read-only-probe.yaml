@@ -1,0 +1,21 @@
+# AEP 2.9 CAW gVisor read-only probe profile for external local inference runners.
+# Base checkpoint directory is mounted ReadOnly so no untrusted probe script can modify weights.
+# Network egress is disabled (DENY on miss) so model weights and prompts stay strictly local.
+profile_version: 1
+name: aep-weight-reprogram-mini-probe
+network:
+  egress: deny
+mounts:
+  - path: /models/base
+    mode: ReadOnly
+    purpose: Immutable base Safetensors checkpoint volume
+  - path: /work/probe-out
+    mode: ReadWrite
+    purpose: Scoped JSON activation-summary output directory
+  - path: /etc/shadow
+    mode: Mask
+    purpose: Masked host credential path
+limits:
+  max_memory_mb: 2048
+  max_cpu_seconds: 120
+  allow_symlinks: false

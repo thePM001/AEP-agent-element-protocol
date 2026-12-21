@@ -1,0 +1,69 @@
+{
+  "manifest_version": "1",
+  "id": "weight-reprogram-mini",
+  "version": "2.9.0",
+  "kind": "library",
+  "path": "AEP-Components/weight-reprogram-mini/",
+  "description": "Clean-room Apache-2.0 local Safetensors weight editing governed by user-configurable GAP v1.3 bounds, 3-role separation, sliding-window quotas, Evidence Ledger receipts and 0-bit-drift disk rollback journals.",
+  "requires": [
+    "admit",
+    "admit-budget-window",
+    "evidence-ledger",
+    "permissions",
+    "gap"
+  ],
+  "capabilities": [
+    "eval:walls",
+    "weights:mini"
+  ],
+  "actions": [
+    {
+      "id": "weight_mini:probe",
+      "description": "Validate an untrusted activation probe summary and seal a host-hashed ProbeReceipt."
+    },
+    {
+      "id": "weight_mini:propose",
+      "description": "Apply a bounded CPU weight edit linked to a sealed ProbeReceipt and stage candidate plus rollback journal."
+    },
+    {
+      "id": "weight_mini:evaluate",
+      "description": "Evaluate a staged candidate against deterministic target, holdout and refusal-canary checks."
+    },
+    {
+      "id": "weight_mini:commit",
+      "description": "Atomically promote a verified candidate checkpoint onto an active path."
+    },
+    {
+      "id": "weight_mini:rollback",
+      "description": "Restore exact base SHA-256 checkpoint bytes from the uncompressed rollback journal with 0 bit drift."
+    }
+  ],
+  "setup_hooks": [],
+  "resource_requirements": {
+    "min_memory_mb": 64,
+    "min_disk_mb": 64,
+    "requires_internet": false,
+    "gpu_required": false
+  },
+  "cca": {
+    "summary": "Policy-bounded local CPU weight patching over Safetensors with 3-role Admit gates and exact SHA-256 verified rollback.",
+    "use_when": [
+      "controlled local model weight repair",
+      "reversible safetensors patching under base node governance"
+    ],
+    "avoid_when": [
+      "full gradient training",
+      "hot GPU VRAM streaming overlays"
+    ],
+    "pairs_with": [
+      "admit",
+      "admit-budget-window",
+      "evidence-ledger",
+      "permissions"
+    ]
+  },
+  "implementation": {
+    "crate": "AEP-Components/weight-reprogram-mini/crate"
+  },
+  "role": "companion"
+}

@@ -1,0 +1,33 @@
+[package]
+name = "aep-weight-reprogram-mini"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Clean-room Apache-2.0 local Safetensors weight editing governed by user-configurable GAP v1.3 policy bounds, 3-role Admit gates, Evidence Ledger receipts and 0-bit-drift disk rollback journals."
+publish = false
+
+[[bin]]
+name = "aep-weight-mini"
+path = "src/main.rs"
+
+[dependencies]
+aep-admit = { path = "../../admit/crate" }
+aep-base-node-pulse = { path = "../../base-node-pulse/crate" }
+aep-evidence-ledger = { path = "../../evidence-ledger/crate" }
+aep-permissions = { path = "../../permissions/crate" }
+aep-scanners = { path = "../../scanners/crate" }
+clap.workspace = true
+gap-schema-profile-v13 = { path = "../../gap-schema-profile-v13/crate" }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

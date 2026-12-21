@@ -103,6 +103,7 @@ export const CRATE_LAYERS = {
   'aep-routines': 2,
   'aep-ucm': 2,
   'aep-unbound-field-close': 2,
+  'aep-weight-reprogram-mini': 2,
   'aep-x402-airlock': 2,
 
   // Layer 3: Base Node kernel, UCB airlock and CAW host
@@ -124,6 +125,7 @@ export const CRATE_LAYERS = {
   'aep-conformance': 4,
   'aep-end-to-end-run': 4,
   'aep-wasm-differential': 4,
+  'aep-weight-reprogram-mini-demo': 4,
 };
 
 const SKIP_DIRS = new Set([

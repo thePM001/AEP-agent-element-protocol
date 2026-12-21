@@ -1,0 +1,17 @@
+[package]
+name = "aep-weight-reprogram-mini-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-network, zero-GPU runnable example demonstrating AEP 2.9 Mini Weightspace Re-Programming end-to-end on a synthetic Safetensors model."
+publish = false
+
+[dependencies]
+aep-weight-reprogram-mini = { path = "../../../AEP-Components/weight-reprogram-mini/crate" }
+serde_json.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

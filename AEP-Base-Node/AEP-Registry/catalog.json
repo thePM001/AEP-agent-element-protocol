@@ -664,6 +664,17 @@
       "description": "Apache-2.0 external-safe Base Nodelet sideways MCP airlock (< 250 KiB wasm32-wasip2), FastMCP-style Rust macros, host-side @aep/nodelet TypeScript SDK, legacy MCP quarantine wrapper and aep-nodelet CLI with pre-sign static AI-safety auditing.",
       "manifest": "AEP-Base-Node/AEP-Registry/components/nodelet-ext.json",
       "role": "companion"
+    },
+    {
+      "id": "weight-reprogram-mini",
+      "name": "Mini Weightspace Re-Programming (aep-weight-reprogram-mini)",
+      "kind": "library",
+      "bundled": true,
+      "default_enabled": true,
+      "path": "AEP-Components/weight-reprogram-mini/",
+      "description": "Clean-room Apache-2.0 local Safetensors weight editing governed by user-configurable GAP v1.3 bounds, 3-role separation, sliding-window quotas, Evidence Ledger receipts and 0-bit-drift disk rollback journals.",
+      "manifest": "AEP-Base-Node/AEP-Registry/components/weight-reprogram-mini.json",
+      "role": "companion"
     }
   ]
 }
