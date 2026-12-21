@@ -25,6 +25,8 @@ jobs:
     name: Baseplate Linux test and reproducible archive
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: AEP-Baseplate/target
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -61,6 +63,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+    env:
+      CARGO_TARGET_DIR: AEP-Baseplate/target
     steps:
       - name: Preserve LF line endings on Windows checkout
         shell: pwsh
@@ -74,9 +78,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: |
-            AEP-Baseplate
-            AEP-Baseplate/shell
+          workspaces: AEP-Baseplate
 
       - name: Run full AEP-Baseplate test suite on Windows
         shell: pwsh
@@ -101,7 +103,7 @@ jobs:
             Write-Output "::error::win-cli-build failed: $Tail"
             exit $Rc
           }
-          & cargo build --release --manifest-path AEP-Baseplate/shell/Cargo.toml 2>&1 | Tee-Object -FilePath win-shell-build.log
+          & cargo build --release --manifest-path AEP-Baseplate/shell/Cargo.toml --bin baseplate-shell 2>&1 | Tee-Object -FilePath win-shell-build.log
           $Rc = $LASTEXITCODE
           if ($Rc -ne 0) {
             $Tail = (Get-Content win-shell-build.log -Tail 30) -join ' | '
@@ -120,8 +122,8 @@ jobs:
             }
             $env:PATH = "$NsisDir;$env:PATH"
           }
-          Copy-Item AEP-Baseplate/target/release/baseplate.exe AEP-Baseplate/installers/windows/baseplate.exe
-          Copy-Item AEP-Baseplate/shell/target/release/baseplate-shell.exe AEP-Baseplate/installers/windows/baseplate-shell.exe
+          Copy-Item -ErrorAction Stop AEP-Baseplate/target/release/baseplate.exe AEP-Baseplate/installers/windows/baseplate.exe
+          Copy-Item -ErrorAction Stop AEP-Baseplate/target/release/baseplate-shell.exe AEP-Baseplate/installers/windows/baseplate-shell.exe
           $RestrictedPair = ([string][char]56) + ([string][char]55)
           $Hash = ''
           for ($Attempt = 0; $Attempt -lt 32; $Attempt++) {
@@ -168,10 +170,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = 'Continue'
           $Tag = 'baseplate-windows-latest'
-          gh release view $Tag 2>$null
+          & gh release view $Tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $Tag --title 'AEP Baseplate Windows Setup' --notes 'Automated clean-Windows-verified build of AEP-Baseplate-Setup.exe.' dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows
+            & gh release create $Tag --title 'AEP Baseplate Windows Setup' --notes 'Automated clean-Windows-verified build of AEP-Baseplate-Setup.exe.' dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows 2>&1 | Tee-Object -FilePath win-release.log
+            $Rc = $LASTEXITCODE
           } else {
-            gh release upload $Tag --clobber dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows
+            & gh release upload $Tag --clobber dist-baseplate-windows/AEP-Baseplate-Setup.exe dist-baseplate-windows/SHA256SUMS.windows 2>&1 | Tee-Object -FilePath win-release.log
+            $Rc = $LASTEXITCODE
+          }
+          if ($Rc -ne 0) {
+            $Tail = (Get-Content win-release.log -Tail 25) -join ' | '
+            Write-Output "::error::gh release failed: $Tail"
+            exit $Rc
           }
