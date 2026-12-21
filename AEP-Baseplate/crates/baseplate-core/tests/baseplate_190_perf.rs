@@ -267,7 +267,6 @@ fn bp190_nodelet_status_direct_lookup_and_stdio_cache_invalidation() {
 
 #[test]
 fn bp190_live_node_probe_caches_within_ttl_and_caps_response() {
-    let _env_guard = probe_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
