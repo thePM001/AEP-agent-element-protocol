@@ -17,9 +17,11 @@
 pub mod aep;
 pub mod bridge;
 pub mod canvas;
+pub mod catalog;
 pub mod control;
 mod http;
 pub mod nodelet;
+mod official_key;
 pub mod pam;
 pub mod runspaces;
 pub mod shell_api;
@@ -43,6 +45,36 @@ pub const DEFAULT_LOG_TAIL_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const LOG_MIN_MAX_BYTES: u64 = 64;
 const LOG_LINE_MAX_BYTES: usize = 16 * 1024;
 const LOG_TAIL_CHUNK_BYTES: usize = 16 * 1024;
+
+/// Embedded official New Lisbon Agency ML-DSA-65 publisher public key (1,952 bytes).
+/// Auto-seeded into `<home>/trusted/` on every Baseplate start so official New Lisbon Agency
+/// `.nlab` bundles verify automatically without manual `.pub` key import (BASEPLATE-202).
+pub use official_key::OFFICIAL_PUBLISHER_PUB;
+/// Canonical 16-hex key ID of New Lisbon Agency's official ML-DSA-65 publisher key.
+pub const OFFICIAL_PUBLISHER_KEY_ID: &str = "245e15386ed29f18";
+/// Display publisher label for the built-in official New Lisbon Agency key.
+pub const OFFICIAL_PUBLISHER_NAME: &str = "New Lisbon Agency (Official Built-In)";
+
+/// Metadata for one trusted publisher key exposed to Settings and UI trust panels.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TrustedKeyDetail {
+    pub key_id: String,
+    pub publisher: String,
+    pub builtin: bool,
+}
+
+/// Return true when `key_id` matches the embedded official New Lisbon Agency publisher key.
+pub fn is_official_publisher_key_id(key_id: &str) -> bool {
+    key_id.eq_ignore_ascii_case(OFFICIAL_PUBLISHER_KEY_ID)
+}
+
+/// Decode the embedded official New Lisbon Agency ML-DSA-65 public verification key.
+pub fn official_publisher_key() -> TrustedKey {
+    let key = TrustedKey::from_bytes(&OFFICIAL_PUBLISHER_PUB)
+        .expect("embedded official New Lisbon Agency ML-DSA-65 public key must be valid");
+    debug_assert_eq!(key.key_id(), OFFICIAL_PUBLISHER_KEY_ID);
+    key
+}
 
 static LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -127,17 +159,37 @@ impl Home {
         Self::open(dir)
     }
 
-    /// Open or create a home folder.
+    /// Open or create a home folder, ensuring New Lisbon Agency's official ML-DSA-65
+    /// publisher key is trusted automatically on day zero (BASEPLATE-202).
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, CoreError> {
         let root = root.into();
         for dir in ["trusted", "apps", "cache", "logs"] {
             fs::create_dir_all(root.join(dir))?;
         }
-        Ok(Self {
+        let home = Self {
             root,
             log_max_bytes: DEFAULT_LOG_MAX_BYTES,
             log_max_rotated: DEFAULT_LOG_MAX_ROTATED,
-        })
+        };
+        home.ensure_official_key_trusted()?;
+        Ok(home)
+    }
+
+    /// Ensure the built-in official New Lisbon Agency ML-DSA-65 public key exists in `<home>/trusted/`.
+    pub fn ensure_official_key_trusted(&self) -> Result<(), CoreError> {
+        let key = official_publisher_key();
+        let expected_bytes = key.to_bytes();
+        let dest = self
+            .root
+            .join("trusted")
+            .join(format!("{OFFICIAL_PUBLISHER_KEY_ID}.pub"));
+        let already_matches = fs::read(&dest)
+            .map(|existing| existing == expected_bytes)
+            .unwrap_or(false);
+        if !already_matches {
+            write_atomic(&dest, &expected_bytes)?;
+        }
+        Ok(())
     }
 
     /// Override per-app log segment byte cap and retained rotated archive count.
@@ -203,7 +255,33 @@ impl Home {
                 keys.push(TrustedKey::from_bytes(&fs::read(&path)?)?);
             }
         }
+        keys.sort_by(|a, b| {
+            let a_off = is_official_publisher_key_id(&a.key_id());
+            let b_off = is_official_publisher_key_id(&b.key_id());
+            b_off.cmp(&a_off).then_with(|| a.key_id().cmp(&b.key_id()))
+        });
         Ok(keys)
+    }
+
+    /// Detailed metadata for every trusted publisher key, placing the built-in official key first.
+    pub fn trusted_details(&self) -> Result<Vec<TrustedKeyDetail>, CoreError> {
+        Ok(self
+            .trusted()?
+            .into_iter()
+            .map(|k| {
+                let id = k.key_id();
+                let builtin = is_official_publisher_key_id(&id);
+                TrustedKeyDetail {
+                    key_id: id,
+                    publisher: if builtin {
+                        OFFICIAL_PUBLISHER_NAME.to_string()
+                    } else {
+                        "Custom Third-Party Publisher".to_string()
+                    },
+                    builtin,
+                }
+            })
+            .collect())
     }
 
     /// Read and verify a bundle without adding it, for the Allow question.

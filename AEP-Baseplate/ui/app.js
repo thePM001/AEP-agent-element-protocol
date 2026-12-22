@@ -630,11 +630,12 @@ function isEditingMainInput() {
 
 async function refresh(expectedSeq = null, forceRender = false) {
   try {
-    const [apps, requests, canvas, chats] = await Promise.all([
+    const [apps, requests, canvas, chats, officialCatalog] = await Promise.all([
       api('GET', '/apps'),
       api('GET', '/requests'),
       api('GET', '/canvas/snapshot'),
       api('GET', '/chats'),
+      api('GET', '/catalog/official').catch(() => state.officialCatalog || null),
     ]);
     const now = performance.now();
     for (const app of apps) {
@@ -656,6 +657,7 @@ async function refresh(expectedSeq = null, forceRender = false) {
     state.requests = requests;
     state.canvas = canvas;
     state.chats = chats;
+    if (officialCatalog) state.officialCatalog = officialCatalog;
     if (!state.selectedWorkspaceId && canvas.workspaces && canvas.workspaces.length) {
       state.selectedWorkspaceId = canvas.workspaces[0].id;
     } else if (state.selectedWorkspaceId && !(canvas.workspaces || []).some((w) => w.id === state.selectedWorkspaceId)) {
@@ -1397,6 +1399,24 @@ async function trustKeyFile(file) {
     notice(`Trusted ML-DSA-65 publisher key ${keyLabel}`, 'success');
   } catch (e) {
     notice(e.message);
+  }
+}
+
+async function installOfficialCatalogApp(appId, appTitle) {
+  if (state.installingOfficialId) return;
+  state.installingOfficialId = appId;
+  render();
+  try {
+    await api('POST', '/catalog/official/stage', { id: appId });
+    state.installingOfficialId = null;
+    const opened = await loadPendingBundle();
+    if (!opened) {
+      notice(`Staged ${appTitle || appId} - open Allow screen to finish.`, 'success');
+    }
+  } catch (e) {
+    state.installingOfficialId = null;
+    notice(e.message || `Failed to fetch official app ${appTitle || appId}`);
+    render();
   }
 }
 
@@ -5892,6 +5912,41 @@ function home() {
     }
     extPanel.append(extList);
   }
+  const officialApps = Array.isArray(state.officialCatalog?.apps) ? state.officialCatalog.apps : [];
+  const officialPanel = h(
+    'div',
+    'nl-panel',
+    h(
+      'div',
+      'nl-panel-head',
+      h('span', 'nl-panel-title', `OFFICIAL NLA APPLICATIONS (${officialApps.length})`),
+      h('span', 'nl-chip accent', 'NEW LISBON AGENCY KEY BUILT-IN'),
+    ),
+  );
+  if (officialApps.length) {
+    const offBody = h('div', 'nl-panel-body');
+    for (const oa of officialApps) {
+      const isInstalled = Boolean(oa.installed) || appsOnly.some((a) => a.name.toLowerCase() === String(oa.id || '').toLowerCase());
+      const isBusy = state.installingOfficialId === oa.id;
+      offBody.append(
+        h(
+          'div',
+          'nl-grant-row',
+          h(
+            'div',
+            'nl-grant-copy',
+            h('span', 'nl-grant-title', `${oa.name} (V${oa.version})`),
+            h('span', 'nl-grant-code', `${oa.summary} Verified automatically via built-in New Lisbon Agency key.`),
+          ),
+          isInstalled
+            ? btn('Open App', 'line sm', () => go({ name: 'app', app: oa.id, tab: 'app' }), 'open_in_new')
+            : btn(isBusy ? 'Verifying...' : 'Install', 'y sm', () => installOfficialCatalogApp(oa.id, oa.name), 'download'),
+        ),
+      );
+    }
+    officialPanel.append(offBody);
+  }
+  page.append(officialPanel);
   page.append(extPanel);
 
   if (appRequests.length) {
@@ -5948,10 +6003,10 @@ function home() {
           h(
             'div',
             'nl-grant-copy',
-            h('span', 'nl-grant-title', `Publisher key trust (${trustedCount} trusted)`),
-            h('span', 'nl-grant-code', 'Import a .pub publisher key so signed applications pass pre-boot admission.'),
+            h('span', 'nl-grant-title', `Publisher key trust (${trustedCount} trusted - Official key built-in)`),
+            h('span', 'nl-grant-code', 'New Lisbon Agency apps are trusted automatically. Only import a .pub key for optional third-party .nlab publishers.'),
           ),
-          btn('Import .pub Key', 'line sm', () => pickKeyFile(), 'key'),
+          btn('Add Third-Party .pub Key', 'line sm', () => pickKeyFile(), 'key'),
         ),
         h(
           'div',
@@ -7831,14 +7886,18 @@ function buildNodeletPendingSection(nodeletNames) {
 }
 
 function buildTrustedKeysSection() {
+  const details = Array.isArray(state.settings?.trusted_details) ? state.settings.trusted_details : null;
   const keys = Array.isArray(state.settings?.trusted) ? state.settings.trusted : [];
+  const items = details && details.length
+    ? details
+    : keys.map((k) => ({ key_id: k, publisher: 'Trusted Publisher', builtin: false }));
   const body = h('div', 'nl-panel-body');
-  if (!keys.length) {
+  if (!items.length) {
     body.append(
       h(
         'div',
         'nl-empty-copy',
-        'No ML-DSA-65 publisher keys are trusted yet. Upload a .pub key file before adding a signed Base Nodelet .nlab bundle.',
+        'Official New Lisbon Agency apps are trusted automatically. Upload a third-party .pub key only when adding external custom .nlab publishers.',
       ),
     );
   } else {
@@ -7846,7 +7905,12 @@ function buildTrustedKeysSection() {
       h(
         'div',
         'nl-key-grid',
-        ...keys.map((k) => h('span', 'nl-key-pill', icon('key'), formatKeyId(k))),
+        ...items.map((item) => h(
+          'span',
+          item.builtin ? 'nl-key-pill accent' : 'nl-key-pill',
+          icon(item.builtin ? 'verified' : 'key'),
+          item.builtin ? `${formatKeyId(item.key_id)} - NEW LISBON AGENCY (BUILT-IN)` : formatKeyId(item.key_id),
+        )),
       ),
     );
   }
@@ -8217,7 +8281,7 @@ function nodeletsScreen() {
         h(
           'div',
           'nl-empty-copy',
-          'Trust an ML-DSA-65 publisher .pub key below, then add or drop a signed Base Nodelet .nlab bundle packaged with aep-nodelet pack-nlab. Outbound HTTPS hosts remain closed until you explicitly grant them.',
+          'Official New Lisbon Agency bundles are trusted out of the box. Add or drop any signed Base Nodelet .nlab bundle below, or import an optional third-party .pub key for external publishers. Outbound HTTPS hosts remain closed until you explicitly grant them.',
         ),
         h(
           'div',
@@ -10449,7 +10513,7 @@ document.addEventListener('keydown', (e) => {
     renderFloating();
   }
 });
-const [initSettings, initWasm, initRs, initLedger, initAm, initRoutines, initPairing] = await Promise.all([
+const [initSettings, initWasm, initRs, initLedger, initAm, initRoutines, initPairing, initOfficialCatalog] = await Promise.all([
   api('GET', '/settings').catch(() => null),
   api('GET', '/wasm-kernel').catch(() => null),
   api('GET', '/runspaces/entitlement').catch(() => null),
@@ -10457,6 +10521,7 @@ const [initSettings, initWasm, initRs, initLedger, initAm, initRoutines, initPai
   api('GET', '/agentmesh').catch(() => null),
   api('GET', '/routines').catch(() => null),
   api('GET', '/pairing/devices').catch(() => null),
+  api('GET', '/catalog/official').catch(() => null),
 ]);
 state.settings = initSettings;
 state.wasmKernel = initWasm;
@@ -10465,6 +10530,7 @@ state.ledger = initLedger;
 state.agentmesh = initAm;
 state.routines = initRoutines;
 state.pairing = initPairing;
+state.officialCatalog = initOfficialCatalog;
 if (state.view.name === 'nodelets' && state.view.nodelet) {
   state.nodeletHealth = await api('GET', `/nodelets/${encodeURIComponent(state.view.nodelet)}/health`).catch(() => null);
 }

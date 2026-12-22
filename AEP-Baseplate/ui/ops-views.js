@@ -1087,11 +1087,11 @@ const HELP_TOPICS = {
   home: {
     kicker: 'HELP / APPLICATIONS',
     title: 'Applications',
-    summary: 'Install and control standalone signed .nlab applications separately from mounted Base Nodelets.',
+    summary: 'Install official verified New Lisbon Agency applications with one click, connect external apps or add signed .nlab bundles.',
     actions: [
-      'Install a signed .nlab application bundle or trust a publisher .pub key.',
-      'Search and filter standalone applications by status.',
-      'Jump to Base Nodelets to manage mounted tool nodelets.',
+      'Click Install on Official NLA Applications - New Lisbon Agency signing key is trusted automatically.',
+      'Connect external REST, GraphQL, webhook or MCP applications without any .nlab or .pub files.',
+      'Optionally import a third-party .pub key only for custom external .nlab publishers.',
     ],
     prompt: 'Open base nodelets',
   },
@@ -1142,7 +1142,7 @@ const HELP_TOPICS = {
     actions: [
       'Toggle WASM Kernel Sandbox and Allow Unsigned Dev Bundles.',
       'Cycle Network Policy between INTERNET, PRIVATE and LOCAL.',
-      'Import ML-DSA-65 .pub keys and enable paused Validation Walls.',
+      'Verify built-in New Lisbon Agency publisher trust, optionally add third-party .pub keys and enable paused Validation Walls.',
       'Allow or deny pending capability requests.',
     ],
     prompt: 'Check local host resources',

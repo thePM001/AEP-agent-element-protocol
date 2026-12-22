@@ -437,7 +437,12 @@ fn run_trust(target: &str, public_key: Option<PathBuf>) -> Result<()> {
     match target {
         "list" => {
             for key in home.trusted()? {
-                println!("{}", key.key_id());
+                let id = key.key_id();
+                if baseplate_core::is_official_publisher_key_id(&id) {
+                    println!("{id}  [New Lisbon Agency - built-in official]");
+                } else {
+                    println!("{id}");
+                }
             }
             Ok(())
         }

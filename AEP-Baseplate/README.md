@@ -13,7 +13,7 @@ One local runtime that verifies, compiles ahead of time and hosts AEP 2.9 plus i
 - bundles/aep: AEP 2.9 packaged as a standalone signed .nlab WASM bundle enforcing all 15 default Validation Walls with sandboxed verdict logging and an obsidian-and-gold Verdict Console.
 - bundles/receipt-verifier: Second independent signed .nlab WASM bundle proving Baseplate co-hosts multiple isolated applications with pure-Rust FIPS 180-4 SHA-256 hash-chain verification and zero runtime edits.
 - shell: Tauri 2 desktop wrapper around baseplate-core, baseplate-service and ui.
-- installers: Linux verified installer (installers/linux/install.sh), Windows NSIS setup script (installers/windows/aep-baseplate.nsi creating Desktop icon and Start Menu shortcuts plus .nlab association) and macOS package manifests.
+- installers: Linux verified installer (installers/linux/install.sh) and Windows NSIS setup script (installers/windows/aep-baseplate.nsi creating Desktop icon and Start Menu shortcuts plus .nlab association).
 
 ## Build and Test
 
@@ -28,9 +28,11 @@ Build the release CLI binary and create a reproducible Linux archive plus SHA256
 
 ## Quickstart CLI
 
-    baseplate trust add publisher.pub
+Official New Lisbon Agency .nlab applications verify automatically using the built-in ML-DSA-65 publisher key (245e15386ed29f18) with zero manual .pub upload. Inside the local Baseplate interface, users install verified official applications with one click from the Applications catalog and connect external REST, GraphQL, webhook or MCP applications without .nlab or .pub files. Third-party .pub key import remains optional for custom external .nlab publishers.
+
+    baseplate trust list
     baseplate verify --walls 15
-    baseplate add aep.nlab --allow folder:data --allow port:18429
+    baseplate add aep-2.9.0.nlab --allow folder:data --allow port:18429
     baseplate egress allow api.example.com
     baseplate serve
 

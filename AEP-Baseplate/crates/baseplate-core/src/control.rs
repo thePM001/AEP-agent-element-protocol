@@ -708,17 +708,60 @@ fn route(sup: &Arc<Supervisor>, request: &Request, addr: SocketAddr, csrf_token:
             let lines = query.iter().find(|(k, _)| k == "lines").and_then(|(_, v)| v.parse().ok()).unwrap_or(100usize);
             Ok(json!({"lines": sup.home().log_tail(name, lines.min(2000))}))
         }
-        ("GET", ["settings"]) => sup.home().trusted().map(|keys| {
+        ("GET", ["settings"]) => sup.home().trusted_details().map(|details| {
+            let ids: Vec<String> = details.iter().map(|d| d.key_id.clone()).collect();
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "aep_version": "2.9.0",
-                "trusted": keys.iter().map(|k| k.key_id()).collect::<Vec<_>>(),
+                "trusted": ids,
+                "trusted_details": details,
+                "official_publisher_key_id": crate::OFFICIAL_PUBLISHER_KEY_ID,
             })
         }),
         ("POST", ["trust"]) => sup.home().trust(&request.body).map(|id| {
             sup.emit_change("settings");
             json!({"key_id": id})
         }),
+        // ---- BASEPLATE-202: Verified Official App Catalog (zero manual .pub upload)
+        ("GET", ["catalog", "official"]) => Ok(crate::catalog::official_catalog_json(sup.home())),
+        ("POST", ["catalog", "official", "stage"]) => {
+            let body: Value = match serde_json::from_slice(&request.body) {
+                Ok(v) => v,
+                Err(_) => return error(400, "the body is no JSON"),
+            };
+            let app_id = body["id"].as_str().unwrap_or("").trim();
+            if app_id.is_empty() {
+                return error(400, "missing official catalog app id");
+            }
+            let (app, bytes) = match crate::catalog::fetch_verified_official_bundle(app_id) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let msg = e.to_string();
+                    let status = if msg.contains("unknown official catalog app id") {
+                        404
+                    } else {
+                        403
+                    };
+                    return error(status, &msg);
+                }
+            };
+            let source = app.filename.to_string();
+            let size = bytes.len();
+            sup.stage_pending_bundle(bytes, source.clone()).map(|m| {
+                json!({
+                    "id": app.id,
+                    "name": m.name,
+                    "version": m.version,
+                    "publisher": m.publisher,
+                    "key_id": m.key_id,
+                    "size": size,
+                    "source": source,
+                    "verified_official": true,
+                    "asked": asked_items(&m.access).iter().map(|i| json!({"item": item_code(i), "label": i.to_string()})).collect::<Vec<_>>(),
+                    "nodelet": nodelet_json(m.nodelet.as_ref()),
+                })
+            })
+        }
         ("GET", ["runspaces", "entitlement"]) => {
             crate::runspaces::load_entitlement(sup.home()).map(|st| json!(st))
         }
