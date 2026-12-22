@@ -1,4 +1,4 @@
-// GAP-285-P10 CLI. Print leftover files and collect-all GAP paths.
+// CLI: print leftover files and collect-all GAP paths.
 
 use aep_policy_leftover_skins::{
     collect_all_gap_paths, discover_policy_system_dir, leftover_paths, run_gate,

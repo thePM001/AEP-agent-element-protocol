@@ -1,10 +1,10 @@
-// GAP-285-P15 tests of the instruction profile walls.
+// Tests of the instruction profile walls.
 
 mod tests {
     use crate::{
         compile_instruction_profile_walls, compile_policy_system_walls_from, policy_wall_id,
         scan_policy_loader_compiles_profile, scan_workspace_includes_gap_profile,
-        walk_to_workspace, PolicySystemCompileInput, TICKET_GAP285_P15,
+        walk_to_workspace, PolicySystemCompileInput, PROFILE_WALL_CONTRACT,
     };
     use aep_admit::admit_collect_all;
     use std::path::Path;
@@ -79,12 +79,12 @@ mod tests {
 
     #[test]
     fn ticket_const() {
-        must(TICKET_GAP285_P15 == "GAP-285-P15");
+        must(PROFILE_WALL_CONTRACT == "aep-policy-system-admit-v13");
     }
 
     #[test]
     fn empty_grants_deny_for_agent_action() {
-        let tmp = std::env::temp_dir().join("gap-285-p15-empty-grants");
+        let tmp = std::env::temp_dir().join("aep-profile-walls-empty-grants");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         std::fs::write(
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn agent_permission_star_allows_named_agent() {
-        let tmp = std::env::temp_dir().join("gap-285-p15-star");
+        let tmp = std::env::temp_dir().join("aep-profile-walls-star");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         std::fs::write(tmp.join("reference/writing.gap"), writing_gap_star()).expect("w");
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn wrap_bound_profile_does_not_close_unbound_wrap() {
-        let tmp = std::env::temp_dir().join("gap-285-p15-wrap-bound");
+        let tmp = std::env::temp_dir().join("aep-profile-walls-wrap-bound");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         std::fs::write(tmp.join("reference/writing.gap"), writing_gap_star()).expect("w");
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn writing_and_security_stay_always_on_with_profile_walls() {
-        let tmp = std::env::temp_dir().join("gap-285-p15-always-on");
+        let tmp = std::env::temp_dir().join("aep-profile-walls-always-on");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         std::fs::write(tmp.join("reference/writing.gap"), writing_gap_star()).expect("w");
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn prefix_still_binds_other_walls() {
-        let tmp = std::env::temp_dir().join("gap-285-p15-prefix");
+        let tmp = std::env::temp_dir().join("aep-profile-walls-prefix");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         std::fs::write(tmp.join("reference/writing.gap"), writing_gap_star()).expect("w");

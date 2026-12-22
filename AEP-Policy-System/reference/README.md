@@ -13,7 +13,7 @@ Loaded as live Admit walls on the kernel collect-all pass.
 GAP is the only authoring form that reaches the Admit layer. The loader reads
 GAP only, so a file in another form is refused instead of loaded.
 
-Leftover yaml and rego files sit beside this directory and are not live Admit skins. Collect-all loads only GAP reference docs under AEP-Policy-System/reference. Operators use the reference GAP files from GAP-285-P6. See AEP-Policy-System/leftover.gap.
+Leftover yaml and rego files sit beside this directory and are not live Admit skins. Collect-all loads only GAP reference docs under AEP-Policy-System/reference. Operators use the reference GAP files under AEP-Policy-System/reference.
 
 
 ## Usage

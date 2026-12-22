@@ -1,14 +1,15 @@
-// GAP-285-P10 leftover yaml and rego files are not live Admit skins.
+// Leftover yaml and rego files are not live Admit skins.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const TICKET: &str = "GAP-285-P10";
+pub const TICKET: &str = "policy-leftover-skins";
 pub const LEFTOVER_NAMING: &str =
     "Leftover yaml and rego files sit beside live GAP reference docs and are not live Admit skins.";
 pub const COLLECT_ALL_ONLY_GAP: &str =
     "Collect-all loads only GAP reference docs under AEP-Policy-System/reference.";
-pub const P6_POINTER: &str = "Operators use the reference GAP files from GAP-285-P6.";
+pub const P6_POINTER: &str =
+    "Operators use the reference GAP files under AEP-Policy-System/reference.";
 
 pub const LEFTOVER_FILES: &[&str] = &[
     "aep-builder.policy.yaml",
@@ -205,7 +206,7 @@ pub fn scan_p6_pointer() -> Result<String, String> {
         i = i.saturating_add(1);
     }
     Ok(String::from(
-        "ok operators use the reference GAP files from GAP-285-P6",
+        "ok operators use the reference GAP files under AEP-Policy-System/reference",
     ))
 }
 
@@ -334,6 +335,6 @@ mod tests {
     fn naming_text_is_connected_prose() {
         assert!(names_leftover_not_admit(LEFTOVER_NAMING));
         assert!(COLLECT_ALL_ONLY_GAP.contains("Collect-all"));
-        assert!(P6_POINTER.contains("GAP-285-P6"));
+        assert!(P6_POINTER.contains("AEP-Policy-System/reference"));
     }
 }

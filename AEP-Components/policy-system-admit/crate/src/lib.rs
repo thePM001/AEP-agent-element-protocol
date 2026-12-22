@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const TICKET_GAP285_P15: &str = "GAP-285-P15";
+pub const PROFILE_WALL_CONTRACT: &str = "aep-policy-system-admit-v13";
 pub const WALL_SYSTEM_LOADED: &str = "policy:system:loaded";
 pub const WALL_SYSTEM_PARSED: &str = "policy:system:parsed";
 /// Closed when the instruction profile walls cannot be compiled because the GAP source does not parse.
@@ -817,7 +817,7 @@ fn gap_profile_binds(gap: &LoadedGap, input: &PolicySystemCompileInput) -> bool 
 mod profile_guards;
 pub use profile_guards::*;
 
-/// GAP-285-P15. The agent permission wall from the instruction object.
+/// The agent permission wall from the instruction object.
 pub fn compile_instruction_profile_walls(
     source: &str,
     input: &PolicySystemCompileInput,
@@ -1132,7 +1132,7 @@ mod tests {
 
     #[test]
     fn ticket_id() {
-        must(TICKET_GAP285_P15 == "GAP-285-P15");
+        must(PROFILE_WALL_CONTRACT == "aep-policy-system-admit-v13");
     }
 
     #[test]
@@ -1149,7 +1149,7 @@ mod tests {
 
     #[test]
     fn file_sourced_writing_closes_on_em_dash() {
-        let tmp = std::env::temp_dir().join("aep28-env-056-writing");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-writing");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let input = PolicySystemCompileInput {
@@ -1164,7 +1164,7 @@ mod tests {
 
     #[test]
     fn file_sourced_writing_closes_on_oxford_and_double_hyphen() {
-        let tmp = std::env::temp_dir().join("aep28-env-056-oxford");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-oxford");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let mut input = PolicySystemCompileInput {
@@ -1189,7 +1189,7 @@ mod tests {
 
     #[test]
     fn clean_ping_allows_always_on_gaps() {
-        let tmp = std::env::temp_dir().join("aep28-env-056-clean");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-clean");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let input = PolicySystemCompileInput::default();
@@ -1215,7 +1215,7 @@ mod tests {
 
     #[test]
     fn mta_url_closes_network_wall() {
-        let tmp = std::env::temp_dir().join("aep28-env-067-mta");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-mta");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let stem = super::join_parts(&["network-egress-no-", "smt", "p"]);
@@ -1242,7 +1242,7 @@ mod tests {
 
     #[test]
     fn plain_ping_wire_closes_lattice_wall() {
-        let tmp = std::env::temp_dir().join("aep28-env-067-wire");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-wire");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         std::fs::write(
@@ -1268,7 +1268,7 @@ mod tests {
 
     #[test]
     fn deployment_guard_skips_until_attempt() {
-        let tmp = std::env::temp_dir().join("aep28-env-056-deploy");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-deploy");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let input = PolicySystemCompileInput::default();
@@ -1314,7 +1314,7 @@ mod tests {
 
     #[test]
     fn lrp_evaluates_only_when_enabled() {
-        let tmp = std::env::temp_dir().join("aep28-env-056-lrp");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-lrp");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let off = PolicySystemCompileInput {
@@ -1338,7 +1338,7 @@ mod tests {
 
     #[test]
     fn pii_always_on_from_security_gap() {
-        let tmp = std::env::temp_dir().join("aep28-env-056-pii");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-pii");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let input = PolicySystemCompileInput {
@@ -1536,7 +1536,7 @@ mod tests {
 
     #[test]
     fn writing_and_security_evaluate_on_every_action_path() {
-        let tmp = std::env::temp_dir().join("aep28-env-067-always-on");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-always-on");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let mut input = PolicySystemCompileInput {
@@ -1563,7 +1563,7 @@ mod tests {
 
     #[test]
     fn finance_wrap_gap_does_not_close_inventory_wrap_ping() {
-        let tmp = std::env::temp_dir().join("aep28-env-067-finance-inventory");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-finance-inventory");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let stem = super::join_parts(&["network-egress-no-", "smt", "p"]);
@@ -1589,7 +1589,7 @@ mod tests {
 
     #[test]
     fn empty_wrap_non_always_on_does_not_fold() {
-        let tmp = std::env::temp_dir().join("aep28-env-067-empty-wrap");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-empty-wrap");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let input = PolicySystemCompileInput {
@@ -1615,7 +1615,7 @@ mod tests {
 
     #[test]
     fn action_path_prefix_binds_without_wrap() {
-        let tmp = std::env::temp_dir().join("aep28-env-067-prefix");
+        let tmp = std::env::temp_dir().join("aep-policy-admit-prefix");
         let _ = std::fs::remove_dir_all(&tmp);
         write_tree(&tmp);
         let stem = super::join_parts(&["network-egress-no-", "smt", "p"]);

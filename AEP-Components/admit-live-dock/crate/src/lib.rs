@@ -835,7 +835,7 @@ mod tests {
 
     #[test]
     fn unused_gate_fails_unknown_admit_member() {
-        let tmp = std::env::temp_dir().join("aep28-env-032-unknown-admit");
+        let tmp = std::env::temp_dir().join("aep-live-dock-unknown-admit");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("AEP-Components/admit/crate")).expect("mkdir");
         fs::write(
@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn unused_gate_fails_wall_not_on_live_dock() {
-        let tmp = std::env::temp_dir().join("aep28-env-032-missing-dep");
+        let tmp = std::env::temp_dir().join("aep-live-dock-missing-dep");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("AEP-Components/admit/crate")).expect("mkdir");
         fs::create_dir_all(tmp.join("AEP-Components/admit-writing-walls/crate")).expect("mkdir");
