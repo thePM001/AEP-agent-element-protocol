@@ -7,6 +7,8 @@
 //!    signed bundle into `baseplate-core` and opening the window directly on `/#/allow`.
 //! 4. Present the system tray menu with every app and its state, NLA Baseplate and Quit.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -117,8 +119,43 @@ fn build_tray_menu(app: &AppHandle, supervisor: &Supervisor) -> tauri::Result<Me
     Ok(menu)
 }
 
+fn shell_log_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|d| d.join("NLA Baseplate").join("shell-startup.log"))
+    }
+    #[cfg(not(windows))]
+    {
+        resolve_user_home().map(|d| {
+            d.join(".local")
+                .join("share")
+                .join("aep-baseplate")
+                .join("shell-startup.log")
+        })
+    }
+}
+
+fn append_shell_log(msg: &str) {
+    let Some(path) = shell_log_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 /// Launch the NLA Baseplate Tauri 2 shell.
 pub fn run() {
+    std::panic::set_hook(Box::new(|info| {
+        append_shell_log(&format!("panic: {info}"));
+    }));
+    append_shell_log("shell starting");
+
     let args: Vec<String> = std::env::args().collect();
     let initial_bundle = parse_open_bundle_arg(&args);
     let initial_url = parse_open_url_arg(&args);
@@ -134,6 +171,7 @@ pub fn run() {
         }
         Err(_) => (None, format!("http://{DEFAULT_ADDR}")),
     };
+    append_shell_log(&format!("control ready: {control_url}"));
 
     sync_app_shortcuts(&supervisor, &control_url);
 
@@ -167,30 +205,44 @@ pub fn run() {
         .manage(state)
         .setup(move |app| {
             let handle = app.handle().clone();
-            let tray_menu = build_tray_menu(&handle, &supervisor)?;
-            let nav_base = control_url.clone();
-            let mut tray_builder = TrayIconBuilder::new()
-                .menu(&tray_menu)
-                .on_menu_event(move |app, event| {
-                    let id = event.id().as_ref();
-                    if id == "quit" {
-                        app.exit(0);
-                    } else if id == "open-baseplate" {
-                        navigate_main(app, &nav_base);
-                    } else if let Some(name) = id.strip_prefix("app:") {
-                        let url = format!("{}/#/app/{name}", nav_base.trim_end_matches('/'));
-                        navigate_main(app, &url);
+            match build_tray_menu(&handle, &supervisor) {
+                Ok(tray_menu) => {
+                    let nav_base = control_url.clone();
+                    let mut tray_builder =
+                        TrayIconBuilder::new()
+                            .menu(&tray_menu)
+                            .on_menu_event(move |app, event| {
+                                let id = event.id().as_ref();
+                                if id == "quit" {
+                                    app.exit(0);
+                                } else if id == "open-baseplate" {
+                                    navigate_main(app, &nav_base);
+                                } else if let Some(name) = id.strip_prefix("app:") {
+                                    let url =
+                                        format!("{}/#/app/{name}", nav_base.trim_end_matches('/'));
+                                    navigate_main(app, &url);
+                                }
+                            });
+                    if let Some(icon) = app.default_window_icon().cloned() {
+                        tray_builder = tray_builder.icon(icon);
                     }
-                });
-            if let Some(icon) = app.default_window_icon().cloned() {
-                tray_builder = tray_builder.icon(icon);
+                    if let Err(err) = tray_builder.build(app) {
+                        append_shell_log(&format!("tray icon skipped: {err}"));
+                    }
+                }
+                Err(err) => {
+                    append_shell_log(&format!("tray menu skipped: {err}"));
+                }
             }
-            let _tray = tray_builder.build(app)?;
             navigate_main(&handle, &start_url);
+            append_shell_log("setup complete");
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("building NLA Baseplate shell");
+        .unwrap_or_else(|err| {
+            append_shell_log(&format!("tauri build error: {err}"));
+            panic!("building NLA Baseplate shell: {err}");
+        });
 
     app.run(|app_handle, event| {
         #[cfg(target_os = "macos")]

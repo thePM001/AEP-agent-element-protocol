@@ -79,6 +79,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: AEP-Baseplate
+          save-if: "true"
 
       - name: Run full AEP-Baseplate test suite on Windows
         shell: pwsh
@@ -148,27 +149,39 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $ExeInfo = Resolve-Path dist-baseplate-windows/AEP-Baseplate-Setup.exe
+          $ExitCode = 0
           try {
+            $ExeInfo = Resolve-Path dist-baseplate-windows/AEP-Baseplate-Setup.exe
             $InstProc = Start-Process -FilePath $ExeInfo.Path -ArgumentList '/S' -PassThru
             if (-not $InstProc.WaitForExit(90000)) {
               $Running = (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'baseplate|powershell|msedgewebview' } | ForEach-Object { "$($_.ProcessName):$($_.Id)" }) -join ', '
               & taskkill.exe /F /T /PID $InstProc.Id 2>$null | Out-Null
-              Write-Output "::error::installer timed out after 90s; processes=[$Running]"
-              exit 124
+              Write-Host "::error::installer timed out after 90s; processes=[$Running]"
+              $ExitCode = 124
+            } else {
+              $InstProc.Refresh()
+              $InstExit = $InstProc.ExitCode
+              if ($null -ne $InstExit -and $InstExit -ne 0) {
+                Write-Host "::error::installer exited with code $InstExit"
+                $ExitCode = $InstExit
+              } else {
+                Start-Sleep -Seconds 3
+                $OutLines = & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File AEP-Baseplate/installers/windows/verify-windows-install.ps1 2>&1
+                $Rc = $LASTEXITCODE
+                $OutLines | Out-String | Write-Host
+                if ($Rc -ne 0) {
+                  $Clean = (($OutLines | ForEach-Object { "$_" -replace '\x1b\[[0-9;]*[a-zA-Z]', '' -replace '[\r\n]+', ' ' }) -join ' | ').Trim()
+                  $ShellLog = Join-Path $env:LOCALAPPDATA 'NLA Baseplate\shell-startup.log'
+                  $LogNote = if (Test-Path $ShellLog) { ' || shell-log: ' + (((Get-Content $ShellLog -Tail 15) -join ' | ') -replace '[\r\n]+', ' ') } else { ' || shell-log: none' }
+                  Write-Host "::error::win-verify rc=$Rc :: $Clean$LogNote"
+                  $ExitCode = $Rc
+                }
+              }
             }
-            if ($InstProc.ExitCode -ne 0) {
-              Write-Output "::error::installer exited with code $($InstProc.ExitCode)"
-              exit $InstProc.ExitCode
-            }
-            Start-Sleep -Seconds 3
-            & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File AEP-Baseplate/installers/windows/verify-windows-install.ps1 2>&1 | Tee-Object -FilePath win-verify.log
-            $Rc = $LASTEXITCODE
-            if ($Rc -ne 0) {
-              $Tail = (Get-Content win-verify.log -Tail 30) -join ' | '
-              Write-Output "::error::win-verify failed: $Tail"
-              exit $Rc
-            }
+          } catch {
+            $ErrMsg = ("$_" -replace '\x1b\[[0-9;]*[a-zA-Z]', '' -replace '[\r\n]+', ' ').Trim()
+            Write-Host "::error::step9 exception: $ErrMsg"
+            $ExitCode = 1
           } finally {
             & taskkill.exe /F /T /IM baseplate-shell.exe 2>$null | Out-Null
             & taskkill.exe /F /T /IM msedgewebview2.exe 2>$null | Out-Null
@@ -177,6 +190,7 @@ jobs:
             Stop-Process -Name 'msedgewebview2' -Force -ErrorAction SilentlyContinue
             Stop-Process -Name 'baseplate' -Force -ErrorAction SilentlyContinue
           }
+          exit $ExitCode
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -89,7 +89,7 @@ Section "Install"
 
   ; 5. Open NLA Baseplate automatically after install (unless /NOSTART was passed)
   StrCmp $NO_AUTO_START "1" +2 0
-    ExecShell "open" "$INSTDIR\baseplate-shell.exe"
+    Exec "$INSTDIR\baseplate-shell.exe"
 SectionEnd
 
 Section "Uninstall"
