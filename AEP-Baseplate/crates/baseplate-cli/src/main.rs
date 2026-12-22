@@ -151,19 +151,11 @@ enum Command {
 #[derive(Subcommand)]
 enum EgressAction {
     /// Grant one declared outbound HTTPS host to an installed bundle after SSRF validation.
-    Allow {
-        bundle: String,
-        host: String,
-    },
+    Allow { bundle: String, host: String },
     /// Revoke a granted outbound HTTPS host from an installed bundle.
-    Revoke {
-        bundle: String,
-        host: String,
-    },
+    Revoke { bundle: String, host: String },
     /// List granted outbound HTTPS hosts for an installed bundle.
-    List {
-        bundle: String,
-    },
+    List { bundle: String },
 }
 
 #[derive(Subcommand)]
@@ -450,8 +442,9 @@ fn run_trust(target: &str, public_key: Option<PathBuf>) -> Result<()> {
             Ok(())
         }
         "add" => {
-            let key_path =
-                public_key.context("missing publisher public key path: usage `baseplate trust add <key.pub>`")?;
+            let key_path = public_key.context(
+                "missing publisher public key path: usage `baseplate trust add <key.pub>`",
+            )?;
             let bytes = std::fs::read(&key_path)
                 .with_context(|| format!("reading {}", key_path.display()))?;
             let id = home.trust(&bytes)?;

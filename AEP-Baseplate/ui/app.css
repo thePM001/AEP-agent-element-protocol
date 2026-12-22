@@ -3010,6 +3010,97 @@ textarea:focus {
   background: #0a0a0a;
   border: 1px solid var(--border-card);
 }
+/* ---- BASEPLATE-200: Connect AEP System Bridge Panel ---- */
+.bp-bridge-panel {
+  border-color: rgba(248, 229, 109, 0.36);
+}
+.bp-bridge-status {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #FFFFFF;
+  margin-bottom: 12px;
+}
+.bp-bridge-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  padding: 3px 8px;
+  border: 1px solid currentColor;
+  text-transform: uppercase;
+}
+.bp-bridge-pill.live {
+  color: #22C55E;
+}
+.bp-bridge-pill.standalone {
+  color: #F8E56D;
+}
+.bp-bridge-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.bp-bridge-tab {
+  background: #0a0a0a;
+  color: #FFFFFF;
+  border: 1px solid var(--border-card);
+  padding: 7px 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+.bp-bridge-tab.active {
+  background: #F8E56D;
+  color: #000000;
+  border-color: #F8E56D;
+  font-weight: 700;
+}
+.bp-bridge-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bp-bridge-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #FFFFFF;
+  cursor: pointer;
+}
+.bp-bridge-help {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: #F0F0F0;
+  padding: 10px 12px;
+  background: #08080c;
+  border-left: 2px solid #F8E56D;
+}
+.bp-bridge-result {
+  margin-top: 12px;
+  padding: 10px 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  border: 1px solid var(--border-card);
+}
+.bp-bridge-result.ok {
+  color: #22C55E;
+  border-color: #22C55E;
+  background: rgba(34, 197, 94, 0.08);
+}
+.bp-bridge-result.err {
+  color: #FF6B6B;
+  border-color: #FF6B6B;
+  background: rgba(255, 107, 107, 0.08);
+}
+.bn-bridge-live,
+.bp-bridge-live-btn {
+  border-color: #22C55E !important;
+  color: #22C55E !important;
+}
 .bn-focus-did-meta {
   display: flex;
   align-items: center;

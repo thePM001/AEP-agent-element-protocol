@@ -14,10 +14,16 @@ sha2.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 ml-dsa.workspace = true
+zeroize.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
+webpki-roots.workspace = true
 wasmtime.workspace = true
 baseplate-bundle.workspace = true
 baseplate-caps.workspace = true
 baseplate-service.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tempfile.workspace = true

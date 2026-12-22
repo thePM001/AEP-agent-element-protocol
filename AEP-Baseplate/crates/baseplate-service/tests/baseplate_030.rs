@@ -336,14 +336,29 @@ fn signed_self_update_handles_sequential_upgrades_and_rename_aside_backup() {
     let target = "x86_64-pc-windows-msvc";
 
     let v2 = b"MZ-baseplate-0.2.0";
-    let m2 = UpdateManifest::for_payload("0.2.0", target, "New Lisbon Agency", key.public().key_id(), v2);
+    let m2 = UpdateManifest::for_payload(
+        "0.2.0",
+        target,
+        "New Lisbon Agency",
+        key.public().key_id(),
+        v2,
+    );
     let a2 = pack_update(&m2, v2, &key).unwrap();
     let r2 = apply_verified_update(&a2, &trusted, "0.1.0", target, &bin_path).unwrap();
     assert_eq!(fs::read(&bin_path).unwrap(), v2);
-    assert_eq!(fs::read(r2.backup_path.as_ref().unwrap()).unwrap(), b"MZ-baseplate-0.1.0");
+    assert_eq!(
+        fs::read(r2.backup_path.as_ref().unwrap()).unwrap(),
+        b"MZ-baseplate-0.1.0"
+    );
 
     let v3 = b"MZ-baseplate-0.3.0";
-    let m3 = UpdateManifest::for_payload("0.3.0", target, "New Lisbon Agency", key.public().key_id(), v3);
+    let m3 = UpdateManifest::for_payload(
+        "0.3.0",
+        target,
+        "New Lisbon Agency",
+        key.public().key_id(),
+        v3,
+    );
     let a3 = pack_update(&m3, v3, &key).unwrap();
     let r3 = apply_verified_update(&a3, &trusted, "0.2.0", target, &bin_path).unwrap();
     assert_eq!(fs::read(&bin_path).unwrap(), v3);
@@ -360,8 +375,16 @@ fn shell_icons_and_tauri_bundle_icon_config_are_valid_binary_assets() {
         .expect("bundle.icon array in shell/tauri.conf.json");
     assert!(icons.len() >= 3);
 
-    for rel in ["icons/32x32.png", "icons/128x128.png", "icons/icon.png", "icons/icon.ico"] {
-        assert!(icons.iter().any(|v| v.as_str() == Some(rel)), "missing {rel}");
+    for rel in [
+        "icons/32x32.png",
+        "icons/128x128.png",
+        "icons/icon.png",
+        "icons/icon.ico",
+    ] {
+        assert!(
+            icons.iter().any(|v| v.as_str() == Some(rel)),
+            "missing {rel}"
+        );
         if rel.ends_with(".png") {
             let full = root.join("shell").join(rel);
             let bytes = fs::read(&full).unwrap();
@@ -393,7 +416,8 @@ fn verify_windows_nsi_refuses_missing_silent_icon_version_or_path_entries() {
 #[test]
 fn windows_verify_ps1_checks_uninstall_shortcuts_assoc_service_path_and_autostart() {
     let root = repo_root();
-    let ps1 = fs::read_to_string(root.join("installers/windows/verify-windows-install.ps1")).unwrap();
+    let ps1 =
+        fs::read_to_string(root.join("installers/windows/verify-windows-install.ps1")).unwrap();
     for needle in [
         "UninstallString",
         "DisplayIcon",
@@ -414,12 +438,25 @@ fn build_windows_release_script_validates_syntax_and_refuses_non_pe_binaries() {
     use std::process::Command;
     let root = repo_root();
     let script = root.join("tools/build-windows-release.sh");
-    assert!(Command::new("bash").arg("-n").arg(&script).output().unwrap().status.success());
+    assert!(Command::new("bash")
+        .arg("-n")
+        .arg(&script)
+        .output()
+        .unwrap()
+        .status
+        .success());
 
     let dir = tempdir().unwrap();
     let bad_bin = dir.path().join("not-a-pe.exe");
     fs::write(&bad_bin, b"\x7fELFnot-windows-pe").unwrap();
-    assert!(!Command::new("bash").arg(&script).arg("--verify-pe").arg(&bad_bin).output().unwrap().status.success());
+    assert!(!Command::new("bash")
+        .arg(&script)
+        .arg("--verify-pe")
+        .arg(&bad_bin)
+        .output()
+        .unwrap()
+        .status
+        .success());
 
     let mut good_pe = vec![0u8; 128];
     good_pe[0] = b'M';
@@ -429,5 +466,12 @@ fn build_windows_release_script_validates_syntax_and_refuses_non_pe_binaries() {
     good_pe[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
     let good_bin = dir.path().join("valid-amd64.exe");
     fs::write(&good_bin, &good_pe).unwrap();
-    assert!(Command::new("bash").arg(&script).arg("--verify-pe").arg(&good_bin).output().unwrap().status.success());
+    assert!(Command::new("bash")
+        .arg(&script)
+        .arg("--verify-pe")
+        .arg(&good_bin)
+        .output()
+        .unwrap()
+        .status
+        .success());
 }

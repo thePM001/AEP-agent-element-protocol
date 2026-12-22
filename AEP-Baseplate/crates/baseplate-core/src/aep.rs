@@ -172,6 +172,7 @@ pub const WIDGETS: &[Widget] = &[
     w("BP-WS-00007", "view", "workspace-component-view", "BP-MN-00001", 20, false, "page", "active paused", "Full-viewport Workspace component editor and action page opened from interior canvas cards."),
     w("BP-HL-00001", "view", "system-health-view", "BP-MN-00001", 20, false, "page", "nominal warning critical verified", "Full-viewport System Health diagnostics and ambient mood control page."),
     w("BP-BN-00003", "view", "base-node-focus-view", "BP-MN-00001", 20, false, "page", "shown", "Single-element focused window for the Base Node card."),
+    w("BP-BN-00004", "panel", "aep-bridge-panel", "BP-BN-00003", 21, false, "panel", "connected standalone", "Connect AEP System panel configuring local loopback or verified TLS remote AEP Base Node bridge."),
     w("BP-WS-00008", "view", "workspace-focus-view", "BP-MN-00001", 20, false, "page", "shown", "Single-element focused window for a clicked Workspace card."),
     w("BP-EX-00001", "view", "execution-focus-view", "BP-MN-00001", 20, false, "page", "running idle", "Single-element focused window for a clicked CAW or COSHELL execution cell."),
     w("BP-ED-00001", "view", "ede-focus-view", "BP-MN-00001", 20, false, "page", "verified ready", "Single-element focused window for a clicked EDE pipeline."),
@@ -576,13 +577,25 @@ mod scenegraph_export_tests {
             }
         }
         let needles: Vec<String> = vec![
-            String::from_utf8(vec![110, 108, 97, 45, 115, 101, 114, 118, 101, 114, 45, 48, 48, 49]).unwrap(),
+            String::from_utf8(vec![
+                110, 108, 97, 45, 115, 101, 114, 118, 101, 114, 45, 48, 48, 49,
+            ])
+            .unwrap(),
             "thepm001".to_string(),
-            String::from_utf8(vec![102, 111, 114, 103, 101, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110]).unwrap(),
-            String::from_utf8(vec![110, 108, 97, 45, 104, 97, 110, 103, 97, 114, 115, 121, 115, 116, 101, 109]).unwrap(),
+            String::from_utf8(vec![
+                102, 111, 114, 103, 101, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110,
+            ])
+            .unwrap(),
+            String::from_utf8(vec![
+                110, 108, 97, 45, 104, 97, 110, 103, 97, 114, 115, 121, 115, 116, 101, 109,
+            ])
+            .unwrap(),
             "hubspot".to_string(),
             "api.hubapi.com".to_string(),
-            String::from_utf8(vec![47, 118, 97, 114, 47, 108, 105, 98, 47, 110, 108, 97, 47, 101, 100, 101]).unwrap(),
+            String::from_utf8(vec![
+                47, 118, 97, 114, 47, 108, 105, 98, 47, 110, 108, 97, 47, 101, 100, 101,
+            ])
+            .unwrap(),
             "ebe26a58".to_string(),
             concat!("sk-", "proj-").to_string(),
             concat!("gh", "p_").to_string(),

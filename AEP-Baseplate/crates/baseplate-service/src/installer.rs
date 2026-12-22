@@ -50,14 +50,8 @@ pub fn verify_windows_nsi(script: &str) -> Result<(), Vec<String>> {
             "VIProductVersion",
             "missing PE version metadata (VIProductVersion)",
         ),
-        (
-            "Environment",
-            "missing HKCU Environment Path registration",
-        ),
-        (
-            "Icon ",
-            "missing Windows setup EXE Icon directive",
-        ),
+        ("Environment", "missing HKCU Environment Path registration"),
+        ("Icon ", "missing Windows setup EXE Icon directive"),
     ];
     let mut missing = match collect_missing(script, required) {
         Ok(()) => Vec::new(),

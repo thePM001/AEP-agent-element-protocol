@@ -84,6 +84,9 @@ const state = {
   nodeletResult: null,
   nodeletEgressResult: null,
   nodeletBusy: false,
+  bridgeDraft: null,
+  bridgeTestResult: null,
+  bridgeBusy: false,
   requests: [],
   settings: null,
   runspaces: null,
@@ -2600,6 +2603,20 @@ function buildBaseNodeCard(bn, wiredWallIds = null, compact = false) {
     wallsGrid.append(addTile);
   }
 
+  const liveBridge = state.canvas?.live_bridge || {};
+  const bridgeBtn = h(
+    'button',
+    liveBridge.ebn_connected ? 'bn-edit-btn bn-bridge-live' : 'bn-edit-btn',
+    liveBridge.ebn_connected ? 'AEP LIVE' : 'CONNECT AEP',
+  );
+  bridgeBtn.type = 'button';
+  bridgeBtn.setAttribute('title', 'Connect local or remote AEP Base Node');
+  on(bridgeBtn, 'click', (e) => {
+    e.stopPropagation();
+    sfx.click();
+    go({ name: 'base_node' });
+  });
+
   const editBtn = h('button', 'bn-edit-btn', t('edit'));
   editBtn.type = 'button';
   editBtn.setAttribute('title', 'Open Base Node and Validation Walls');
@@ -2621,7 +2638,7 @@ function buildBaseNodeCard(bn, wiredWallIds = null, compact = false) {
       'div',
       'bn-top',
       h('div', 'bn-title-wrap', h('span', 'bn-title', t('base_node'))),
-      h('div', 'bn-top-right', numOut(`${bn.pulse_ms || 1000} ms`), editBtn),
+      h('div', 'bn-top-right', bridgeBtn, numOut(`${bn.pulse_ms || 1000} ms`), editBtn),
     ),
     h(
       'div',
@@ -7246,6 +7263,7 @@ function settingsScreen() {
     const wasmOn = Boolean(wk.enabled);
     const ver = state.settings?.version || '1.0.0';
 
+    const liveBridge = state.canvas?.live_bridge || {};
     const nodeCard = h(
       'div',
       'bp-list-card',
@@ -7254,6 +7272,23 @@ function settingsScreen() {
         'bp-list-row',
         h('div', null, h('div', 'bp-row-title', t('base_node_id')), h('div', 'bp-row-sub', `Baseplate v${ver} - AEP 2.9 / 3.0 governed host`)),
         numOut(did),
+      ),
+      h(
+        'div',
+        'bp-list-row',
+        h(
+          'div',
+          null,
+          h('div', 'bp-row-title', 'AEP System Connection'),
+          h(
+            'div',
+            'bp-row-sub',
+            liveBridge.ebn_connected
+              ? `Connected to ${liveBridge.ebn_product || 'Base Node'} (${liveBridge.endpoint || '127.0.0.1:7800'})`
+              : `Standalone mode (${liveBridge.endpoint || 'loopback port 7800'}) - configure local port or remote HTTPS`,
+          ),
+        ),
+        btn(liveBridge.ebn_connected ? 'Manage Bridge' : 'Connect AEP System', liveBridge.ebn_connected ? 'line sm' : 'y sm', () => go({ name: 'base_node' }), 'hub'),
       ),
       h(
         'div',
@@ -7602,6 +7637,7 @@ function buildCommandItems() {
   }
   items.push(
     { group: 'ACTION', label: 'Reset Canvas Layout', run: () => { resetCanvasLayout(true); go({ name: 'canvas', wsMode: 'all' }); } },
+    { group: 'ACTION', label: 'Connect AEP System', run: () => go({ name: 'base_node' }) },
     { group: 'ACTION', label: 'Help for Current Page', run: () => { state.helpOpen = true; renderBar(); renderFloating(); } },
     { group: 'ACTION', label: 'Toggle Agent Chat', run: () => { state.agentChatOpen = !state.agentChatOpen; state.agentChatMin = false; renderBar(); renderFloating(); } },
     { group: 'ACTION', label: 'New Workspace', run: () => { state.panel = { kind: 'add_workspace' }; renderFloating(); } },
@@ -8980,6 +9016,206 @@ function baseNodeFocusScreen() {
     'BP-PS-00001',
   );
 
+  // ---- BASEPLATE-200: Connect AEP System Panel (Local Loopback / SSH Tunnel or Verified Remote HTTPS)
+  const live = state.canvas?.live_bridge || {};
+  if (!state.bridgeDraft) {
+    state.bridgeDraft = {
+      mode: live.mode === 'remote_https' ? 'remote_https' : 'local_port',
+      local_addr: live.local_addr || '127.0.0.1:7800',
+      remote_url: live.remote_url || '',
+      bearer_token: '',
+      ca_pem_path: live.ca_pem_path || '',
+      clear_token: false,
+    };
+  }
+  const bd = state.bridgeDraft;
+  const isRemote = bd.mode === 'remote_https';
+
+  const localTabBtn = h('button', isRemote ? 'bp-bridge-tab' : 'bp-bridge-tab active', 'Local PC / SSH Tunnel');
+  localTabBtn.type = 'button';
+  on(localTabBtn, 'click', () => {
+    sfx.click();
+    bd.mode = 'local_port';
+    state.bridgeTestResult = null;
+    render();
+  });
+  const remoteTabBtn = h('button', isRemote ? 'bp-bridge-tab active' : 'bp-bridge-tab', 'Remote Server / Tailscale (HTTPS)');
+  remoteTabBtn.type = 'button';
+  on(remoteTabBtn, 'click', () => {
+    sfx.click();
+    bd.mode = 'remote_https';
+    state.bridgeTestResult = null;
+    render();
+  });
+
+  const localIn = h('input', 'panel-input');
+  localIn.type = 'text';
+  localIn.placeholder = '127.0.0.1:7800';
+  localIn.value = bd.local_addr || '127.0.0.1:7800';
+  on(localIn, 'input', () => { bd.local_addr = localIn.value; });
+
+  const remoteIn = h('input', 'panel-input');
+  remoteIn.type = 'url';
+  remoteIn.placeholder = 'https://aep.example.com:7800';
+  remoteIn.value = bd.remote_url || '';
+  on(remoteIn, 'input', () => { bd.remote_url = remoteIn.value; });
+
+  const tokenIn = h('input', 'panel-input');
+  tokenIn.type = 'password';
+  tokenIn.autocomplete = 'off';
+  tokenIn.placeholder = live.token_present
+    ? `Saved token (${live.token_hint || 'set'}) - leave blank to keep`
+    : 'Optional bearer token';
+  tokenIn.value = bd.bearer_token || '';
+  on(tokenIn, 'input', () => {
+    bd.bearer_token = tokenIn.value;
+    if (bd.bearer_token.trim()) bd.clear_token = false;
+  });
+
+  const caIn = h('input', 'panel-input');
+  caIn.type = 'text';
+  caIn.placeholder = 'Optional custom CA PEM file path (e.g. C:\\Users\\you\\aep-ca.pem)';
+  caIn.value = bd.ca_pem_path || '';
+  on(caIn, 'input', () => { bd.ca_pem_path = caIn.value; });
+
+  let clearTokRow = null;
+  if (live.token_present) {
+    const chk = h('input', null);
+    chk.type = 'checkbox';
+    chk.checked = Boolean(bd.clear_token);
+    on(chk, 'change', () => { bd.clear_token = chk.checked; });
+    clearTokRow = h('label', 'bp-bridge-check', chk, h('span', null, `Clear saved bearer token (${live.token_hint || 'set'})`));
+  }
+
+  const buildBridgePayload = () => ({
+    mode: bd.mode,
+    local_addr: (bd.local_addr || '127.0.0.1:7800').trim(),
+    remote_url: (bd.remote_url || '').trim(),
+    bearer_token: bd.bearer_token || '',
+    ca_pem_path: (bd.ca_pem_path || '').trim(),
+    clear_token: Boolean(bd.clear_token),
+  });
+
+  const testBridgeBtn = btn(state.bridgeBusy ? 'Testing...' : 'Test Connection', 'line sm', async () => {
+    if (state.bridgeBusy) return;
+    state.bridgeBusy = true;
+    state.bridgeTestResult = null;
+    render();
+    try {
+      const res = await api('POST', '/aep-bridge/test', buildBridgePayload());
+      state.bridgeTestResult = {
+        ok: Boolean(res?.ok),
+        text: res?.detail || (res?.ok ? 'Connected to AEP Base Node.' : 'Connection failed.'),
+      };
+      if (res?.ok) sfx.success();
+      else sfx.deny();
+    } catch (err) {
+      state.bridgeTestResult = { ok: false, text: String(err?.message || err) };
+      sfx.deny();
+    } finally {
+      state.bridgeBusy = false;
+      render();
+    }
+  }, 'bolt');
+
+  const saveBridgeBtn = btn(state.bridgeBusy ? 'Saving...' : 'Save & Connect', 'y sm', async () => {
+    if (state.bridgeBusy) return;
+    state.bridgeBusy = true;
+    state.bridgeTestResult = null;
+    render();
+    try {
+      const res = await api('POST', '/aep-bridge', buildBridgePayload());
+      bd.bearer_token = '';
+      bd.clear_token = false;
+      state.bridgeTestResult = {
+        ok: Boolean(res?.connected),
+        text: res?.detail || 'Bridge settings saved.',
+      };
+      await refreshAll();
+      notice(res?.detail || 'AEP Base Node bridge updated.', res?.connected ? 'success' : 'warn');
+    } catch (err) {
+      state.bridgeTestResult = { ok: false, text: String(err?.message || err) };
+      sfx.deny();
+    } finally {
+      state.bridgeBusy = false;
+      render();
+    }
+  }, 'save');
+
+  const resetBridgeBtn = btn('Reset to Standalone', 'line sm', async () => {
+    if (state.bridgeBusy) return;
+    state.bridgeBusy = true;
+    render();
+    try {
+      const res = await api('POST', '/aep-bridge/disconnect', {});
+      state.bridgeDraft = {
+        mode: 'local_port',
+        local_addr: '127.0.0.1:7800',
+        remote_url: '',
+        bearer_token: '',
+        ca_pem_path: '',
+        clear_token: false,
+      };
+      state.bridgeTestResult = { ok: true, text: res?.detail || 'Reset to local auto-detect mode.' };
+      await refreshAll();
+    } catch (err) {
+      state.bridgeTestResult = { ok: false, text: String(err?.message || err) };
+    } finally {
+      state.bridgeBusy = false;
+      render();
+    }
+  }, 'refresh');
+
+  const bridgeStatusText = live.ebn_connected
+    ? `Connected to ${live.ebn_product || 'Base Node'} at ${live.endpoint || 'loopback port 7800'}`
+    : `Standalone mode - probing ${live.endpoint || 'loopback port 7800'}`;
+
+  const bridgeResultEl = state.bridgeTestResult
+    ? h('div', state.bridgeTestResult.ok ? 'bp-bridge-result ok' : 'bp-bridge-result err', state.bridgeTestResult.text)
+    : (!live.ebn_connected && live.last_error && live.mode === 'remote_https'
+      ? h('div', 'bp-bridge-result err', live.last_error)
+      : null);
+
+  const aepBridgePanel = aepTag(
+    h(
+      'div',
+      'nl-panel bp-bridge-panel',
+      h(
+        'div',
+        'nl-panel-head',
+        h('span', 'nl-panel-title', 'CONNECT AEP SYSTEM'),
+        h('span', live.ebn_connected ? 'bp-bridge-pill live' : 'bp-bridge-pill standalone', live.ebn_connected ? 'LIVE BRIDGE' : 'STANDALONE'),
+      ),
+      h(
+        'div',
+        'nl-panel-body',
+        h('div', 'bp-bridge-status', bridgeStatusText),
+        h('div', 'bp-bridge-tabs', localTabBtn, remoteTabBtn),
+        isRemote
+          ? h(
+            'div',
+            'bp-bridge-grid',
+            h('div', 'panel-field', h('label', null, 'Remote AEP Base Node HTTPS URL'), remoteIn),
+            h('div', 'panel-field', h('label', null, 'Bearer Token (optional)'), tokenIn),
+            h('div', 'panel-field', h('label', null, 'Custom CA Certificate PEM Path (optional)'), caIn),
+            clearTokRow,
+            h('div', 'bp-bridge-help', 'Verified TLS 1.2/1.3 only (DENY on miss for unencrypted HTTP or untrusted certificates). Works with public HTTPS domains and private mesh HTTPS endpoints.'),
+          )
+          : h(
+            'div',
+            'bp-bridge-grid',
+            h('div', 'panel-field', h('label', null, 'Local Loopback Address (same PC or SSH tunnel)'), localIn),
+            h('div', 'panel-field', h('label', null, 'Bearer Token (optional)'), tokenIn),
+            clearTokRow,
+            h('div', 'bp-bridge-help', 'Connects automatically when your AEP Base Node listens on local loopback port 7800, or forward a remote AEP server port 7800 to local port 7800 over SSH.'),
+          ),
+        bridgeResultEl,
+        h('div', 'bp-head-acts', testBridgeBtn, saveBridgeBtn, resetBridgeBtn),
+      ),
+    ),
+    'BP-BN-00004',
+  );
+
   return aepTag(
     h(
       'div',
@@ -8988,7 +9224,7 @@ function baseNodeFocusScreen() {
       h(
         'div',
         'nl-head-row',
-        h('div', 'bp-head-copy', h('h1', 'bp-title', t('base_node')), h('div', 'bp-sub', 'Core enforcement boundary, DID identity and inline Validation Wall controls.')),
+        h('div', 'bp-head-copy', h('h1', 'bp-title', t('base_node')), h('div', 'bp-sub', 'Core enforcement boundary, live AEP System bridge, DID identity and inline Validation Wall controls.')),
         h('div', 'bp-head-acts', addToggleBtn, btn('All Validation Walls', 'line sm', () => go({ name: 'policies' }), 'shield')),
       ),
       h(
@@ -9005,6 +9241,7 @@ function baseNodeFocusScreen() {
         h('div', 'bn-focus-did-meta', h('span', 'nl-meta-k', t('base_node_id')), aepTag(numOut(bn.node_id || 'did:aep:bn-local'), 'BP-BN-00002')),
         policyChatBtn,
       ),
+      aepBridgePanel,
       inlineAddForm,
       aepTag(wallPanel, 'BP-PW-00002'),
     ),

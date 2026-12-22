@@ -27,7 +27,12 @@ sha2 = "0.11.1"
 hex = "0.4.3"
 tar = { version = "0.4.46", default-features = false }
 ml-dsa = { version = "0.1.2", features = ["zeroize"] }
-zeroize = { version = "1.9.1", default-features = false }
+zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2.2.0"
+rustls-pki-types = "1.15.1"
+webpki-roots = "1.0.11"
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring", "pem"] }
 # Pin patched release closing wasmtime 48.0.7 RustSec advisories (including RUSTSEC-2026-0637).
 wasmtime = { version = "=48.0.11", default-features = false, features = ["runtime", "cranelift", "component-model", "pooling-allocator", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }

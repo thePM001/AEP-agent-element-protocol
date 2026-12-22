@@ -310,10 +310,7 @@ impl FolderGate {
         }
         static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let file_name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("data");
+        let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("data");
         let tmp = file.with_file_name(format!(
             ".{file_name}.{}.{seq}.baseplate-tmp",
             std::process::id()
@@ -508,11 +505,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(dir.path().join("data"))
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .contains(".baseplate-tmp")
-            })
+            .filter(|e| e.file_name().to_string_lossy().contains(".baseplate-tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
     }

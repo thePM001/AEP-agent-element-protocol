@@ -268,7 +268,10 @@ fn quickstart_trust_add_verify_walls_and_egress_allow_cli() {
 
     let tl = baseplate(&home, &["trust", "list"]);
     assert!(tl.status.success(), "{}", text(&tl));
-    assert!(!text(&tl).trim().is_empty(), "trust list must show trusted key id");
+    assert!(
+        !text(&tl).trim().is_empty(),
+        "trust list must show trusted key id"
+    );
 
     // 2. `baseplate verify --walls 15` passes on default 15 armed walls and fails on 99
     let v15 = baseplate(&home, &["verify", "--walls", "15", "--json"]);
@@ -277,7 +280,10 @@ fn quickstart_trust_add_verify_walls_and_egress_allow_cli() {
     assert!(text(&v15).contains("\"armed_walls\": 15"), "{}", text(&v15));
 
     let v99 = baseplate(&home, &["verify", "--walls", "99"]);
-    assert!(!v99.status.success(), "verify --walls 99 must fail DENY on miss");
+    assert!(
+        !v99.status.success(),
+        "verify --walls 99 must fail DENY on miss"
+    );
 
     // 3. Pack and add a signed bundle declaring api.hubapi.com, then grant via `baseplate egress allow`
     std::fs::write(
@@ -317,11 +323,32 @@ fn quickstart_trust_add_verify_walls_and_egress_allow_cli() {
     assert!(add_out.status.success(), "{}", text(&add_out));
 
     // Revoke then re-allow via `baseplate egress allow`
-    let rev = baseplate(&home, &["egress", "revoke", "com-aep-starter-hubspot", "api.hubapi.com"]);
+    let rev = baseplate(
+        &home,
+        &[
+            "egress",
+            "revoke",
+            "com-aep-starter-hubspot",
+            "api.hubapi.com",
+        ],
+    );
     assert!(rev.status.success(), "{}", text(&rev));
-    assert!(text(&baseplate(&home, &["egress", "list", "com-aep-starter-hubspot"])).trim().is_empty());
+    assert!(text(&baseplate(
+        &home,
+        &["egress", "list", "com-aep-starter-hubspot"]
+    ))
+    .trim()
+    .is_empty());
 
-    let allow_ok = baseplate(&home, &["egress", "allow", "com-aep-starter-hubspot", "API.HubApi.Com"]);
+    let allow_ok = baseplate(
+        &home,
+        &[
+            "egress",
+            "allow",
+            "com-aep-starter-hubspot",
+            "API.HubApi.Com",
+        ],
+    );
     assert!(allow_ok.status.success(), "{}", text(&allow_ok));
     let listed = baseplate(&home, &["egress", "list", "com-aep-starter-hubspot"]);
     assert_eq!(text(&listed).trim(), "api.hubapi.com");
@@ -420,8 +447,15 @@ fn linux_installer_verifies_sha256_and_refuses_tampered_archive() {
         .env("BASEPLATE_SKIP_SYSTEMCTL", "1")
         .output()
         .unwrap();
-    assert!(!bad_out.status.success(), "tampered archive must be refused");
-    assert!(text(&bad_out).contains("SHA-256 mismatch"), "{}", text(&bad_out));
+    assert!(
+        !bad_out.status.success(),
+        "tampered archive must be refused"
+    );
+    assert!(
+        text(&bad_out).contains("SHA-256 mismatch"),
+        "{}",
+        text(&bad_out)
+    );
     assert!(
         !bad_prefix.join("baseplate").exists(),
         "tampered install must not write baseplate binary"
@@ -434,10 +468,20 @@ fn linux_installer_verifies_sha256_and_refuses_tampered_archive() {
         .env("HOME", &http_home)
         .env("BASEPLATE_HOME", work.path().join("http-bp"))
         .env("BASEPLATE_PREFIX", http_home.join(".local/bin"))
-        .env("BASEPLATE_RELEASE_BASE_URL", "http://downloads.example/baseplate")
+        .env(
+            "BASEPLATE_RELEASE_BASE_URL",
+            "http://downloads.example/baseplate",
+        )
         .env("BASEPLATE_SKIP_SYSTEMCTL", "1")
         .output()
         .unwrap();
-    assert!(!http_out.status.success(), "non-TLS download URL must fail DENY on miss");
-    assert!(text(&http_out).contains("refusing non-TLS"), "{}", text(&http_out));
+    assert!(
+        !http_out.status.success(),
+        "non-TLS download URL must fail DENY on miss"
+    );
+    assert!(
+        text(&http_out).contains("refusing non-TLS"),
+        "{}",
+        text(&http_out)
+    );
 }

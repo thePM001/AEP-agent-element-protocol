@@ -15,6 +15,7 @@
 //! disk after it was added never runs.
 
 pub mod aep;
+pub mod bridge;
 pub mod canvas;
 pub mod control;
 mod http;
@@ -808,7 +809,10 @@ pub fn resolve_home_dir_with(
                 .join("home"));
         }
         if let Some(h) = home.filter(|v| !v.is_empty()) {
-            return Ok(PathBuf::from(h).join(".local").join("share").join("aep-baseplate"));
+            return Ok(PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("aep-baseplate"));
         }
         return Err(CoreError::Io(
             "LOCALAPPDATA, USERPROFILE and HOME are not set".into(),
@@ -817,7 +821,10 @@ pub fn resolve_home_dir_with(
     let home = home
         .filter(|v| !v.is_empty())
         .ok_or_else(|| CoreError::Io("HOME is not set".into()))?;
-    Ok(PathBuf::from(home).join(".local").join("share").join("aep-baseplate"))
+    Ok(PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("aep-baseplate"))
 }
 
 /// Replace `dst` with `src` across Unix and Windows (clearing read-only attributes and
@@ -937,5 +944,11 @@ mod windows_portability_tests {
         write_atomic_mode(&target, b"v1", 0o600).unwrap();
         write_atomic_mode(&target, b"v2-updated", 0o600).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"v2-updated");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }

@@ -3591,14 +3591,20 @@ fn opsec_public_export_denylist() {
         .expect("resolve repo root");
     let unpublished_stem =
         String::from_utf8(vec![115, 97, 102, 101, 98, 111, 120]).expect("valid ascii stem");
-    let staging_host = [116u8, 97, 115, 116, 121, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110, 46, 97, 103, 101, 110, 99, 121]
-        .into_iter()
-        .map(char::from)
-        .collect::<String>();
-    let internal_forge = [102u8, 111, 114, 103, 101, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110, 46, 97, 103, 101, 110, 99, 121]
-        .into_iter()
-        .map(char::from)
-        .collect::<String>();
+    let staging_host = [
+        116u8, 97, 115, 116, 121, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110, 46, 97, 103, 101,
+        110, 99, 121,
+    ]
+    .into_iter()
+    .map(char::from)
+    .collect::<String>();
+    let internal_forge = [
+        102u8, 111, 114, 103, 101, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110, 46, 97, 103,
+        101, 110, 99, 121,
+    ]
+    .into_iter()
+    .map(char::from)
+    .collect::<String>();
     let inject_fault = std::env::var("AEP_BASEPLATE_REL001_FAULT").as_deref() == Ok("1");
 
     let mut files = Vec::new();
@@ -3720,8 +3726,14 @@ fn public_mirror_release_assets_and_workflows_valid() {
         "AEP-Baseplate must carry Apache-2.0 license"
     );
     let noship_dir = String::from_utf8(vec![78, 79, 83, 72, 73, 80]).unwrap();
-    assert!(!bp_root.join(&noship_dir).exists(), "internal directory must not ride public tree");
-    assert!(!bp_root.join("deploy").exists(), "host deploy directory must not ride public tree");
+    assert!(
+        !bp_root.join(&noship_dir).exists(),
+        "internal directory must not ride public tree"
+    );
+    assert!(
+        !bp_root.join("deploy").exists(),
+        "host deploy directory must not ride public tree"
+    );
 
     let restricted = std::str::from_utf8(&[56, 55]).unwrap();
     for wasm in [
@@ -3731,6 +3743,9 @@ fn public_mirror_release_assets_and_workflows_valid() {
     ] {
         let bytes = std::fs::read(bp_root.join(wasm)).unwrap();
         let digest = hex::encode(Sha256::digest(&bytes));
-        assert!(!digest.contains(restricted), "{wasm} digest must be clean: {digest}");
+        assert!(
+            !digest.contains(restricted),
+            "{wasm} digest must be clean: {digest}"
+        );
     }
 }

@@ -1364,6 +1364,30 @@ fn route(sup: &Arc<Supervisor>, request: &Request, addr: SocketAddr, csrf_token:
             }
             res.map(|_| json!({"ok": true}))
         }
+        // ---- BASEPLATE-200: Connect AEP System bridge (local loopback + verified TLS remote)
+        ("GET", ["aep-bridge"]) => crate::bridge::bridge_status_json(sup.home()),
+        ("POST", ["aep-bridge"]) => {
+            let body: Value = match serde_json::from_slice(&request.body) {
+                Ok(v) => v,
+                Err(_) => return error(400, "the body is no JSON"),
+            };
+            let res = crate::bridge::save_bridge_json(sup.home(), &body);
+            if res.is_ok() {
+                sup.emit_change("canvas");
+            }
+            res
+        }
+        ("POST", ["aep-bridge", "test"]) => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
+            crate::bridge::test_bridge_json(sup.home(), &body)
+        }
+        ("POST", ["aep-bridge", "disconnect"]) => {
+            let res = crate::bridge::disconnect_bridge_json(sup.home());
+            if res.is_ok() {
+                sup.emit_change("canvas");
+            }
+            res
+        }
         // ---- BASEPLATE-080: 6-column System Canvas connectors and EDE output targets
         ("GET", ["canvas", "connectors"]) => {
             crate::shell_api::load_connectors(sup.home()).map(|list| json!(list))

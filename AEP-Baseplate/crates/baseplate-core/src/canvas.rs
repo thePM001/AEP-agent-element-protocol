@@ -2189,9 +2189,7 @@ pub fn test_gateway_provider(home: &Home, body: &Value) -> Result<Value, CoreErr
                             let head = std::str::from_utf8(&raw[..split]).unwrap_or("");
                             let first = head.lines().next().unwrap_or("");
                             if first.contains(" 200") {
-                                if let Ok(v) =
-                                    serde_json::from_slice::<Value>(&raw[split + 4..])
-                                {
+                                if let Ok(v) = serde_json::from_slice::<Value>(&raw[split + 4..]) {
                                     if let Some(arr) = v["data"].as_array() {
                                         for item in arr.iter().take(12) {
                                             if let Some(mid) = item["id"].as_str() {
@@ -3512,6 +3510,9 @@ pub struct LiveNodeBridge {
     pub ebn_pipelines: u64,
     pub ebn_stages: u64,
     pub ede_drafts: u64,
+    pub bridge_mode: String,
+    pub bridge_endpoint: String,
+    pub bridge_last_error: String,
 }
 
 const MAX_LIVE_PROBE_BYTES: u64 = 256 * 1024;
@@ -3578,6 +3579,39 @@ fn live_probe_cache() -> &'static std::sync::Mutex<Option<ProbeCacheEntry>> {
 /// Clear the cached live Base Node probe entry (primarily for deterministic tests).
 pub fn clear_live_node_probe_cache() {
     *live_probe_cache().lock().unwrap_or_else(|p| p.into_inner()) = None;
+    crate::bridge::clear_bridge_probe_cache();
+}
+
+/// Probe the live AEP Base Node using saved `aep-bridge.json` (or `BASEPLATE_EBN_ADDR` env override).
+pub fn probe_live_node_for_home(home: &Home) -> LiveNodeBridge {
+    if std::env::var("BASEPLATE_OFFLINE").as_deref() == Ok("1") {
+        return LiveNodeBridge {
+            bridge_mode: crate::bridge::MODE_AUTO_LOCAL.to_string(),
+            bridge_endpoint: format!("http://{}", crate::bridge::DEFAULT_LOCAL_ADDR),
+            ..LiveNodeBridge::default()
+        };
+    }
+    if std::env::var("BASEPLATE_EBN_ADDR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .is_some()
+    {
+        return probe_live_node();
+    }
+    let (_cfg, res) = crate::bridge::probe_saved_bridge_cached(home);
+    let ede_root = std::env::var("BASEPLATE_EDE_ROOT").unwrap_or_default();
+    LiveNodeBridge {
+        ebn_connected: res.ebn_connected,
+        ebn_product: res.ebn_product,
+        ebn_pulse_ms: res.ebn_pulse_ms,
+        ebn_ledger_entries: res.ebn_ledger_entries,
+        ebn_pipelines: res.ebn_pipelines,
+        ebn_stages: res.ebn_stages,
+        ede_drafts: count_ede_drafts(Path::new(&ede_root)),
+        bridge_mode: res.mode,
+        bridge_endpoint: res.endpoint,
+        bridge_last_error: res.last_error,
+    }
 }
 
 pub fn probe_live_node() -> LiveNodeBridge {
@@ -3648,7 +3682,8 @@ pub fn snapshot(sup: &Supervisor) -> Result<Value, CoreError> {
     let node = load_basenode_settings(home)?;
     let gw = load_gateway(home)?;
     let gw_public = gateway_public_json(home)?;
-    let live = probe_live_node();
+    let live = probe_live_node_for_home(home);
+    let bridge_cfg = crate::bridge::load_bridge_config(home).unwrap_or_default();
     let saved_walls = load_walls(home)?;
     let saved_workspaces = load_workspaces(home)?;
 
@@ -3915,6 +3950,14 @@ pub fn snapshot(sup: &Supervisor) -> Result<Value, CoreError> {
             "ebn_connected": live.ebn_connected,
             "ebn_product": if live.ebn_product.is_empty() { "Base Node" } else { &live.ebn_product },
             "ede_drafts": live.ede_drafts,
+            "mode": if live.bridge_mode.is_empty() { &bridge_cfg.mode } else { &live.bridge_mode },
+            "endpoint": if live.bridge_endpoint.is_empty() { bridge_cfg.active_endpoint() } else { live.bridge_endpoint.clone() },
+            "last_error": live.bridge_last_error,
+            "local_addr": bridge_cfg.local_addr,
+            "remote_url": bridge_cfg.remote_url,
+            "ca_pem_path": bridge_cfg.ca_pem_path,
+            "token_present": !bridge_cfg.bearer_token.is_empty(),
+            "token_hint": bridge_cfg.public_json()["token_hint"].clone(),
         },
         "base_node": {
             "node_id": stable_base_node_id(home),

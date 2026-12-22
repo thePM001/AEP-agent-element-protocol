@@ -144,7 +144,10 @@ fn second_independent_aep_bundle_cohosts_with_aep_and_verifies_hash_chains() {
 
     // 6. Verify cross-app sandbox isolation: receipt-verifier CANNOT read AEP's `data` folder
     let (p_st, _, p_body) = http_call(rv_front.addr(), "GET", "/sandbox-probe", b"");
-    assert_eq!(p_st, 403, "cross-app read of AEP data folder must be refused: {p_body}");
+    assert_eq!(
+        p_st, 403,
+        "cross-app read of AEP data folder must be refused: {p_body}"
+    );
     let p_json: serde_json::Value = serde_json::from_str(&p_body).unwrap();
     assert_eq!(p_json["cross_app_isolated"], true);
 
@@ -200,10 +203,7 @@ fn second_bundle_rejects_broken_chain_escapes_html_and_persists_across_reload() 
     assert_eq!(s_json["failed_seq"], 2);
 
     // 3. Broken prev_hash link refused
-    let bad_prev = format!(
-        "{}\n2|{}|entry-2|{}",
-        valid[0], GENESIS, GENESIS
-    );
+    let bad_prev = format!("{}\n2|{}|entry-2|{}", valid[0], GENESIS, GENESIS);
     let (_, _, p_body) = http_call(addr, "POST", "/verify", bad_prev.as_bytes());
     let p_json: serde_json::Value = serde_json::from_str(&p_body).unwrap();
     assert_eq!(p_json["valid"], false);
@@ -268,7 +268,10 @@ fn second_bundle_fixture_has_clean_digest_and_zero_opsec_leaks() {
         .unwrap()
         .join("bundles/receipt-verifier");
     let forbidden_tokens: [String; 4] = [
-        String::from_utf8(vec![102, 111, 114, 103, 101, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110]).unwrap(),
+        String::from_utf8(vec![
+            102, 111, 114, 103, 101, 46, 110, 101, 119, 108, 105, 115, 98, 111, 110,
+        ])
+        .unwrap(),
         String::from_utf8(vec![78, 79, 83, 72, 73, 80]).unwrap(),
         String::from_utf8(vec![65, 69, 80, 32, 51, 46, 48]).unwrap(),
         String::from_utf8(vec![110, 108, 97, 45, 101, 100, 101]).unwrap(),

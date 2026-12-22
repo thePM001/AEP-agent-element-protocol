@@ -245,8 +245,19 @@ export function buildHealthView(ctx) {
       h(
         'div',
         'nl-grant-row',
-        h('div', 'nl-grant-copy', h('span', 'nl-grant-title', 'Base Node Bridge'), h('span', 'nl-grant-code', live.ebn_connected ? 'Live EBN bridge connected' : 'Running in local standalone mode')),
-        btn('Open Base Node', 'line sm', () => go({ name: 'base_node' }), 'edit'),
+        h(
+          'div',
+          'nl-grant-copy',
+          h('span', 'nl-grant-title', 'Base Node Bridge'),
+          h(
+            'span',
+            'nl-grant-code',
+            live.ebn_connected
+              ? `Live AEP bridge connected (${live.endpoint || '127.0.0.1:7800'})`
+              : `Running in local standalone mode (${live.endpoint || 'http://127.0.0.1:7800'})`,
+          ),
+        ),
+        btn(live.ebn_connected ? 'Manage AEP Bridge' : 'Connect AEP System', live.ebn_connected ? 'line sm' : 'y sm', () => go({ name: 'base_node' }), 'hub'),
       ),
       h(
         'div',
@@ -1840,6 +1851,7 @@ export function setCanvasDetailMode(state, mode) {
 export function buildSimpleCanvasView(ctx) {
   const { h, on, btn, icon, numOut, aepTag, go, state, snap, openCanvasMenu, openDeclareNodeMenu, render } = ctx;
   const bn = snap?.base_node || {};
+  const live = snap?.live_bridge || {};
   const walls = Array.isArray(bn.walls) ? bn.walls : [];
   const enabledWalls = walls.filter((w) => w.enabled).length;
   const totalWalls = walls.length || 15;
@@ -1905,7 +1917,13 @@ export function buildSimpleCanvasView(ctx) {
         h('div', 'simple-bn-stat', numOut(String(bn.admitted ?? 0)), h('span', 'simple-node-unit', 'ADMITTED')),
         h('div', 'simple-bn-stat', numOut(String(bn.denied ?? 0)), h('span', 'simple-node-unit', 'DENIED')),
       ),
-      h('div', 'simple-node-sub', bn.model_connected ? `Model: ${bn.model_name}` : 'Click to manage Validation Walls'),
+      h(
+        'div',
+        'simple-node-sub',
+        live.ebn_connected
+          ? `AEP Connected: ${live.endpoint || '127.0.0.1:7800'}`
+          : (bn.model_connected ? `Model: ${bn.model_name} - Click to connect AEP` : 'Standalone - Click to connect your AEP system'),
+      ),
     ),
     'BP-BN-00001',
   );
@@ -1940,7 +1958,13 @@ export function buildSimpleCanvasView(ctx) {
   outCard.type = 'button';
   on(outCard, 'click', () => go({ name: 'outputs' }));
 
-  const addNodeBtn = btn('+ Add Node', 'y sm', (e) => {
+  const connectAepBtn = btn(
+    live.ebn_connected ? 'AEP Connected' : 'Connect AEP System',
+    live.ebn_connected ? 'line sm bp-bridge-live-btn' : 'y sm',
+    () => go({ name: 'base_node' }),
+    'hub',
+  );
+  const addNodeBtn = btn('+ Add Node', 'line sm', (e) => {
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
     openDeclareNodeMenu(r.left - 40, r.bottom + 8, 220, 180, null);
@@ -1958,7 +1982,7 @@ export function buildSimpleCanvasView(ctx) {
         'div',
         'simple-canvas-head',
         h('div', 'simple-canvas-copy', h('h1', 'simple-canvas-title', 'SYSTEM OVERVIEW')),
-        h('div', 'simple-canvas-acts', addNodeBtn, fullGraphBtn),
+        h('div', 'simple-canvas-acts', connectAepBtn, addNodeBtn, fullGraphBtn),
       ),
       h(
         'div',
