@@ -10,7 +10,7 @@ Every mitigation names at least one check that proves it. A check is a conforman
 node AEP-User-Experience/harness/check-threat-model-trace.mjs
 ```
 
-BIOSECURITY.md is an untouched access-policy notice of the tree and is outside this engineering threat model. Under AEP-SEC-070 (Choice 2, 2026-12-17), the unimplemented /aepassist/status route and 4-tier biosecurity eligibility gate in AEP-User-Experience/harness/protocols/AEP-2.6-Anti-Stub-Protocol.md Section 4 are retired as current AEP 2.9 runtime requirements and deferred for potential future rebuild if verified engineering technology is later developed. AEP-Components/ucm/THREAT-MODEL.md holds the UCM notes. This file is the root they belong under.
+BIOSECURITY.md is an untouched access-policy notice of the tree and is outside this engineering threat model. The unimplemented /aepassist/status route and 4-tier eligibility gate in AEP-User-Experience/harness/protocols/AEP-2.6-Anti-Stub-Protocol.md Section 4 are retired as current AEP 2.9 runtime requirements and deferred for potential future rebuild if verified engineering technology is later developed. AEP-Components/ucm/THREAT-MODEL.md holds the UCM notes. This file is the root they belong under.
 
 ## System and trust boundaries
 

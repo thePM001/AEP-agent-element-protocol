@@ -223,8 +223,8 @@ pub mod compile_writing_walls {
         Some(ids)
     }
 
-    /// Non-prose UI color constraint carried in writing.gap and evaluated by policy-system-admit.
-    const WRITING_GAP_NON_PROSE_CONSTRAINTS: &[&str] = &["min_brightness_f0f0f0"];
+    /// Non-prose constraints carried in writing.gap (currently empty).
+    const WRITING_GAP_NON_PROSE_CONSTRAINTS: &[&str] = &[];
 
     /// True when the given writing.gap source names every rule of the compiled table and no
     /// unknown writing rule. Unknown constraints fail compilation (DENY on miss).
@@ -943,8 +943,8 @@ mod kernel_facade_tests {
     fn writing_source_compiles_rejects_unknown_rule_and_unknown_slug_closes() {
         assert!(crate::writing_source_compiles());
         let with_unknown = crate::WRITING_GAP_SOURCE.replace(
-            "\"min_brightness_f0f0f0\"",
-            "\"min_brightness_f0f0f0\", \"no_unknown_custom_rule\"",
+            "\"attach_double_colon\"",
+            "\"attach_double_colon\", \"no_unknown_custom_rule\"",
         );
         assert!(!crate::writing_source_compiles_for(&with_unknown));
         assert!(crate::line_closes_rule(

@@ -12,11 +12,10 @@ export function writingRuleIds() {
   return writingRuleTable();
 }
 
-const GREETING_SLANG_RE = /\b(biosecure|unvaccinated)\b/i;
+const GREETING_SLANG_RE = /\b(yolo|bruh)\b/i;
 const CANVAS_INVENTORY_RE =
   /\b(lattice hub|docks?|agents?|ucb|storage|node counts?|\d+\s+nodes?|\d+\s+edges?)\b/i;
-const DEPLOYMENT_SLOGAN_RE =
-  /\b(governed for secure building|solid lattice hub|biosecure and unvaccinated)\b/i;
+const DEPLOYMENT_SLOGAN_RE = /\b(governed for secure building|solid lattice hub)\b/i;
 
 /** Backtick spans are symbol references, not governed prose (e.g. `?` and `[`). */
 export function stripLintExemptRegions(text) {

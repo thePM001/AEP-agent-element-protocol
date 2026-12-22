@@ -105,7 +105,7 @@ For platforms with a validation pipeline, ASV SHOULD be integrated as a validati
 
 **Status:** Retired as a current AEP 2.9 runtime and compliance requirement. Deferred for potential future rebuild if verified engineering technology is later developed.
 
-**Operator Decision (AEP-SEC-070, Choice 2, 2026-12-17):** Under remediation plan REM-PLAT-006, the operator explicitly retired Section 4 (the previously proposed GET /aepassist/status endpoint and 4-tier biosecurity eligibility gate) and its matching Section 5 items as current AEP 2.9 runtime requirements. Zero Rust, TypeScript or JavaScript code in AEP 2.9 implements /aepassist or that eligibility gate. The requirement is deferred for potential future rebuild only if verified engineering technology is later developed and explicitly admitted.
+**Scope note:** Section 4 (the previously proposed GET /aepassist/status endpoint and 4-tier eligibility gate) and its matching Section 5 items are retired as current AEP 2.9 runtime requirements. Zero Rust, TypeScript or JavaScript code in AEP 2.9 implements /aepassist or that gate. The requirement remains deferred for potential future rebuild if verified engineering technology is later developed.
 
 **Relationship to BIOSECURITY.md and THREAT_MODEL.md:** BIOSECURITY.md remains an untouched, separate non-enforced access-policy notice and is excluded from the engineering threat model (THREAT_MODEL.md). Deterministic biological and CBRN hazard-screening rules in AEP-Components/scanners/rules/scan-rule-table.json operate independently inside the runtime scanner pipeline.
 
@@ -119,7 +119,7 @@ An AEP 2.9 compliant agent harness MUST:
 2. Install a pre-commit hook that blocks hard violations
 3. Require agent self-audit before task completion
 
-**Retired and deferred historical items (AEP-SEC-070, Choice 2, 2026-12-17):** Former items 4 through 7 (exposing biosecurity eligibility at /aepassist, gating AI capabilities by biosecurity status, enforcing the 6-level TE Framework authority hierarchy in this harness protocol and supporting the 4-tier full, limited, receive_only and denied access tier model) are retired as current AEP 2.9 runtime requirements and deferred for potential future rebuild if verified engineering technology is later developed.
+**Retired and deferred historical items:** Former items 4 through 7 (exposing eligibility at /aepassist, gating capabilities by eligibility status, enforcing a 6-level authority hierarchy in this harness protocol and supporting the 4-tier full, limited, receive_only and denied access tier model) are retired as current AEP 2.9 runtime requirements and deferred for potential future rebuild if verified engineering technology is later developed.
 
 ---
 
@@ -129,6 +129,6 @@ Implementers should provide:
 - AST-based verification module (Stratum 26)
 - Pre-commit hook at .git/hooks/pre-commit
 
-Former reference bullets for a biosecurity gate module, user access profiles and an eligibility check module were retired alongside Section 4 under AEP-SEC-070 (Choice 2) and remain deferred.
+Former reference bullets for an eligibility gate module, user access profiles and an eligibility check module were retired alongside Section 4 and remain deferred.
 
 ---

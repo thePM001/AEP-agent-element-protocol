@@ -141,7 +141,7 @@ describe("lintCcaGreetingOutput", () => {
 
   it("closes on long greetings, slang, canvas inventory and slogans", () => {
     expect(rules(lintCcaGreetingOutput("Hi. Welcome. Ready. Go."))).toEqual(["cca_greeting_length"]);
-    expect(rules(lintCcaGreetingOutput("Hi biosecure friend."))).toEqual(["cca_greeting_no_slang_echo"]);
+    expect(rules(lintCcaGreetingOutput("Hi yolo friend."))).toEqual(["cca_greeting_no_slang_echo"]);
     expect(rules(lintCcaGreetingOutput("You have 3 nodes on the canvas."))).toEqual(["cca_greeting_no_canvas_inventory"]);
     expect(rules(lintCcaGreetingOutput("Welcome, governed for secure building."))).toEqual([
       "cca_greeting_no_deployment_slogan",
@@ -149,7 +149,7 @@ describe("lintCcaGreetingOutput", () => {
   });
 
   it("reports every greeting rule that closes", () => {
-    const out = lintCcaGreetingOutput("Hi. The lattice hub is biosecure and unvaccinated. Wow.");
+    const out = lintCcaGreetingOutput("Hi. The solid lattice hub is yolo bruh. Wow.");
     expect(rules(out)).toEqual([
       "cca_greeting_length",
       "cca_greeting_no_slang_echo",

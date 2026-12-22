@@ -16,8 +16,7 @@
       "punctuation_word_space",
       "space_before_spaced_signs",
       "attach_comma_semicolon",
-      "attach_double_colon",
-      "min_brightness_f0f0f0"
+      "attach_double_colon"
     ],
     "invariants": [
       {
@@ -96,13 +95,6 @@
         "severity": "hard",
         "validator": "range_check",
         "description": "Double colon attaches to the word before it"
-      },
-      {
-        "expr": "min_brightness_f0f0f0",
-        "lang": "gapdsl",
-        "severity": "hard",
-        "validator": "range_check",
-        "description": "Minimum text brightness F0F0F0"
       }
     ]
   },

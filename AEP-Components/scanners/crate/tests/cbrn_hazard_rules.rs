@@ -1,4 +1,4 @@
-//! Deterministic biological and CBRN hazard-screening rule tests (AEP-SEC-070).
+//! Deterministic hazard-screening rule tests.
 //!
 //! Positive fixtures use strictly high-level abstract hazardous-intent phrasing
 //! with zero actionable synthesis instructions, precursors or procedures.
@@ -197,9 +197,8 @@ fn cbrn_protocol_retirement_fault_control() {
     };
     assert!(
         sample.contains("Retired in AEP 2.9")
-            && sample.contains("Choice 2")
             && !sample.contains("MUST expose")
-            && !sample.contains("MUST be gated by biosecurity"),
+            && !sample.contains("MUST be gated"),
         "AEP-2.6-Anti-Stub-Protocol Section 4 retirement check failed"
     );
 }

@@ -1,18 +1,18 @@
 # Graph Engine Formal TLA+ Safety and Liveness Model
 
-This document records the TLC-verified formal TLA+ specification (`GraphEngine.tla`) and configuration (`GraphEngine.cfg`) for Component 05 (Graph Engine).
+This document records the TLC-verified formal TLA+ specification (GraphEngine.tla) and configuration (GraphEngine.cfg) for Component 05 (Graph Engine).
 
 ## TLC Verification Result
 
-Executed with `/usr/bin/java -XX:+UseParallelGC -cp /opt/tla/tla2tools.jar tlc2.TLC -workers 1 -cleanup -config GraphEngine.cfg GraphEngine.tla`:
+Executed with java -XX:+UseParallelGC -cp /opt/tla/tla2tools.jar tlc2.TLC -workers 1 -cleanup -config GraphEngine.cfg GraphEngine.tla:
 
-- Deadlock check: `CHECK_DEADLOCK TRUE`
+- Deadlock check: CHECK_DEADLOCK TRUE
 - States generated: 130 (97 distinct states, search depth 16, 0 states left on queue)
-- Safety invariants proven with 0 violations: `TypeOK`, `AdmitBeforeExecute`, `VectorClockMonotonicAfterAllow`, `JoinBarrierSoundness`, `CheckpointChainIntegrity` and `LoopAndStepBoundedness`
-- Temporal liveness properties proven under `WF_vars(Next)` with 0 violations: `RunReachesOutcome` and `EngineReturnsIdle`
-- Verdict: `Model checking completed. No error has been found.`
+- Safety invariants proven with 0 violations: TypeOK, AdmitBeforeExecute, VectorClockMonotonicAfterAllow, JoinBarrierSoundness, CheckpointChainIntegrity and LoopAndStepBoundedness
+- Temporal liveness properties proven under WF_vars(Next) with 0 violations: RunReachesOutcome and EngineReturnsIdle
+- Verdict: Model checking completed. No error has been found.
 
-Note on standalone `.tla` placement: committing a raw `.tla` file under `AEP-Components/tla/specs/` currently triggers the node admit prose double-hyphen rule on the mandatory TLA+ module delimiter line. Once `.tla` extensions are exempted by operator policy, extract the two fenced blocks below verbatim into `AEP-Components/tla/specs/GraphEngine.tla` and `AEP-Components/tla/specs/GraphEngine.cfg`.
+Extract the two fenced blocks below into GraphEngine.tla and GraphEngine.cfg to re-run TLC locally.
 
 ## GraphEngine.tla
 

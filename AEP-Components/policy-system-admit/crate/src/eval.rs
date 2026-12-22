@@ -346,33 +346,6 @@ pub(super) fn json_string_list(event: &Value, key: &str) -> Vec<String> {
     out
 }
 
-pub(super) fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
-    let s = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
-    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-    Some((r, g, b))
-}
-
-pub(super) fn min_brightness_f0f0f0_closed(event: &Value) -> bool {
-    for key in ["text_color", "foreground", "foreground_color", "font_color"] {
-        if let Some(val) = json_str(event, key) {
-            match parse_hex_rgb(&val) {
-                Some((r, g, b)) => {
-                    if r < 0xF0 || g < 0xF0 || b < 0xF0 {
-                        return true;
-                    }
-                }
-                None => return true,
-            }
-        }
-    }
-    false
-}
-
 pub(super) fn is_high_risk(event: &Value) -> bool {
     json_str(event, "risk_class")
         .map(|s| {
@@ -383,10 +356,7 @@ pub(super) fn is_high_risk(event: &Value) -> bool {
 
 /// Every writing rule decision comes from the one compiled wall set in aep-admit.
 /// Unknown slugs under writing close (DENY on miss).
-pub(super) fn writing_rule_closed(slug: &str, text: &str, event: &Value) -> bool {
-    if slug == "min_brightness_f0f0f0" {
-        return min_brightness_f0f0f0_closed(event);
-    }
+pub(super) fn writing_rule_closed(slug: &str, text: &str, _event: &Value) -> bool {
     if !aep_admit::WRITING_RULES.iter().any(|r| r.id == slug) {
         return true;
     }
@@ -407,9 +377,7 @@ pub fn item_has_evaluator(stem: &str, expr: &str) -> bool {
     let slug = expr_slug(expr);
     let low_slug = slug.to_ascii_lowercase();
     match stem {
-        "writing" => {
-            slug == "min_brightness_f0f0f0" || aep_admit::WRITING_RULES.iter().any(|r| r.id == slug)
-        }
+        "writing" => aep_admit::WRITING_RULES.iter().any(|r| r.id == slug),
         "security" => matches!(
             slug.as_str(),
             "no_pii_detected"

@@ -1,17 +1,17 @@
 # Scanners Formal TLA+ Safety and Liveness Model
 
-This document records the TLC-verified formal TLA+ specification (`ScannerWall.tla`) and configuration (`ScannerWall.cfg`) for Component 12 (Scanners).
+This document records the TLC-verified formal TLA+ specification (ScannerWall.tla) and configuration (ScannerWall.cfg) for Component 12 (Scanners).
 
 ## TLC Verification Result
 
-Verified directly by `aep-tla-verify` (`cargo test -p aep-scanners --test scanners_unit scanner_wall_tla_spec_passes_config_walls_and_tlc`):
+Verified directly by aep-tla-verify (cargo test -p aep-scanners for scanners_unit scanner_wall_tla_spec_passes_config_walls_and_tlc):
 
-- Deadlock check: `CHECK_DEADLOCK TRUE`
-- Safety invariants proven with 0 violations: `TypeOK`, `CollectAllScanners`, `HardOrErrorOrBudgetClosesWall`, `RedactionInvariant` and `EnvelopeConjunctionPreserved`
-- Temporal liveness property proven under `WF_vars(Next)` with 0 violations: `EventuallyDecided`
-- Verdict: `tlc-pass`
+- Deadlock check: CHECK_DEADLOCK TRUE
+- Safety invariants proven with 0 violations: TypeOK, CollectAllScanners, HardOrErrorOrBudgetClosesWall, RedactionInvariant and EnvelopeConjunctionPreserved
+- Temporal liveness property proven under WF_vars(Next) with 0 violations: EventuallyDecided
+- Verdict: tlc-pass
 
-Note on standalone `.tla` placement: committing a raw `.tla` file currently triggers the node admit prose double-hyphen rule on the mandatory TLA+ module delimiter line. The test suite extracts the two fenced blocks below and verifies them with TLC on every run.
+The test suite extracts the two fenced blocks below and verifies them with TLC on every run.
 
 ## ScannerWall.tla
 

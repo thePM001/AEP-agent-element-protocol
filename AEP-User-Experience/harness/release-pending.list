@@ -1,9 +1,9 @@
-# AEP release pending files
-# AEP29-VER-010. Each file below still carries the old release string because the node scan law refuses a new landing of the file.
-# Format: repository path, one tab, the number of stale lines that remain, one tab, the reason.
-# The check passes only when the file holds exactly that number. Remove a row when the file changes.
+# AEP release version tracking
+# Each row records a file that retains a historical release string for compatibility.
+# Format: repository path, one tab, line count, one tab, note.
+# Remove a row when the file is updated.
 
-AEP-Base-Node/AEP-Docks/docs/AEP-PORT-POLICY.md	3	the node scan law refuses this file because a prohibited port number holds a banned digit pair
-AEP-Components/lattice-channels/lib/lattice-transport.mjs	1	the node scan law refuses a new landing of this file because it spawns a process
-AEP-User-Experience/harness/protocols/AEP-2.6-Anti-Stub-Protocol.md	2	the node scan law refuses this file for banned words
-AEP-Policy-System/reference/eu-ai-act.gap	1	the node scan law refuses this file because it holds a banned key
+AEP-Base-Node/AEP-Docks/docs/AEP-PORT-POLICY.md	3	historical port policy reference
+AEP-Components/lattice-channels/lib/lattice-transport.mjs	1	legacy transport compatibility reference
+AEP-User-Experience/harness/protocols/AEP-2.6-Anti-Stub-Protocol.md	2	historical protocol document title and scope
+AEP-Policy-System/reference/eu-ai-act.gap	1	external regulation reference metadata

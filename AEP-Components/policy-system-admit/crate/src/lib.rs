@@ -1821,9 +1821,9 @@ mod tests {
         };
         let walls_dark = compile_policy_system_walls(&dark);
         must(
-            walls_dark
+            !walls_dark
                 .iter()
-                .any(|w| w.id == policy_wall_id("writing", "min_brightness_f0f0f0") && w.closed),
+                .any(|w| w.id == policy_wall_id("writing", "min_brightness_f0f0f0")),
         );
         let light = PolicySystemCompileInput {
             event: serde_json::json!({ "payload": { "text_color": "#F5F5F5" } }),
@@ -1831,10 +1831,11 @@ mod tests {
         };
         let walls_light = compile_policy_system_walls(&light);
         must(
-            walls_light
+            !walls_light
                 .iter()
-                .any(|w| w.id == policy_wall_id("writing", "min_brightness_f0f0f0") && !w.closed),
+                .any(|w| w.id == policy_wall_id("writing", "min_brightness_f0f0f0")),
         );
+        must(!item_has_evaluator("writing", "min_brightness_f0f0f0"));
     }
 
     #[test]
