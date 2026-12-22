@@ -20,6 +20,7 @@ pub mod canvas;
 pub mod catalog;
 pub mod control;
 mod http;
+pub mod llm;
 pub mod nodelet;
 mod official_key;
 pub mod pam;

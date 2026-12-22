@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
@@ -512,6 +512,10 @@ pub struct ChatWindow {
     pub width: i32,
     pub height: i32,
     pub messages: Vec<ChatMessage>,
+    #[serde(default)]
+    pub model_required: bool,
+    #[serde(default)]
+    pub ui_actions: Vec<Value>,
 }
 
 /// Gradual leaky-bucket pressure engine (0..=100) preventing single-invalidation flicker.
@@ -1937,47 +1941,6 @@ pub fn delete_gateway_provider(home: &Home, id: &str) -> Result<Value, CoreError
     gateway_public_json(home)
 }
 
-fn parse_local_http_host_port(url: &str) -> Option<(String, u16, String)> {
-    if url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return None;
-    }
-    let rest = url.strip_prefix("http://")?;
-    let (authority, path) = match rest.find(['/', '?', '#']) {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return None;
-    }
-    let default_port = 80;
-    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
-        let close = bracketed.find(']')?;
-        let h = &bracketed[..close];
-        let trailing = &bracketed[close + 1..];
-        let p = if trailing.is_empty() {
-            default_port
-        } else {
-            trailing.strip_prefix(':')?.parse::<u16>().ok()?
-        };
-        if h.is_empty() || h.contains('%') {
-            return None;
-        }
-        (h.to_ascii_lowercase(), p)
-    } else if let Some((h, p_str)) = authority.split_once(':') {
-        if p_str.contains(':') || h.is_empty() {
-            return None;
-        }
-        (h.to_ascii_lowercase(), p_str.parse::<u16>().ok()?)
-    } else {
-        (authority.to_ascii_lowercase(), default_port)
-    };
-    Some((host, port, path.to_string()))
-}
-
-fn is_local_host(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
-}
-
 fn has_header_ctl(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7f)
 }
@@ -2061,47 +2024,6 @@ pub fn test_gateway_provider(home: &Home, body: &Value) -> Result<Value, CoreErr
         }));
     }
 
-    if base_url.to_ascii_lowercase().starts_with("https:") {
-        return Ok(json!({
-            "ok": false,
-            "latency_ms": 0,
-            "status": "error",
-            "detail": "Authenticated TLS client required for remote HTTPS gateway probes (DENY on miss).",
-            "discovered_models": [],
-        }));
-    }
-
-    let Some((host, port, base_path)) = parse_local_http_host_port(&base_url) else {
-        return Ok(json!({
-            "ok": false,
-            "latency_ms": 0,
-            "status": "error",
-            "detail": "Invalid base URL. Must start with http:// or https://.",
-            "discovered_models": [],
-        }));
-    };
-
-    let local_allowed =
-        is_local_host(&host) && matches!(kind.as_str(), "local" | "ollama") && !url_overridden;
-    if !local_allowed {
-        return Ok(json!({
-            "ok": false,
-            "latency_ms": 0,
-            "status": "error",
-            "detail": "Plaintext HTTP is only permitted for local loopback providers (DENY on miss).",
-            "discovered_models": [],
-        }));
-    }
-    if !local_allowed && baseplate_bundle::validate_egress_host(&host).is_err() {
-        return Ok(json!({
-            "ok": false,
-            "latency_ms": 0,
-            "status": "error",
-            "detail": format!("Gateway host {host} blocked by SSRF egress policy (DENY on miss)."),
-            "discovered_models": [],
-        }));
-    }
-
     if default_model.is_empty() {
         return Ok(json!({
             "ok": false,
@@ -2112,107 +2034,10 @@ pub fn test_gateway_provider(home: &Home, body: &Value) -> Result<Value, CoreErr
         }));
     }
 
-    let needs_key =
-        !is_local_host(&host) && kind != "local" && kind != "ollama" && kind != "custom";
-    if needs_key && api_key.is_empty() {
-        return Ok(json!({
-            "ok": false,
-            "latency_ms": 0,
-            "status": "error",
-            "detail": format!("API key required for remote provider ({host})."),
-            "discovered_models": [],
-        }));
-    }
-
     let started = Instant::now();
-    let (ok, detail, discovered_models) = if std::env::var("BASEPLATE_OFFLINE").as_deref()
-        == Ok("1")
-    {
-        (
-            true,
-            format!("Validated gateway config for {host}:{port} ({default_model})."),
-            vec![default_model.clone()],
-        )
-    } else {
-        let addr_lookup = (host.as_str(), port).to_socket_addrs();
-        let resolved: Vec<SocketAddr> = addr_lookup.map(|it| it.collect()).unwrap_or_default();
-        if resolved.is_empty() {
-            (
-                false,
-                format!("DNS lookup failed for {host}:{port}."),
-                Vec::new(),
-            )
-        } else if !local_allowed
-            && resolved
-                .iter()
-                .any(|s| baseplate_bundle::is_ssrf_blocked_ip(s.ip()))
-        {
-            (
-                false,
-                format!(
-                    "Resolved address for {host}:{port} blocked by SSRF policy (DENY on miss)."
-                ),
-                Vec::new(),
-            )
-        } else {
-            let sock = resolved[0];
-            let timeout = Duration::from_millis(1800);
-            match TcpStream::connect_timeout(&sock, timeout) {
-                Err(e) => (
-                    false,
-                    format!("Could not connect to {host}:{port} ({e})."),
-                    Vec::new(),
-                ),
-                Ok(mut stream) => {
-                    let _ = stream.set_read_timeout(Some(timeout));
-                    let _ = stream.set_write_timeout(Some(timeout));
-                    let probe_path = if base_path.ends_with("/v1") {
-                        format!("{base_path}/models")
-                    } else {
-                        "/v1/models".to_string()
-                    };
-                    let auth_hdr = if api_key.is_empty() {
-                        String::new()
-                    } else {
-                        format!("Authorization: Bearer {api_key}\r\n")
-                    };
-                    let req = format!(
-                        "GET {probe_path} HTTP/1.0\r\nHost: {host}:{port}\r\n{auth_hdr}Connection: close\r\n\r\n"
-                    );
-                    let mut models = Vec::new();
-                    let mut http_ok = true;
-                    let mut status_msg = format!("Connected to {host}:{port}.");
-                    if stream.write_all(req.as_bytes()).is_ok() {
-                        let mut raw = Vec::new();
-                        let _ = stream.take(256 * 1024).read_to_end(&mut raw);
-                        if let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let head = std::str::from_utf8(&raw[..split]).unwrap_or("");
-                            let first = head.lines().next().unwrap_or("");
-                            if first.contains(" 200") {
-                                if let Ok(v) = serde_json::from_slice::<Value>(&raw[split + 4..]) {
-                                    if let Some(arr) = v["data"].as_array() {
-                                        for item in arr.iter().take(12) {
-                                            if let Some(mid) = item["id"].as_str() {
-                                                models.push(mid.to_string());
-                                            }
-                                        }
-                                    }
-                                }
-                                status_msg = format!(
-                                    "Gateway reachable at {host}:{port} ({} models listed).",
-                                    models.len()
-                                );
-                            } else if !first.is_empty() {
-                                http_ok = first.contains(" 401") || first.contains(" 404");
-                                status_msg = format!("Endpoint responded: {first}");
-                            }
-                        }
-                    }
-                    (http_ok, status_msg, models)
-                }
-            }
-        }
-    };
+    let probe =
+        crate::llm::probe_provider_live(&kind, &base_url, &api_key, &default_model, url_overridden);
+    let (ok, detail, discovered_models) = (probe.ok, probe.detail, probe.discovered_models);
 
     let latency_ms = started.elapsed().as_millis().min(60_000) as u32;
     let status = if ok { "ok" } else { "error" };
@@ -3099,7 +2924,7 @@ fn default_chats() -> Vec<ChatWindow> {
     vec![ChatWindow {
         id: "chat-basenode".to_string(),
         target: "Base Node".to_string(),
-        subtitle: "CONNECTED".to_string(),
+        subtitle: "AGENT CHAT".to_string(),
         minimized: false,
         maximized: false,
         x: 28,
@@ -3108,11 +2933,13 @@ fn default_chats() -> Vec<ChatWindow> {
         height: 270,
         messages: vec![ChatMessage {
             role: "agent".to_string(),
-            text: "Connected via Model Gateway. Ask about active workspaces or validation walls."
+            text: "Connect an AI model in Model Gateway to chat with Baseplate in plain English."
                 .to_string(),
             meta: "READY".to_string(),
             timestamp_unix: ts,
         }],
+        model_required: false,
+        ui_actions: Vec::new(),
     }]
 }
 
@@ -3128,13 +2955,22 @@ pub fn load_chats(home: &Home) -> Result<Vec<ChatWindow>, CoreError> {
 
 pub fn save_chats(home: &Home, chats: &[ChatWindow]) -> Result<(), CoreError> {
     fs::create_dir_all(canvas_dir(home))?;
-    let body = serde_json::to_string_pretty(chats).map_err(|e| CoreError::Io(e.to_string()))?;
+    let mut persisted = chats.to_vec();
+    for c in &mut persisted {
+        c.ui_actions.clear();
+    }
+    let body =
+        serde_json::to_string_pretty(&persisted).map_err(|e| CoreError::Io(e.to_string()))?;
     fs::write(chats_path(home), body)?;
     Ok(())
 }
 
 pub fn create_chat(home: &Home, target: &str, subtitle: &str) -> Result<ChatWindow, CoreError> {
     let mut chats = load_chats(home)?;
+    let gw = load_gateway(home).unwrap_or_default();
+    let active_model = gw
+        .active_provider()
+        .map(|p| format!("{} ({})", p.default_model, p.label));
     let seq = chats.len() + 1;
     let id = format!("chat-{}-{}", now_unix(), seq);
     let clean_target = if target.trim().is_empty() {
@@ -3146,6 +2982,15 @@ pub fn create_chat(home: &Home, target: &str, subtitle: &str) -> Result<ChatWind
         "ACTIVE".to_string()
     } else {
         subtitle.trim().chars().take(32).collect()
+    };
+    let greeting = if let Some(ref m) = active_model {
+        if clean_target == "Policy System" {
+            format!("Connected to {m}. Describe any security policy in plain English to create or review Validation Walls.")
+        } else {
+            format!("Connected to {m} for {clean_target}. Ask anything in plain English.")
+        }
+    } else {
+        "Connect an AI model in Model Gateway to chat in plain English.".to_string()
     };
     let win = ChatWindow {
         id,
@@ -3175,14 +3020,14 @@ pub fn create_chat(home: &Home, target: &str, subtitle: &str) -> Result<ChatWind
         },
         messages: vec![ChatMessage {
             role: "agent".to_string(),
-            text: if clean_target == "Policy System" {
-                "Policy System ready. Describe a rule in plain English to create an AI WASM Validation Wall or type list to inspect active Validation Walls.".to_string()
-            } else {
-                format!("Connected to {clean_target}.")
-            },
-            meta: "READY".to_string(),
+            text: greeting,
+            meta: active_model
+                .clone()
+                .unwrap_or_else(|| "MODEL GATEWAY REQUIRED".to_string()),
             timestamp_unix: now_unix(),
         }],
+        model_required: active_model.is_none(),
+        ui_actions: Vec::new(),
     };
     chats.push(win.clone());
     save_chats(home, &chats)?;
@@ -3240,260 +3085,41 @@ pub fn append_chat_message(
     }
     let home = sup.home();
     let mut chats = load_chats(home)?;
-    let apps = sup.status().unwrap_or_default();
-    let running = apps
-        .iter()
-        .filter(|a| matches!(a.state, AppState::Running))
-        .count();
-    let denied_total: u64 = apps.iter().map(|a| a.stats.denied).sum();
-    let pending_req = sup.requests().len();
     let ts = now_unix();
-    let gw = load_gateway(home).unwrap_or_default();
 
     let win = chats
         .iter_mut()
         .find(|c| c.id == id)
         .ok_or_else(|| CoreError::NotAdded(id.to_string()))?;
 
+    let is_policy_system = win.target.eq_ignore_ascii_case("Policy System")
+        || win.subtitle.to_uppercase().contains("POLICY");
+    let prior_history = win.messages.clone();
+    let target_name = win.target.clone();
+
     win.messages.push(ChatMessage {
         role: "user".to_string(),
-        text: clean.chars().take(500).collect(),
+        text: clean.chars().take(2000).collect(),
         meta: String::new(),
         timestamp_unix: ts,
     });
 
-    let is_policy_system = win.target.eq_ignore_ascii_case("Policy System")
-        || win.subtitle.to_uppercase().contains("POLICY");
-    let lower_cmd = clean.to_lowercase();
+    let outcome =
+        crate::llm::run_agent_chat_turn(sup, &target_name, is_policy_system, &prior_history, clean);
 
-    let (reply, meta) = if lower_cmd == "scenegraph" || lower_cmd == "ui status" {
-        let sg = crate::aep::scenegraph_snapshot(home).unwrap_or_else(|_| json!({}));
-        (
-            format!(
-                "AEP 2.9 Scenegraph active (rev {}): {} registered widgets, {} live DOM mounts, {} active AI overrides, {} custom AI widgets.",
-                sg["revision"].as_u64().unwrap_or(0),
-                sg["catalog_count"].as_u64().unwrap_or(0),
-                sg["registered_count"].as_u64().unwrap_or(0),
-                sg["overrides"].as_object().map(|m| m.len()).unwrap_or(0),
-                sg["custom_widgets"].as_array().map(|a| a.len()).unwrap_or(0),
-            ),
-            "AEP SCENEGRAPH".to_string(),
-        )
-    } else if lower_cmd == "reset ui" || lower_cmd == "reset scenegraph" {
-        let _ = crate::aep::reset_scenegraph(home);
-        append_intent_ledger(
-            home,
-            "FULFILLED",
-            11,
-            &win.target,
-            "SCENEGRAPH RESET",
-            "Reset all dynamic AEP Scenegraph UI mutations.",
-        );
-        sup.emit_change("scenegraph");
-        (
-            "AEP Scenegraph reset to default Baseplate layout.".to_string(),
-            "SCENEGRAPH RESET".to_string(),
-        )
-    } else if lower_cmd.starts_with("hide bp-") || lower_cmd.starts_with("show bp-") {
-        let visible = lower_cmd.starts_with("show ");
-        let target_id = clean.split_whitespace().nth(1).unwrap_or("").to_uppercase();
-        match crate::aep::mutate_scenegraph(
-            home,
-            &json!({"op": "set_visible", "id": target_id, "visible": visible, "actor": win.target}),
-        ) {
-            Ok(_) => {
-                append_intent_ledger(
-                    home,
-                    "FULFILLED",
-                    11,
-                    &win.target,
-                    "SCENEGRAPH VISIBILITY",
-                    &format!("Set {target_id} visible={visible}"),
-                );
-                sup.emit_change("scenegraph");
-                (
-                    format!("Updated AEP Scenegraph widget {target_id}: visible={visible}."),
-                    target_id,
-                )
-            }
-            Err(e) => (
-                format!("Scenegraph update refused: {e}"),
-                "DENY".to_string(),
-            ),
-        }
-    } else if lower_cmd.starts_with("highlight bp-") {
-        let target_id = clean.split_whitespace().nth(1).unwrap_or("").to_uppercase();
-        match crate::aep::mutate_scenegraph(
-            home,
-            &json!({"op": "highlight", "id": target_id, "highlight": true, "actor": win.target}),
-        ) {
-            Ok(_) => {
-                append_intent_ledger(
-                    home,
-                    "FULFILLED",
-                    11,
-                    &win.target,
-                    "SCENEGRAPH HIGHLIGHT",
-                    &format!("Highlighted {target_id} in live UI."),
-                );
-                sup.emit_change("scenegraph");
-                (
-                    format!("Highlighted AEP Scenegraph widget {target_id} in the live interface."),
-                    target_id,
-                )
-            }
-            Err(e) => (
-                format!("Scenegraph highlight refused: {e}"),
-                "DENY".to_string(),
-            ),
-        }
-    } else if lower_cmd.starts_with("relabel bp-") {
-        let mut parts = clean.splitn(3, ' ');
-        let _ = parts.next();
-        let target_id = parts.next().unwrap_or("").to_uppercase();
-        let new_label = parts.next().unwrap_or("").trim();
-        match crate::aep::mutate_scenegraph(
-            home,
-            &json!({"op": "set_label", "id": target_id, "label": new_label, "actor": win.target}),
-        ) {
-            Ok(_) => {
-                append_intent_ledger(
-                    home,
-                    "FULFILLED",
-                    11,
-                    &win.target,
-                    "SCENEGRAPH RELABEL",
-                    &format!("Relabeled {target_id} to '{new_label}'."),
-                );
-                sup.emit_change("scenegraph");
-                (
-                    format!("Relabeled AEP Scenegraph widget {target_id} to '{new_label}'."),
-                    target_id,
-                )
-            }
-            Err(e) => (
-                format!("Scenegraph relabel refused: {e}"),
-                "DENY".to_string(),
-            ),
-        }
-    } else if lower_cmd.starts_with("add widget ") {
-        let rest = clean["add widget ".len()..].trim();
-        let (title, body_txt) = match rest.split_once(':') {
-            Some((t, b)) => (t.trim(), b.trim()),
-            None => (rest, "Dynamic AI Scenegraph card"),
-        };
-        match crate::aep::mutate_scenegraph(
-            home,
-            &json!({"op": "add_widget", "title": title, "body": body_txt, "actor": win.target}),
-        ) {
-            Ok(_) => {
-                append_intent_ledger(
-                    home,
-                    "FULFILLED",
-                    11,
-                    &win.target,
-                    "SCENEGRAPH ADD WIDGET",
-                    &format!("Added dynamic widget '{title}'."),
-                );
-                sup.emit_change("scenegraph");
-                (
-                    format!("Injected dynamic AI widget '{title}' into the live AEP Scenegraph."),
-                    "WIDGET ADDED".to_string(),
-                )
-            }
-            Err(e) => (
-                format!("Scenegraph add widget refused: {e}"),
-                "DENY".to_string(),
-            ),
-        }
-    } else if is_policy_system {
-        let lower = clean.to_lowercase();
-        if lower == "list" || lower == "status" || lower == "walls" {
-            let walls = load_walls(home).unwrap_or_default();
-            let active_n = walls.iter().filter(|w| w.enabled).count();
-            let sample: Vec<String> = walls
-                .iter()
-                .take(8)
-                .map(|w| format!("{} {}", w.label, w.name))
-                .collect();
-            (
-                format!(
-                    "Validation Walls active: {} / {}. Installed: {}.",
-                    active_n,
-                    walls.len(),
-                    sample.join(", ")
-                ),
-                format!("{} VALIDATION WALLS", walls.len()),
-            )
-        } else {
-            let short_name: String = clean
-                .split_whitespace()
-                .take(4)
-                .collect::<Vec<_>>()
-                .join(" ");
-            match add_wall_with_kind(home, &short_name, clean, "wasm_extension") {
-                Ok(wall) => {
-                    append_ledger(
-                        home,
-                        "ADMIT",
-                        wall.id,
-                        &format!("POLICY SYSTEM / {}", wall.name),
-                        "ADD VALIDATION WALL",
-                        &wall.rule,
-                    );
-                    sup.emit_change("walls");
-                    (
-                        format!(
-                            "Created Validation Wall {} ({}) as AI WASM extension {}. Artifact: {}.",
-                            wall.label, wall.name, wall.wall_id, wall.wasm_artifact
-                        ),
-                        format!("VALIDATION WALL {}", wall.label),
-                    )
-                }
-                Err(e) => (
-                    format!("Policy System could not add Validation Wall: {e}"),
-                    "ERROR".to_string(),
-                ),
-            }
-        }
-    } else {
-        let model_tag = gw
-            .active_provider()
-            .map(|p| format!("{} ({})", p.default_model, p.label))
-            .unwrap_or_else(|| "Model Gateway".to_string());
-        let live = probe_live_node();
-        let node_note = if live.ebn_connected {
-            format!(
-                " Base Node ledger {} at {} ms.",
-                live.ebn_ledger_entries, live.ebn_pulse_ms
-            )
-        } else {
-            String::new()
-        };
-        (
-            format!(
-                "Routed via {} on {}. Apps running: {} / {}. Pending requests: {}. Denied calls: {}.{}",
-                model_tag,
-                win.target,
-                running,
-                apps.len(),
-                pending_req,
-                denied_total,
-                node_note
-            ),
-            format!("{} PENDING", pending_req),
-        )
-    };
     win.messages.push(ChatMessage {
         role: "agent".to_string(),
-        text: reply,
-        meta,
-        timestamp_unix: ts,
+        text: outcome.reply,
+        meta: outcome.meta,
+        timestamp_unix: now_unix(),
     });
     if win.messages.len() > 60 {
         let drop_n = win.messages.len() - 60;
         win.messages.drain(0..drop_n);
     }
+    win.model_required = outcome.model_required;
+    win.ui_actions = outcome.ui_actions;
+
     let updated = win.clone();
     save_chats(home, &chats)?;
     Ok(updated)

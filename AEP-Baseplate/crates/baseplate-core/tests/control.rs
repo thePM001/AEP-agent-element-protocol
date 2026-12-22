@@ -548,11 +548,17 @@ fn floating_chat_windows_crud_and_live_messages() {
         br#"{"text":"Check active lanes"}"#,
     );
     assert_eq!(sent.status, 200);
-    let msgs = sent.json()["messages"].as_array().unwrap().clone();
+    let sent_json = sent.json();
+    assert_eq!(sent_json["model_required"], true);
+    let msgs = sent_json["messages"].as_array().unwrap().clone();
     assert!(msgs.iter().any(|m| m["text"] == "Check active lanes"));
-    assert!(msgs
-        .iter()
-        .any(|m| m["role"] == "agent" && m["text"].as_str().unwrap().contains("Apps running:")));
+    assert!(msgs.iter().any(|m| {
+        m["role"] == "agent"
+            && m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Connect an AI model in Model Gateway")
+    }));
 
     assert_eq!(
         call(addr, "DELETE", &format!("/api/chats/{id}"), UI, b"").status,
@@ -719,7 +725,102 @@ fn wasm_kernel_activation_and_ai_extension_wall_scaffold() {
     assert_eq!(status["base_node"]["wasm_kernel"]["enabled"], true);
     assert_eq!(status["extension_walls"][0], "ext.policy.no_bulk_export");
 
-    // Policy System pop-up chat authors and installs an AI WASM Policy Wall directly.
+    // Policy System pop-up chat routes through connected Model Gateway LLM tool-calling to author an AI WASM Validation Wall.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let llm_addr = listener.local_addr().unwrap();
+    let llm_thread = std::thread::spawn(move || {
+        for turn in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut hdr_end = None;
+            let mut clen = 0usize;
+            while let Ok(n) = std::io::Read::read(&mut stream, &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if hdr_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        hdr_end = Some(pos);
+                        let hstr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hstr.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    clen = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = hdr_end {
+                    if raw.len() >= he + 4 + clen {
+                        break;
+                    }
+                }
+            }
+            let body = if turn == 0 {
+                serde_json::json!({
+                    "id": "chatcmpl-pol-1",
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": [{
+                                "id": "call_wall_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "add_validation_wall",
+                                    "arguments": "{\"name\":\"Unsigned Payload Guard\",\"rule\":\"Block unsigned outbound payloads\"}"
+                                }
+                            }]
+                        }
+                    }]
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "id": "chatcmpl-pol-2",
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "Created Validation Wall Unsigned Payload Guard blocking unsigned outbound payloads."
+                        }
+                    }]
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+            let _ = std::io::Write::flush(&mut stream);
+        }
+    });
+    let gw_add = call(
+        addr,
+        "POST",
+        "/api/gateway/providers",
+        UI,
+        serde_json::json!({
+            "id": "local-policy-llm",
+            "kind": "local",
+            "label": "Local Policy LLM",
+            "base_url": format!("http://{llm_addr}/v1"),
+            "default_model": "local-policy-model",
+            "set_primary": true,
+            "connect": true
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(gw_add.status, 200);
+
     let pchat = call(
         addr,
         "POST",
@@ -749,6 +850,7 @@ fn wasm_kernel_activation_and_ai_extension_wall_scaffold() {
         .unwrap()
         .iter()
         .any(|w| w["rule"] == "Block unsigned outbound payloads" && w["kind"] == "wasm_extension"));
+    let _ = llm_thread.join();
 
     control.stop();
 }
@@ -1573,9 +1675,94 @@ fn baseplate_090_workspace_stream_checkpoint_undo_and_mount_guard() {
     let (_dir, _sup, control, _bundle) = setup(18454);
     let addr = control.addr();
 
-    // Workspace stream: default messages present, normal prompt admitted, dangerous prompt denied.
+    // Workspace stream: default messages present, disconnected turn requires Model Gateway,
+    // connected prompt executes real LLM turn with ADMIT, dangerous prompt denied immediately.
     let initial = call(addr, "GET", "/api/workspaces/ws-main/stream", &[], b"").json();
     assert!(initial.as_array().unwrap().len() >= 2);
+
+    let disconn_turn = call(
+        addr,
+        "POST",
+        "/api/workspaces/ws-main/stream",
+        UI,
+        br#"{"text":"Verify mount guard unit tests"}"#,
+    );
+    assert_eq!(disconn_turn.status, 200);
+    assert_eq!(
+        disconn_turn.json().as_array().unwrap().last().unwrap()["verdict"],
+        "MODEL_REQUIRED"
+    );
+
+    let ws_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_llm_addr = ws_listener.local_addr().unwrap();
+    let ws_llm_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = ws_listener.accept() {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut hdr_end = None;
+            let mut clen = 0usize;
+            while let Ok(n) = std::io::Read::read(&mut stream, &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if hdr_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        hdr_end = Some(pos);
+                        let hstr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hstr.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    clen = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = hdr_end {
+                    if raw.len() >= he + 4 + clen {
+                        break;
+                    }
+                }
+            }
+            let body = serde_json::json!({
+                "id": "chatcmpl-ws-1",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "Mount guard unit tests verified inside Main Workspace."
+                    }
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+            let _ = std::io::Write::flush(&mut stream);
+        }
+    });
+    let gw_ws = call(
+        addr,
+        "POST",
+        "/api/gateway/providers",
+        UI,
+        serde_json::json!({
+            "id": "local-ws-llm",
+            "kind": "local",
+            "label": "Local Workspace LLM",
+            "base_url": format!("http://{ws_llm_addr}/v1"),
+            "default_model": "ws-test-model",
+            "set_primary": true,
+            "connect": true
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(gw_ws.status, 200);
 
     let ok_turn = call(
         addr,
@@ -1589,6 +1776,7 @@ fn baseplate_090_workspace_stream_checkpoint_undo_and_mount_guard() {
         ok_turn.json().as_array().unwrap().last().unwrap()["verdict"],
         "ADMIT"
     );
+    let _ = ws_llm_thread.join();
 
     let blocked_turn = call(
         addr,
@@ -3086,15 +3274,19 @@ fn baseplate_160_policy_walls_label_strict_enforcement() {
     assert!(!shell_api.contains("Policy Wall"));
     assert!(!shell_api.contains("POLICY WALL"));
     assert!(shell_api.contains("\"15 / 15 VALIDATION WALLS\""));
-    assert!(shell_api.contains("\"VALIDATION WALL 08 DENY\""));
     let canvas_rs =
         std::fs::read_to_string(format!("{root}/crates/baseplate-core/src/canvas.rs")).unwrap();
+    let llm_rs =
+        std::fs::read_to_string(format!("{root}/crates/baseplate-core/src/llm.rs")).unwrap();
+    assert!(llm_rs.contains("\"VALIDATION WALL 08 DENY\""));
     assert!(!canvas_rs.contains("\"{} WALLS\""));
     assert!(!canvas_rs.contains("inspect active walls."));
     assert!(!canvas_rs.contains("Policy Wall"));
     assert!(!canvas_rs.contains("POLICY WALL"));
-    assert!(canvas_rs.contains("\"{} VALIDATION WALLS\""));
-    assert!(canvas_rs.contains("inspect active Validation Walls."));
+    assert!(!llm_rs.contains("Policy Wall"));
+    assert!(!llm_rs.contains("POLICY WALL"));
+    assert!(canvas_rs.contains("Validation Walls"));
+    assert!(llm_rs.contains("Validation Walls"));
 
     control.stop();
 }

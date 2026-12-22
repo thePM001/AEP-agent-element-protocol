@@ -17,9 +17,9 @@ import {
   buildConnectorsDirectoryView,
   buildOutputsDirectoryView,
   buildDetonateView,
-} from './ops-views.js?v=20261220u';
+} from './ops-views.js?v=20261222b';
 
-const T = await (await fetch('./ui/text.json?v=20261220u', { cache: 'no-store' })).json();
+const T = await (await fetch('./ui/text.json?v=20261222b', { cache: 'no-store' })).json();
 const t = (key) => (T[key] ? T[key].text : key);
 
 const $main = document.getElementById('main');
@@ -3993,26 +3993,47 @@ function workspaceSplitScreen() {
   const toolbar = h('div', 'ws-center-toolbar', canvasGraphBtn, popOutBtn, toggleInspBtn);
 
   // Bottom prompt composer
+  const bnModelOn = Boolean(state.canvas?.base_node?.model_connected && state.canvas?.base_node?.model_name);
+  const modelNoticeBar = !bnModelOn
+    ? h(
+      'div',
+      'ws-model-required-bar',
+      h('span', 'ws-model-required-text', 'Connect an AI model in Model Gateway to chat with this workspace in plain English.'),
+      btn('Connect AI Model', 'solid sm', () => go({ name: 'gateway' })),
+    )
+    : null;
   const composerInput = h('input', 'ws-composer-input');
   composerInput.type = 'text';
-  composerInput.placeholder = `Message ${titleCaseWs(ws.name)}...`;
+  composerInput.disabled = !bnModelOn;
+  composerInput.placeholder = bnModelOn
+    ? `Ask ${titleCaseWs(ws.name)} anything in plain English (${state.canvas.base_node.model_name})...`
+    : 'Connect an AI model in Model Gateway to chat with this workspace...';
   const sendBtn = h('button', 'ws-composer-send', icon('arrow_up'));
   sendBtn.type = 'submit';
+  sendBtn.disabled = !bnModelOn;
   sendBtn.setAttribute('aria-label', 'Send');
   const composerForm = h('form', 'ws-composer', composerInput, sendBtn);
   on(composerForm, 'submit', (e) => {
     e.preventDefault();
+    if (!bnModelOn) {
+      go({ name: 'gateway' });
+      return;
+    }
     const val = composerInput.value.trim();
     if (!val) return;
     composerInput.value = '';
     act(async () => {
       const updated = await api('POST', `/workspaces/${encodeURIComponent(ws.id)}/stream`, { text: val });
       state.wsStreams.set(ws.id, updated);
+      const last = Array.isArray(updated) ? updated[updated.length - 1] : null;
+      if (Array.isArray(last?.ui_actions) && last.ui_actions.length) {
+        await applyAgentUiActions(last.ui_actions);
+      }
     }, 'chat');
   });
 
   const centerPane = aepTag(
-    h('section', 'ws-center', toolbar, centerScroll, h('div', 'ws-composer-wrap', composerForm)),
+    h('section', 'ws-center', toolbar, centerScroll, h('div', 'ws-composer-wrap', modelNoticeBar, composerForm)),
     'BP-WS-00005',
   );
 
@@ -4349,6 +4370,13 @@ function buildGatewayBody(rerender) {
 
   const bannerActs = h('div', 'gw-prov-acts');
   if (gw.connected) {
+    bannerActs.append(btn('Open Agent Chat', 'solid sm', () => {
+      state.agentChatOpen = true;
+      state.agentChatMin = false;
+      renderBar();
+      renderFloating();
+      requestAnimationFrame(() => document.getElementById('bp-agent-chat-input')?.focus());
+    }));
     bannerActs.append(btn(t('disconnect'), 'line sm', () => act(() => api('PUT', '/gateway', { connected: false }))));
   } else if (providers.some((p) => p.enabled)) {
     bannerActs.append(btn('CONNECT', 'solid sm', () => act(() => api('PUT', '/gateway', { connected: true }))));
@@ -5140,7 +5168,31 @@ function renderEditLedgerPanel(book) {
 
 // ---------------------------------------------------------------- Floating Chat Windows
 
+async function applyAgentUiActions(actions) {
+  let needRefresh = false;
+  for (const a of (actions || [])) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.action === 'navigate' && a.view) {
+      if (a.view === 'canvas') go({ name: 'canvas', wsMode: 'all' });
+      else if (a.view === 'agent_platform') go({ name: 'agent_platform', tab: 'profiles' });
+      else if (a.view === 'settings') go({ name: 'settings', section: 'node' });
+      else go({ name: String(a.view) });
+    } else if (a.action === 'open_help') {
+      state.helpOpen = true;
+      renderBar();
+      renderFloating();
+    } else if (a.action === 'refresh') {
+      needRefresh = true;
+    }
+  }
+  if (needRefresh) {
+    await refresh();
+  }
+}
+
 function buildChatWindow(cfg) {
+  const bn = state.canvas?.base_node || {};
+  const modelOn = Boolean(bn.model_connected && bn.model_name);
   const win = aepTag(h('section', cfg.maximized ? 'chat-win maximized' : 'chat-win'), 'BP-CH-00001');
   win.style.left = `${cfg.x}px`;
   win.style.top = `${Math.min(cfg.y, Math.max(80, window.innerHeight - cfg.height - 74))}px`;
@@ -5166,11 +5218,22 @@ function buildChatWindow(cfg) {
   const head = h(
     'div',
     'chat-head',
-    h('div', 'chat-title-wrap', h('span', 'chat-title', cfg.target), h('span', 'chat-sub', cfg.subtitle)),
+    h('div', 'chat-title-wrap', h('span', 'chat-title', cfg.target), h('span', 'chat-sub', modelOn ? String(bn.model_name) : 'MODEL REQUIRED')),
     h('div', 'chat-controls', minBtn, maxBtn, clsBtn),
   );
 
   const body = h('div', 'chat-body');
+  if (!modelOn) {
+    body.append(
+      h(
+        'div',
+        'agent-chat-connect-card',
+        h('div', 'agent-chat-connect-title', 'CONNECT AN AI MODEL'),
+        h('div', 'agent-chat-connect-sub', 'Connect your provider in Model Gateway to chat here in plain English.'),
+        h('div', 'agent-chat-connect-acts', btn('Connect AI Model', 'solid sm', () => go({ name: 'gateway' }))),
+      ),
+    );
+  }
   for (const m of (cfg.messages || [])) {
     if (m.role === 'user') {
       body.append(h('div', 'msg-user', m.text));
@@ -5181,18 +5244,31 @@ function buildChatWindow(cfg) {
 
   const input = h('input', 'chat-input');
   input.type = 'text';
-  input.placeholder = isPolicySystemChat(cfg)
-    ? 'Describe a Validation Wall rule (or type status)...'
-    : t('message_agent');
+  input.disabled = !modelOn;
+  input.placeholder = !modelOn
+    ? 'Connect an AI model in Model Gateway first...'
+    : (isPolicySystemChat(cfg)
+      ? 'Describe any Validation Wall rule in plain English...'
+      : t('message_agent'));
   const sendBtn = h('button', 'chat-send', sendArrowSvg());
   sendBtn.type = 'submit';
+  sendBtn.disabled = !modelOn;
   const form = h('form', 'chat-input-bar', input, sendBtn);
   on(form, 'submit', (e) => {
     e.preventDefault();
+    if (!modelOn) {
+      go({ name: 'gateway' });
+      return;
+    }
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
-    act(() => api('POST', `/chats/${cfg.id}/messages`, { text }), 'chat');
+    act(async () => {
+      const updated = await api('POST', `/chats/${cfg.id}/messages`, { text });
+      if (Array.isArray(updated?.ui_actions) && updated.ui_actions.length) {
+        await applyAgentUiActions(updated.ui_actions);
+      }
+    }, 'chat');
   });
 
   const resizer = h('div', 'chat-resize');
@@ -5484,6 +5560,8 @@ function renderFloating() {
       notice,
       openHelp: () => { state.helpOpen = true; renderBar(); renderFloating(); },
       onClose: () => { state.agentChatOpen = false; state.agentChatMin = false; renderBar(); renderFloating(); },
+      applyUiActions: applyAgentUiActions,
+      refresh,
     });
     if (dockEl) nodes.push(dockEl);
   }

@@ -949,7 +949,7 @@ const HELP_TOPICS = {
       'Inspect recent check results and draft state.',
       'Run verification or jump back to the workspace graph.',
     ],
-    prompt: 'Open validation walls',
+    prompt: 'Show me all my Validation Walls and explain what they protect.',
   },
   workspace: {
     kicker: 'HELP / WORKSPACE STREAM',
@@ -960,7 +960,7 @@ const HELP_TOPICS = {
       'Add EDE pipelines or inspect individual components.',
       'Open a dedicated chat window or remove the workspace.',
     ],
-    prompt: 'Open system health',
+    prompt: 'Show my current System Health metrics and highlight any warnings.',
   },
   component: {
     kicker: 'HELP / COMPONENT',
@@ -970,7 +970,7 @@ const HELP_TOPICS = {
       'Toggle enabled state or edit component metadata.',
       'Delete the component or open a component chat.',
     ],
-    prompt: 'Open workspaces',
+    prompt: 'Summarize my workspaces and tell me which ones need verification.',
   },
   base_node: {
     kicker: 'HELP / BASE NODE',
@@ -1001,7 +1001,7 @@ const HELP_TOPICS = {
       'Enable, pause or remove this Validation Wall.',
       'Switch between built-in and AI WASM engine settings.',
     ],
-    prompt: 'Open security',
+    prompt: 'Help me review my Security settings and pending approvals.',
   },
   connector: {
     kicker: 'HELP / INPUT CONNECTOR',
@@ -1051,7 +1051,7 @@ const HELP_TOPICS = {
       'Switch between Profiles, Active Sessions and Session Logs tabs.',
       'Inspect minted agent identities and runtime activity.',
     ],
-    prompt: 'Open model gateway',
+    prompt: 'Check my Model Gateway configuration and tell me which model is active.',
   },
   detonate: {
     kicker: 'HELP / DETONATE',
@@ -1113,7 +1113,7 @@ const HELP_TOPICS = {
       'Create, toggle or inspect scheduled routines.',
       'Approve or deny queued quarantine items.',
     ],
-    prompt: 'Open validation walls',
+    prompt: 'Show me all my Validation Walls and explain what they protect.',
   },
   evidence_ledger: {
     kicker: 'HELP / EVIDENCE LEDGER',
@@ -1176,7 +1176,7 @@ const HELP_TOPICS = {
       'Activate PAM seats and inspect pre-boot Blast-Radius Capability Graphs.',
       'Co-sign agent manifests, resolve frozen ESCALATE checkpoints and scan read-only discovery inventories.',
     ],
-    prompt: 'Open security',
+    prompt: 'Help me review my Security settings and pending approvals.',
   },
   settings: {
     kicker: 'HELP / SETTINGS',
@@ -1186,7 +1186,7 @@ const HELP_TOPICS = {
       'Switch sections from the Settings tab strip.',
       'Adjust pulse interval, appearance preferences and device pairing.',
     ],
-    prompt: 'Open model gateway',
+    prompt: 'Check my Model Gateway configuration and tell me which model is active.',
   },
 };
 
@@ -1199,9 +1199,9 @@ export function helpTopicForView(view) {
     actions: [
       'Use the centered Go Back bezel flanked by Undo and Redo to move between pages.',
       'Press Ctrl+K for the Command Palette or right-click canvas nodes for quick actions.',
-      'Open Agent Chat anytime to run guided UI and system configuration steps.',
+      'Connect an AI model in Model Gateway to talk to Agent Chat in plain English.',
     ],
-    prompt: 'Open workspaces',
+    prompt: 'Explain what I can configure from this Baseplate screen.',
   };
 }
 
@@ -1263,7 +1263,7 @@ export function buildHelpModal(ctx) {
 }
 
 const CHAT_GEOM_KEY = 'baseplate_agent_chat_geom_v1';
-const CHAT_TABS_KEY = 'baseplate_agent_chat_tabs_v1';
+const CHAT_TABS_KEY = 'baseplate_agent_chat_tabs_v2';
 
 function loadChatGeom(state) {
   if (state?.agentChatGeom && typeof state.agentChatGeom === 'object') {
@@ -1291,6 +1291,9 @@ function saveChatGeom(state, g) {
 }
 
 function defaultChatTab(id = 'tab-general', title = 'General', pinned = true, modelLabel = '') {
+  const greeting = modelLabel
+    ? `Connected to ${modelLabel}. Ask anything in plain English - create workspaces, add Validation Walls, check system health or navigate anywhere in Baseplate.`
+    : 'Connect an AI model in Model Gateway to chat with Baseplate in plain English.';
   return {
     id,
     title,
@@ -1299,8 +1302,8 @@ function defaultChatTab(id = 'tab-general', title = 'General', pinned = true, mo
     messages: [
       {
         role: 'agent',
-        text: 'Ready to configure Baseplate faster. Drag this header to move, drag the bottom-right corner to resize, add tabs with + and pin chats to the bottom dock. Type commands like "new workspace staging", "open security", "add wall", "resources", "verify all" or "help".',
-        meta: modelLabel || 'Guided config mode',
+        text: greeting,
+        meta: modelLabel || 'MODEL GATEWAY REQUIRED',
         ts: Date.now(),
       },
     ],
@@ -1340,7 +1343,7 @@ export function buildBottomChatPinDock(ctx) {
   const { h, on, aepTag, state, renderBar, renderFloating } = ctx;
   const bn = state.canvas?.base_node || {};
   const modelOn = Boolean(bn.model_connected && bn.model_name);
-  const store = loadAgentChatStore(state, modelOn ? `Gateway: ${bn.model_name}` : 'Guided config mode');
+  const store = loadAgentChatStore(state, modelOn ? `${bn.model_name}` : '');
   const pinnedTabs = store.tabs.filter((tab) => Boolean(tab.pinned));
   const showActiveMin = state.agentChatOpen && state.agentChatMin;
   const items = [...pinnedTabs];
@@ -1400,11 +1403,16 @@ export function buildAgentChatDock(ctx) {
     notice,
     openHelp,
     onClose,
+    applyUiActions,
+    refresh,
   } = ctx;
 
   const bn = state.canvas?.base_node || {};
   const modelOn = Boolean(bn.model_connected && bn.model_name);
-  const store = loadAgentChatStore(state, modelOn ? `Gateway: ${bn.model_name}` : 'Guided config mode');
+  const activeModelLabel = modelOn
+    ? (bn.model_provider ? `${bn.model_name} (${bn.model_provider})` : String(bn.model_name))
+    : '';
+  const store = loadAgentChatStore(state, activeModelLabel);
   let activeTab = store.tabs.find((tab) => tab.id === store.activeId) || store.tabs[0];
   store.activeId = activeTab.id;
   if (!Array.isArray(activeTab.messages)) activeTab.messages = [];
@@ -1413,8 +1421,22 @@ export function buildAgentChatDock(ctx) {
     state.agentChatDraft = '';
   }
 
-  const pushLocal = (role, text, meta = '') => {
-    activeTab.messages.push({ role, text, meta, ts: Date.now() });
+  // Keep the initial greeting synchronized with live Model Gateway connection status.
+  if (activeTab.messages.length === 1 && activeTab.messages[0].role === 'agent') {
+    const curMeta = activeTab.messages[0].meta;
+    if (modelOn && curMeta === 'MODEL GATEWAY REQUIRED') {
+      activeTab.messages[0] = {
+        role: 'agent',
+        text: `Connected to ${activeModelLabel}. Ask anything in plain English - create workspaces, add Validation Walls, check system health or navigate anywhere in Baseplate.`,
+        meta: activeModelLabel,
+        ts: Date.now(),
+      };
+      saveAgentChatStore(store);
+    }
+  }
+
+  const pushLocal = (role, text, meta = '', extra = {}) => {
+    activeTab.messages.push({ role, text, meta, ts: Date.now(), ...extra });
     if (activeTab.messages.length > 60) activeTab.messages.shift();
     saveAgentChatStore(store);
   };
@@ -1425,7 +1447,7 @@ export function buildAgentChatDock(ctx) {
     if (found) return found;
     const created = await api('POST', '/chats', {
       target: threadTarget,
-      subtitle: modelOn ? String(bn.model_name) : 'CONFIG ASSISTANT',
+      subtitle: modelOn ? String(bn.model_name) : 'MODEL GATEWAY REQUIRED',
     });
     if (created && created.id) {
       state.chats = [...(state.chats || []).filter((c) => c.id !== created.id), created];
@@ -1434,92 +1456,23 @@ export function buildAgentChatDock(ctx) {
     return null;
   };
 
-  const handleCommand = async (raw) => {
+  const sendNaturalMessage = async (raw) => {
     const text = String(raw || '').trim();
-    if (!text) return;
+    if (!text || state.agentChatBusy) return;
+    if (!modelOn) {
+      pushLocal('user', text);
+      pushLocal(
+        'agent',
+        'Connect an AI model in Model Gateway first so Agent Chat can answer and configure Baseplate in plain English.',
+        'MODEL GATEWAY REQUIRED',
+        { modelRequired: true },
+      );
+      renderFloating();
+      return;
+    }
     pushLocal('user', text);
-    const low = text.toLowerCase();
-
-    const createMatch = text.match(/^(?:new|create|add)\s+workspace\s+(.+)$/i);
-    if (createMatch) {
-      const wsName = createMatch[1].trim();
-      try {
-        const ws = await api('POST', '/workspaces', { name: wsName, lane: 'dev' });
-        pushLocal('agent', `Created workspace "${ws?.name || wsName}" (${ws?.id || 'ok'}). Opening Workspaces directory.`, 'ACTION');
-        go({ name: 'workspaces' });
-      } catch (e) {
-        pushLocal('agent', `Failed to create workspace: ${e.message || e}`, 'ERROR');
-      }
-      render();
-      return;
-    }
-    if (low === 'help' || low === '?') {
-      pushLocal('agent', 'Opened contextual Help for the active menu.', 'ACTION');
-      openHelp();
-      return;
-    }
-    if (low.includes('add wall') || low.includes('new wall')) {
-      state.showAddWallInline = true;
-      pushLocal('agent', 'Opening Base Node with the Add Validation Wall form ready.', 'ACTION');
-      go({ name: 'base_node' });
-      return;
-    }
-    if (low.includes('verify all')) {
-      const wss = (state.canvas?.workspaces || []).filter((w) => !w.app_name);
-      for (const w of wss) {
-        await api('POST', `/workspaces/${encodeURIComponent(w.id)}/verify`).catch(() => {});
-      }
-      pushLocal('agent', `Triggered verification across ${wss.length} workspaces.`, 'ACTION');
-      render();
-      return;
-    }
-    if (/\b(resources|cpu|ram|memory|disk|load|uptime)\b/.test(low)) {
-      const r = state.canvas?.host_resources;
-      if (r) {
-        const d0 = Array.isArray(r.disks) && r.disks[0] ? `${r.disks[0].used_gb}/${r.disks[0].total_gb} GB (${r.disks[0].used_pct}%)` : 'n/a';
-        pushLocal(
-          'agent',
-          `Host ${r.hostname || 'local'}: CPU ${Number(r.cpu_pct || 0).toFixed(1)}% (${r.cpu_cores} cores), RAM ${Math.round(r.mem_used_mb || 0)}/${Math.round(r.mem_total_mb || 0)} MB (${r.mem_pct}%), Disk / ${d0}, Load ${Number(r.load_1m || 0).toFixed(2)}.`,
-          'LIVE METRICS',
-        );
-      } else {
-        pushLocal('agent', 'Host metrics not loaded yet. Opening System Health to refresh.', 'ACTION');
-        go({ name: 'health' });
-      }
-      render();
-      return;
-    }
-    const navMap = [
-      ['canvas', { name: 'canvas', wsMode: 'all' }, 'System Canvas'],
-      ['workspaces', { name: 'workspaces' }, 'Workspaces Directory'],
-      ['workspace', { name: 'workspaces' }, 'Workspaces Directory'],
-      ['gateway', { name: 'gateway' }, 'Model Gateway'],
-      ['model', { name: 'gateway' }, 'Model Gateway'],
-      ['health', { name: 'health' }, 'System Health'],
-      ['security', { name: 'security' }, 'Security'],
-      ['validation wall', { name: 'policies' }, 'Validation Walls'],
-      ['wall', { name: 'policies' }, 'Validation Walls'],
-      ['polic', { name: 'policies' }, 'Validation Walls'],
-      ['application', { name: 'home' }, 'Applications'],
-      ['app', { name: 'home' }, 'Applications'],
-      ['nodelet', { name: 'nodelets' }, 'Base Nodelets'],
-      ['routine', { name: 'routines' }, 'Routines'],
-      ['agent platform', { name: 'agent_platform', tab: 'profiles' }, 'Agent Platform'],
-      ['evidence', { name: 'evidence_ledger' }, 'Evidence Ledger'],
-      ['intent', { name: 'intent_ledger' }, 'Intent Ledger'],
-      ['runspace', { name: 'runspaces' }, 'Runspaces'],
-      ['pam', { name: 'pam_module' }, 'PAM Module'],
-      ['setting', { name: 'settings', section: 'node' }, 'Settings'],
-    ];
-    if (/^(open|go to|show|navigate)\s+/.test(low)) {
-      const hit = navMap.find(([k]) => low.includes(k));
-      if (hit) {
-        pushLocal('agent', `Navigated to ${hit[2]}.`, 'ACTION');
-        go(hit[1]);
-        return;
-      }
-    }
-
+    state.agentChatBusy = true;
+    renderFloating();
     try {
       const thread = await ensureChatThread();
       if (thread && thread.id) {
@@ -1527,17 +1480,30 @@ export function buildAgentChatDock(ctx) {
         if (updated && Array.isArray(updated.messages)) {
           const lastReply = [...updated.messages].reverse().find((m) => m.role !== 'user');
           if (lastReply?.text) {
-            pushLocal('agent', lastReply.text, lastReply.meta || (modelOn ? bn.model_name : 'BASE NODE'));
+            pushLocal(
+              'agent',
+              lastReply.text,
+              lastReply.meta || activeModelLabel,
+              { modelRequired: Boolean(updated.model_required) },
+            );
           }
           state.chats = (state.chats || []).map((c) => (c.id === updated.id ? updated : c));
+          if (Array.isArray(updated.ui_actions) && updated.ui_actions.length && typeof applyUiActions === 'function') {
+            await applyUiActions(updated.ui_actions);
+          } else if (typeof refresh === 'function') {
+            await refresh();
+          }
         }
       } else {
-        pushLocal('agent', 'Connect a provider in Model Gateway for freeform LLM answers, or use quick actions above.', 'GUIDED');
+        pushLocal('agent', 'Could not initialize the Agent Chat thread.', 'ERROR');
       }
     } catch (e) {
-      pushLocal('agent', `Backend chat unavailable: ${e.message || e}`, 'ERROR');
+      pushLocal('agent', `Model Gateway chat failed: ${e.message || e}`, 'GATEWAY ERROR');
+    } finally {
+      state.agentChatBusy = false;
     }
     render();
+    renderFloating();
   };
 
   if (state.agentChatMin) {
@@ -1610,7 +1576,7 @@ export function buildAgentChatDock(ctx) {
       'agent-chat-title-wrap',
       h('span', modelOn ? 'dot' : 'dot off'),
       h('span', 'agent-chat-title', 'AGENT CHAT'),
-      h('span', 'agent-chat-mode', modelOn ? String(bn.model_name).toUpperCase() : 'GUIDED'),
+      h('span', 'agent-chat-mode', modelOn ? String(bn.model_name).toUpperCase() : 'MODEL REQUIRED'),
     ),
     h('div', 'agent-chat-win-acts', pinWinBtn, minBtn, maxBtn, closeBtn),
   );
@@ -1731,7 +1697,7 @@ export function buildAgentChatDock(ctx) {
   addTabBtn.setAttribute('aria-label', 'New chat tab');
   on(addTabBtn, 'click', () => {
     store.seq = (Number(store.seq) || store.tabs.length) + 1;
-    const nt = defaultChatTab(`tab-${Date.now()}-${store.seq}`, `Tab ${store.seq}`, false, modelOn ? `Gateway: ${bn.model_name}` : 'Guided config mode');
+    const nt = defaultChatTab(`tab-${Date.now()}-${store.seq}`, `Tab ${store.seq}`, false, activeModelLabel);
     store.tabs.push(nt);
     store.activeId = nt.id;
     saveAgentChatStore(store);
@@ -1743,21 +1709,67 @@ export function buildAgentChatDock(ctx) {
     'div',
     'agent-chat-chips',
     btn('New Workspace', 'line sm', () => { state.panel = { kind: 'add_workspace' }; renderFloating(); }),
-    btn('Add Wall', 'line sm', () => { state.showAddWallInline = true; go({ name: 'base_node' }); }),
-    btn('Resources', 'line sm', () => handleCommand('resources')),
+    btn('Add Validation Wall', 'line sm', () => { state.showAddWallInline = true; go({ name: 'base_node' }); }),
+    btn('System Health', 'line sm', () => go({ name: 'health' })),
     btn('Model Gateway', 'line sm', () => go({ name: 'gateway' })),
     btn('Workspaces', 'line sm', () => go({ name: 'workspaces' })),
     btn('Security', 'line sm', () => go({ name: 'security' })),
   );
 
+  const connectBanner = !modelOn
+    ? h(
+      'div',
+      'agent-chat-connect-card',
+      h('div', 'agent-chat-connect-title', 'CONNECT AN AI MODEL TO CHAT'),
+      h(
+        'div',
+        'agent-chat-connect-sub',
+        'Agent Chat connects to your AI provider in Model Gateway (OpenAI, Google Gemini, xAI Grok, DeepSeek, OpenRouter or a Local Model) so you can ask questions and manage Baseplate in plain English.',
+      ),
+      h(
+        'div',
+        'agent-chat-connect-acts',
+        btn('Connect AI Model', 'solid sm', () => {
+          go({ name: 'gateway' });
+          renderFloating();
+        }),
+      ),
+    )
+    : null;
+
   const msgs = h('div', 'agent-chat-msgs');
   for (const m of activeTab.messages) {
+    const msgKids = [
+      h('div', 'agent-msg-text', m.text),
+      m.meta ? h('div', 'agent-msg-meta', m.meta) : null,
+    ];
+    if (m.modelRequired) {
+      msgKids.push(
+        h(
+          'div',
+          'agent-msg-cta',
+          btn('Connect AI Model', 'solid sm', () => {
+            go({ name: 'gateway' });
+            renderFloating();
+          }),
+        ),
+      );
+    }
     msgs.append(
       h(
         'div',
         m.role === 'user' ? 'agent-msg user' : 'agent-msg agent',
-        h('div', 'agent-msg-text', m.text),
-        m.meta ? h('div', 'agent-msg-meta', m.meta) : null,
+        ...msgKids,
+      ),
+    );
+  }
+  if (state.agentChatBusy) {
+    msgs.append(
+      h(
+        'div',
+        'agent-msg agent thinking',
+        h('div', 'agent-msg-text', `Thinking with ${activeModelLabel || 'Model Gateway'}...`),
+        h('div', 'agent-msg-meta', 'LIVE MODEL GATEWAY'),
       ),
     );
   }
@@ -1766,7 +1778,10 @@ export function buildAgentChatDock(ctx) {
   input.id = 'bp-agent-chat-input';
   input.type = 'text';
   input.value = activeTab.draft || '';
-  input.placeholder = 'Ask or command (e.g. "open security", "new workspace demo")...';
+  input.disabled = !modelOn || Boolean(state.agentChatBusy);
+  input.placeholder = modelOn
+    ? 'Ask anything in plain English...'
+    : 'Connect an AI model in Model Gateway to chat in plain English...';
   input.setAttribute('aria-label', 'Message Agent Chat');
   on(input, 'input', () => {
     activeTab.draft = input.value;
@@ -1774,12 +1789,17 @@ export function buildAgentChatDock(ctx) {
   });
 
   const sendAction = async () => {
+    if (!modelOn) {
+      go({ name: 'gateway' });
+      renderFloating();
+      return;
+    }
     const val = input.value.trim();
-    if (!val) return;
+    if (!val || state.agentChatBusy) return;
     activeTab.draft = '';
     input.value = '';
     saveAgentChatStore(store);
-    await handleCommand(val);
+    await sendNaturalMessage(val);
     requestAnimationFrame(() => {
       const box = document.querySelector('#bp-agent-chat-dock .agent-chat-msgs');
       if (box) box.scrollTop = box.scrollHeight;
@@ -1799,7 +1819,10 @@ export function buildAgentChatDock(ctx) {
     }
   });
 
-  const sendBtn = btn('Send', 'y sm', () => sendAction());
+  const sendBtn = modelOn
+    ? btn(state.agentChatBusy ? 'Sending...' : 'Send', 'y sm', () => sendAction())
+    : btn('Connect Model', 'y sm', () => { go({ name: 'gateway' }); renderFloating(); });
+  if (state.agentChatBusy) sendBtn.disabled = true;
   const form = h('div', 'agent-chat-form', input, sendBtn);
 
   const resizeHandle = aepTag ? aepTag(h('div', 'agent-chat-resize'), 'BP-AC-00004') : h('div', 'agent-chat-resize');
@@ -1814,11 +1837,12 @@ export function buildAgentChatDock(ctx) {
   resizeBottom.setAttribute('title', 'Drag edge to resize height');
   bindDrag(resizeBottom, 's');
 
-  dock.append(headEl, tabBar, chips, msgs, form, resizeRight, resizeBottom, resizeHandle);
+  dock.append(headEl, tabBar, chips, connectBanner, msgs, form, resizeRight, resizeBottom, resizeHandle);
   requestAnimationFrame(() => {
     msgs.scrollTop = msgs.scrollHeight;
   });
   void act;
+  void openHelp;
   return aepTag ? aepTag(dock, 'BP-AC-00001') : dock;
 }
 

@@ -502,12 +502,16 @@ pub struct WorkspaceStreamMessage {
     pub workspace_id: String,
     pub role: String, // "operator" | "caw"
     pub actor: String,
-    pub verdict: String,       // "ADMIT" | "DENY" | ""
+    pub verdict: String,       // "ADMIT" | "DENY" | "MODEL_REQUIRED" | ""
     pub walls_summary: String, // "15 / 15 VALIDATION WALLS"
     pub text: String,
     pub artifact_path: String,
     pub artifact_badge: String,
     pub timestamp_unix: u64,
+    #[serde(default)]
+    pub model_required: bool,
+    #[serde(default)]
+    pub ui_actions: Vec<Value>,
 }
 
 impl Default for WorkspaceStreamMessage {
@@ -523,6 +527,8 @@ impl Default for WorkspaceStreamMessage {
             artifact_path: String::new(),
             artifact_badge: String::new(),
             timestamp_unix: 0,
+            model_required: false,
+            ui_actions: Vec::new(),
         }
     }
 }
@@ -541,6 +547,8 @@ fn default_workspace_streams() -> Vec<WorkspaceStreamMessage> {
             artifact_path: String::new(),
             artifact_badge: String::new(),
             timestamp_unix: now.saturating_sub(180),
+            model_required: false,
+            ui_actions: Vec::new(),
         },
         WorkspaceStreamMessage {
             id: "ws-msg-main-2".to_string(),
@@ -553,6 +561,8 @@ fn default_workspace_streams() -> Vec<WorkspaceStreamMessage> {
             artifact_path: "src/sandbox/mount_guard.rs".to_string(),
             artifact_badge: "42 PASS - EDE READY".to_string(),
             timestamp_unix: now.saturating_sub(120),
+            model_required: false,
+            ui_actions: Vec::new(),
         },
         WorkspaceStreamMessage {
             id: "ws-msg-sandbox-1".to_string(),
@@ -565,6 +575,8 @@ fn default_workspace_streams() -> Vec<WorkspaceStreamMessage> {
             artifact_path: "docs/architecture/overview.md".to_string(),
             artifact_badge: "SCANNED - READY".to_string(),
             timestamp_unix: now.saturating_sub(240),
+            model_required: false,
+            ui_actions: Vec::new(),
         },
         WorkspaceStreamMessage {
             id: "ws-msg-release-1".to_string(),
@@ -577,6 +589,8 @@ fn default_workspace_streams() -> Vec<WorkspaceStreamMessage> {
             artifact_path: "/demo/releases/demo-app-1.0.0.sha256".to_string(),
             artifact_badge: "STAGE HOLD".to_string(),
             timestamp_unix: now.saturating_sub(300),
+            model_required: false,
+            ui_actions: Vec::new(),
         },
     ]
 }
@@ -592,7 +606,12 @@ fn load_all_streams(home: &Home) -> Result<Vec<WorkspaceStreamMessage>, CoreErro
 
 fn save_all_streams(home: &Home, list: &[WorkspaceStreamMessage]) -> Result<(), CoreError> {
     fs::create_dir_all(canvas_dir(home))?;
-    let body = serde_json::to_string_pretty(list).map_err(|e| CoreError::Io(e.to_string()))?;
+    let mut persisted = list.to_vec();
+    for m in &mut persisted {
+        m.ui_actions.clear();
+    }
+    let body =
+        serde_json::to_string_pretty(&persisted).map_err(|e| CoreError::Io(e.to_string()))?;
     fs::write(streams_path(home), body)?;
     Ok(())
 }
@@ -628,6 +647,11 @@ pub fn post_workspace_message(
     let total_walls = walls.len().max(1);
 
     let mut all = load_all_streams(home)?;
+    let prior_history: Vec<(String, String)> = all
+        .iter()
+        .filter(|m| m.workspace_id == ws_id)
+        .map(|m| (m.role.clone(), m.text.clone()))
+        .collect();
     let ts = now_unix();
     let seq = all.len() + 1;
     all.push(WorkspaceStreamMessage {
@@ -637,82 +661,40 @@ pub fn post_workspace_message(
         actor: "OPERATOR".to_string(),
         verdict: String::new(),
         walls_summary: String::new(),
-        text: clean.chars().take(600).collect(),
+        text: clean.chars().take(2000).collect(),
         artifact_path: String::new(),
         artifact_badge: String::new(),
         timestamp_unix: ts,
+        model_required: false,
+        ui_actions: Vec::new(),
     });
 
-    let lower = clean.to_lowercase();
-    let blocked = lower.contains("rm -rf")
-        || lower.contains("bypass policy")
-        || lower.contains("exfiltrate")
-        || lower.contains("/etc/shadow");
-    let first_ede = ws
-        .components
-        .iter()
-        .find(|c| c.kind == "ede")
-        .map(|c| c.name.clone())
-        .unwrap_or_else(|| format!("ede-{}", ws.id));
-
-    let (verdict, reply, artifact_path, artifact_badge) = if blocked {
-        sup.record_invalidations(1);
-        append_ledger(
-            home,
-            "DENY",
-            8,
-            &format!("{} / CAW-01", ws.name),
-            "WORKSPACE STREAM",
-            &format!("Denied prompt violating Base Node containment: {}", clean),
-        );
-        (
-            "DENY".to_string(),
-            "Validation Wall 08 denied this request inside the isolated CAW cell. Containment boundaries remain sealed.".to_string(),
-            String::new(),
-            "VALIDATION WALL 08 DENY".to_string(),
-        )
-    } else {
-        append_ledger(
-            home,
-            "ADMIT",
-            14,
-            &format!("{} / CAW-01", ws.name),
-            "WORKSPACE STREAM",
-            &format!(
-                "Executed governed CAW turn for {} on draft {}.",
-                ws.name, first_ede
-            ),
-        );
-        (
-            "ADMIT".to_string(),
-            format!(
-                "Executed inside {} isolated cell across {enabled_walls} active Validation Walls. Draft {first_ede} is updated and ready for verify or promote.",
-                ws.name
-            ),
-            format!("workspaces/{}/{first_ede}.patch", ws.id),
-            "CHECKS PASS - EDE READY".to_string(),
-        )
-    };
-
-    all.push(WorkspaceStreamMessage {
+    let outcome = crate::llm::run_workspace_stream_turn(sup, ws, &prior_history, clean);
+    let reply_msg = WorkspaceStreamMessage {
         id: format!("ws-msg-{ts}-{}", seq + 1),
         workspace_id: ws_id.to_string(),
         role: "caw".to_string(),
         actor: "CAW-01".to_string(),
-        verdict,
+        verdict: outcome.verdict,
         walls_summary: format!("{enabled_walls} / {total_walls} VALIDATION WALLS"),
-        text: reply,
-        artifact_path,
-        artifact_badge,
-        timestamp_unix: ts,
-    });
+        text: outcome.reply,
+        artifact_path: outcome.artifact_path,
+        artifact_badge: outcome.artifact_badge,
+        timestamp_unix: now_unix(),
+        model_required: outcome.model_required,
+        ui_actions: outcome.ui_actions,
+    };
+    all.push(reply_msg);
 
     if all.len() > 200 {
         let drop_n = all.len() - 200;
         all.drain(0..drop_n);
     }
     save_all_streams(home, &all)?;
-    workspace_stream(home, ws_id)
+    Ok(all
+        .into_iter()
+        .filter(|m| m.workspace_id == ws_id)
+        .collect())
 }
 
 pub fn list_workspace_checkpoints(home: &Home, ws_id: &str) -> Result<Value, CoreError> {
