@@ -6904,10 +6904,10 @@ function settingsScreen() {
     account: {
       operator_name: 'Operator',
       operator_email: '',
-      organization: 'Demo Hangar',
+      organization: 'Local Workspace',
       storefront_url: 'https://fa.newlisbon.agency',
       vending_mint_url: 'https://api.fa.newlisbon.agency',
-      billing_portal_url: 'https://fa.newlisbon.agency/billing',
+      billing_portal_url: 'https://fa.newlisbon.agency/manage',
       settlement_method: 'stripe',
       monthly_spend_cap_usd: 150,
       fa_status: 'offline_lease',
@@ -6916,7 +6916,7 @@ function settingsScreen() {
     runspaces: { licensed: false, active_seats: 0, max_seats: 4, seats: [] },
     capabilities: [],
     licensed_count: 0,
-    total_capabilities: 5,
+    total_capabilities: 2,
     spend_summary: { monthly_spend_cap_usd: 150, active_routines_cap_usd: 0, active_routines_count: 0 },
   };
   const acc = accSnap.account || {};
@@ -7047,7 +7047,7 @@ function settingsScreen() {
           h('div', 'bp-row-title', 'NLA Fa Billing Portal Handoff Ready'),
           h('div', 'bp-row-sub', `${state.billingPortalInfo.vending_mint_url} (${state.billingPortalInfo.vending_endpoint})`),
         ),
-        numOut(state.billingPortalInfo.portal_url || 'https://fa.newlisbon.agency/billing'),
+        numOut(state.billingPortalInfo.portal_url || 'https://fa.newlisbon.agency/manage'),
       )
       : null;
 
@@ -7061,7 +7061,7 @@ function settingsScreen() {
     opEmailIn.value = acc.operator_email || '';
     const orgIn = h('input', 'panel-input');
     orgIn.type = 'text';
-    orgIn.value = acc.organization || 'Demo Hangar';
+    orgIn.value = acc.organization || 'Local Workspace';
     const capIn = h('input', 'panel-input');
     capIn.type = 'number';
     capIn.min = '10';
@@ -8346,7 +8346,7 @@ function runspacesScreen() {
   const defaultDid = bn.node_id || 'did:aep:node-1';
   const rs = state.runspaces || {
     sku: 'aep-runspaces-addon-v1.aep-cart',
-    purchase_url: 'https://fa.newlisbon.agency/checkout/aep-runspaces-addon-v1',
+    purchase_url: 'https://fa.newlisbon.agency/runspaces',
     vending_mint_url: 'https://api.fa.newlisbon.agency',
     activation_code: null,
     max_seats: 4,
@@ -9550,7 +9550,7 @@ function pamModuleScreen() {
     entitlement_error_code: 'aep.pam.entitlement_required',
     entitlement: {
       sku: 'aep-pam-addon-v1.aep-cart',
-      purchase_url: 'https://fa.newlisbon.agency/checkout/aep-pam-addon-v1',
+      purchase_url: 'https://fa.newlisbon.agency/pam',
       vending_mint_url: 'https://api.fa.newlisbon.agency',
       activation_code: null,
       max_seats: 4,
@@ -9620,7 +9620,7 @@ function pamModuleScreen() {
         });
       }, 'success'), 'lock_open'),
       btn(t('purchase_addon'), 'line sm', () => {
-        window.open(ent.purchase_url || 'https://fa.newlisbon.agency/checkout/aep-pam-addon-v1', '_blank', 'noopener');
+        window.open(ent.purchase_url || 'https://fa.newlisbon.agency/pam', '_blank', 'noopener');
       }, 'shopping_cart'),
     ),
   );

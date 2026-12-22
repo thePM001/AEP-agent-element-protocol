@@ -18,7 +18,7 @@ use crate::{read_to_string_nofollow, write_atomic_mode, CoreError, Home};
 /// Paid AEP 2.9 PAM replacement add-on cartridge SKU.
 pub const PAM_SKU: &str = "aep-pam-addon-v1.aep-cart";
 /// Public checkout page for acquiring an AEP-FA PAM add-on license.
-pub const PAM_PURCHASE_URL: &str = "https://fa.newlisbon.agency/checkout/aep-pam-addon-v1";
+pub const PAM_PURCHASE_URL: &str = "https://fa.newlisbon.agency/pam";
 /// Vending Mint API base URL serving encrypted `.aep-cart` v2 bundles and Biscuit leases.
 pub const VENDING_MINT_URL: &str = "https://api.fa.newlisbon.agency";
 /// Canonical deterministic refusal code on missing, expired, revoked or DID-mismatched PAM lease.

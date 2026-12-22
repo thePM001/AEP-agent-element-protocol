@@ -1755,58 +1755,6 @@ fn default_fa_capabilities() -> Vec<FaCapabilityRecord> {
             lease_issued_unix: None,
             lease_expires_unix: None,
         },
-        FaCapabilityRecord {
-            id: "aep-ci".to_string(),
-            name: "AEP CI Cartridge".to_string(),
-            sku: "aep-ci-v1.aep-cart".to_string(),
-            wasm_module: "aep-ci.wasm".to_string(),
-            description: "Local AEP conformance checks, validation wall gates and gVisor build verification.".to_string(),
-            checkout_url: "https://fa.newlisbon.agency/checkout/aep-ci-v1".to_string(),
-            licensed: false,
-            activation_code: None,
-            epoch: 1,
-            lease_issued_unix: None,
-            lease_expires_unix: None,
-        },
-        FaCapabilityRecord {
-            id: "aep-ontology-maker".to_string(),
-            name: "AEP Ontology Maker".to_string(),
-            sku: "aep-ontology-maker-v1.aep-cart".to_string(),
-            wasm_module: "aep-ontology-maker.wasm".to_string(),
-            description: "Local domain ontology extraction and structured schema synthesis via BYOK inference.".to_string(),
-            checkout_url: "https://fa.newlisbon.agency/checkout/aep-ontology-maker-v1".to_string(),
-            licensed: false,
-            activation_code: None,
-            epoch: 1,
-            lease_issued_unix: None,
-            lease_expires_unix: None,
-        },
-        FaCapabilityRecord {
-            id: "aep-stigmergy-pro".to_string(),
-            name: "Private Fleet Stigmergy".to_string(),
-            sku: "aep-stigmergy-pro-v1.aep-cart".to_string(),
-            wasm_module: "aep-stigmergy-pro.wasm".to_string(),
-            description: "Zero-knowledge multi-node Stigmergy sync over customer-owned S3, R2, Git or MongoDB.".to_string(),
-            checkout_url: "https://fa.newlisbon.agency/checkout/aep-stigmergy-pro-v1".to_string(),
-            licensed: false,
-            activation_code: None,
-            epoch: 1,
-            lease_issued_unix: None,
-            lease_expires_unix: None,
-        },
-        FaCapabilityRecord {
-            id: "agentstream".to_string(),
-            name: "Agentstream Polygres".to_string(),
-            sku: "aep-agentstream-v1.aep-cart".to_string(),
-            wasm_module: "aep-agentstream.wasm".to_string(),
-            description: "Paid Polygres memory, graph input connector and verified EDE ingest store.".to_string(),
-            checkout_url: "https://fa.newlisbon.agency/checkout/aep-agentstream-v1".to_string(),
-            licensed: false,
-            activation_code: None,
-            epoch: 1,
-            lease_issued_unix: None,
-            lease_expires_unix: None,
-        },
     ]
 }
 
@@ -1815,10 +1763,10 @@ impl Default for AccountBillingStore {
         Self {
             operator_name: "Operator".to_string(),
             operator_email: String::new(),
-            organization: "Demo Hangar".to_string(),
+            organization: "Local Workspace".to_string(),
             storefront_url: "https://fa.newlisbon.agency".to_string(),
             vending_mint_url: crate::runspaces::VENDING_MINT_URL.to_string(),
-            billing_portal_url: "https://fa.newlisbon.agency/billing".to_string(),
+            billing_portal_url: "https://fa.newlisbon.agency/manage".to_string(),
             settlement_method: "stripe".to_string(),
             monthly_spend_cap_usd: 150,
             capabilities: default_fa_capabilities(),
@@ -1832,20 +1780,61 @@ fn account_path(home: &Home) -> PathBuf {
 
 fn load_account_store(home: &Home) -> Result<AccountBillingStore, CoreError> {
     let path = account_path(home);
-    let mut store = if path.is_file() {
+    let existed = path.is_file();
+    let mut store = if existed {
         let raw = fs::read_to_string(&path)?;
         serde_json::from_str::<AccountBillingStore>(&raw).unwrap_or_default()
     } else {
         AccountBillingStore::default()
     };
-    if store.capabilities.is_empty() {
-        store.capabilities = default_fa_capabilities();
-    } else {
-        for def in default_fa_capabilities() {
-            if !store.capabilities.iter().any(|c| c.id == def.id) {
-                store.capabilities.push(def);
+    let canonical = default_fa_capabilities();
+    let mut migrated = false;
+
+    if store.billing_portal_url.trim().is_empty()
+        || store
+            .billing_portal_url
+            .trim_end_matches('/')
+            .ends_with("/billing")
+    {
+        store.billing_portal_url = "https://fa.newlisbon.agency/manage".to_string();
+        migrated = true;
+    }
+    if store.organization.trim() == "Demo Hangar" {
+        store.organization = "Local Workspace".to_string();
+        migrated = true;
+    }
+
+    let before_len = store.capabilities.len();
+    store
+        .capabilities
+        .retain(|c| canonical.iter().any(|def| def.id == c.id));
+    if store.capabilities.len() != before_len {
+        migrated = true;
+    }
+
+    for def in canonical {
+        if let Some(existing) = store.capabilities.iter_mut().find(|c| c.id == def.id) {
+            if existing.name != def.name
+                || existing.sku != def.sku
+                || existing.wasm_module != def.wasm_module
+                || existing.description != def.description
+                || existing.checkout_url != def.checkout_url
+            {
+                existing.name = def.name;
+                existing.sku = def.sku;
+                existing.wasm_module = def.wasm_module;
+                existing.description = def.description;
+                existing.checkout_url = def.checkout_url;
+                migrated = true;
             }
+        } else {
+            store.capabilities.push(def);
+            migrated = true;
         }
+    }
+
+    if existed && migrated {
+        let _ = save_account_store(home, &store);
     }
     Ok(store)
 }

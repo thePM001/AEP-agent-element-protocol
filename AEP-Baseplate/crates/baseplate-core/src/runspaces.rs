@@ -13,8 +13,7 @@ use crate::{CoreError, Home};
 /// Paid AEP 2.9 Runspaces add-on cartridge SKU.
 pub const RUNSPACES_SKU: &str = "aep-runspaces-addon-v1.aep-cart";
 /// Public checkout page for acquiring an AEP-FA Runspaces license.
-pub const RUNSPACES_PURCHASE_URL: &str =
-    "https://fa.newlisbon.agency/checkout/aep-runspaces-addon-v1";
+pub const RUNSPACES_PURCHASE_URL: &str = "https://fa.newlisbon.agency/runspaces";
 /// Vending Mint API base URL serving encrypted `.aep-cart` v2 bundles and Biscuit leases.
 pub const VENDING_MINT_URL: &str = "https://api.fa.newlisbon.agency";
 /// Default maximum active Base Nodes per license.

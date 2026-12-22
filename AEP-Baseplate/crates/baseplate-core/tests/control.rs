@@ -1818,7 +1818,7 @@ fn aep_fa_account_billing_and_capabilities_round_trip() {
         init["account"]["vending_mint_url"],
         "https://api.fa.newlisbon.agency"
     );
-    assert_eq!(init["total_capabilities"], 6);
+    assert_eq!(init["total_capabilities"], 2);
     assert_eq!(init["runspaces"]["max_seats"], 4);
     assert_eq!(init["pam"]["sku"], "aep-pam-addon-v1.aep-cart");
     assert_eq!(init["pam"]["max_seats"], 4);
@@ -1836,7 +1836,7 @@ fn aep_fa_account_billing_and_capabilities_round_trip() {
     assert_eq!(uj["account"]["settlement_method"], "x402");
     assert_eq!(uj["account"]["monthly_spend_cap_usd"], 250);
 
-    // Unlock Runspaces and AEP CI via NLA Fa activation code.
+    // Unlock Runspaces and PAM via AEP Fa activation code.
     let unlocked_rs = call(
         addr,
         "POST",
@@ -1848,15 +1848,15 @@ fn aep_fa_account_billing_and_capabilities_round_trip() {
     assert_eq!(unlocked_rs.json()["runspaces"]["licensed"], true);
     assert_eq!(unlocked_rs.json()["runspaces"]["active_seats"], 1);
 
-    let unlocked_ci = call(
+    let unlocked_pam = call(
         addr,
         "POST",
         "/api/account/unlock",
         UI,
-        br#"{"capability_id":"aep-ci","code":"AEP-DEMO-CI01-0002"}"#,
+        br#"{"capability_id":"aep-pam","code":"AEP-DEMO-PAM1-0002"}"#,
     );
-    assert_eq!(unlocked_ci.status, 200);
-    assert_eq!(unlocked_ci.json()["licensed_count"], 2);
+    assert_eq!(unlocked_pam.status, 200);
+    assert_eq!(unlocked_pam.json()["licensed_count"], 2);
 
     let refreshed = call(addr, "POST", "/api/account/refresh-leases", UI, b"");
     assert_eq!(refreshed.status, 200);
@@ -1868,7 +1868,7 @@ fn aep_fa_account_billing_and_capabilities_round_trip() {
     let revoked = call(
         addr,
         "POST",
-        "/api/account/capabilities/aep-ci/revoke",
+        "/api/account/capabilities/aep-pam/revoke",
         UI,
         b"",
     );
