@@ -961,6 +961,35 @@ fn route(sup: &Arc<Supervisor>, request: &Request, addr: SocketAddr, csrf_token:
                 .map(|ws| json!(ws))
         }
         ("GET", ["canvas", "snapshot"]) => crate::canvas::snapshot(sup),
+        ("GET", ["topology"]) => {
+            let want_gap = query
+                .iter()
+                .any(|(k, v)| k == "format" && v.eq_ignore_ascii_case("gap"));
+            match crate::vgraph::topology_snapshot_from_supervisor(sup) {
+                Ok(val) if want_gap => {
+                    let body = val["gap_source"].as_str().unwrap_or("").as_bytes().to_vec();
+                    return Response {
+                        status: 200,
+                        headers: vec![
+                            Header {
+                                name: "content-type".into(),
+                                value: "text/plain; charset=utf-8".into(),
+                            },
+                            Header {
+                                name: "cache-control".into(),
+                                value: "no-store".into(),
+                            },
+                            Header {
+                                name: "x-content-type-options".into(),
+                                value: "nosniff".into(),
+                            },
+                        ],
+                        body,
+                    };
+                }
+                other => other,
+            }
+        }
         ("POST", ["canvas", "mood"]) => {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
             let raw = body["mode"].as_str().unwrap_or("nominal").trim().to_lowercase();

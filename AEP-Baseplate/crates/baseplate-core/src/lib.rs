@@ -26,6 +26,7 @@ mod official_key;
 pub mod pam;
 pub mod runspaces;
 pub mod shell_api;
+pub mod vgraph;
 
 mod runtime;
 pub mod supervisor;

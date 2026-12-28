@@ -1,6 +1,7 @@
 //! `aep-workspace` CLI: default generic AEP Workspaces orchestrator.
 
 use aep_workspaces::check::check_topology;
+use aep_workspaces::graph_export::{check_workspace_graph, export_workspace_graph_projection};
 use aep_workspaces::init::{init_topology, InitTemplate};
 use aep_workspaces::ledger::{
     list_records, read_and_verify_ledger, read_control_state, ControlState,
@@ -131,6 +132,21 @@ enum Cmd {
     Status,
     /// Verify the SHA-256 hash chain of workspace-ledger.jsonl.
     LedgerCheck,
+    /// Verify the unified Visual GAP capability topology and verified-tree digest bindings.
+    GraphCheck {
+        /// Optional explicit Visual GAP gap.aep.vgraph.v1 topology file.
+        #[arg(long)]
+        topology: Option<PathBuf>,
+    },
+    /// Emit a read-only 2D Visual GAP Capability Inspector projection.
+    GraphExport {
+        /// Optional explicit Visual GAP gap.aep.vgraph.v1 topology file.
+        #[arg(long)]
+        topology: Option<PathBuf>,
+        /// Optional destination file path (defaults to stdout).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -397,6 +413,41 @@ fn run(
             let loaded = load_topology(root)?;
             let entries = read_and_verify_ledger(Path::new(&loaded.topology.ledger_dir))?;
             println!("workspace ledger ok: {} entry(s) verified", entries.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::GraphCheck { topology } => {
+            let report = check_workspace_graph(root, topology.as_deref())?;
+            println!(
+                "aep-workspace graph-check: {} (workspaces={} active_sessions={} ledger_entries={} digest={})",
+                if report.passed { "PASS" } else { "FAIL" },
+                report.workspace_count(),
+                report.active_sessions(),
+                report.ledger_entries_verified(),
+                report.verified.digest
+            );
+            for finding in &report.findings {
+                eprintln!("finding: {finding}");
+            }
+            if report.passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(1))
+            }
+        }
+        Cmd::GraphExport { topology, out } => {
+            let value = export_workspace_graph_projection(root, topology.as_deref())?;
+            let rendered = serde_json::to_string_pretty(&value)?;
+            if let Some(dest) = out {
+                std::fs::write(&dest, format!("{rendered}\n")).map_err(|source| {
+                    aep_workspaces::WorkspaceError::Io {
+                        path: dest.display().to_string(),
+                        source,
+                    }
+                })?;
+                println!("exported read-only visual projection to {}", dest.display());
+            } else {
+                println!("{rendered}");
+            }
             Ok(ExitCode::SUCCESS)
         }
     }

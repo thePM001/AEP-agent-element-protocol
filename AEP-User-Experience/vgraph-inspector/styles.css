@@ -1,0 +1,257 @@
+/* Visual GAP Obsidian-and-Electric-Blue Language fused with Unit MIMO-FSM circular topology.
+   Palette: #020208 void, #0A0A14 unit core, #060812 numeric wells, #FFFFFF/#F0F0F0 paper labels,
+   #4DC8E0 primary GAP blue, #70E8FF luminous cyan ink and numerals, #FF3B4E DENY only.
+   Zero gray-adjacent text, zero yellow accents, zero rounded cartoon boxes. */
+
+:root {
+  --ink: #020208;
+  --plate: #0A0A14;
+  --surf-head: #0B0D18;
+  --surf-well: #060812;
+  --paper: #FFFFFF;
+  --cyan: #70E8FF;
+  --gap-blue: #4DC8E0;
+  --danger: #FF3B4E;
+  --line-dim: rgba(77, 200, 224, 0.34);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: "DejaVu Sans", system-ui, sans-serif;
+}
+
+.bp-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 14px 28px;
+  background: var(--surf-head);
+  border-bottom: 1px solid var(--line-dim);
+}
+
+.bp-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.bp-hex {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.bp-title-block h1 {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: 0.14em;
+  color: var(--cyan);
+}
+
+.bp-sub {
+  margin: 3px 0 0;
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--gap-blue);
+}
+
+.bp-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 12px;
+  border: 1px solid var(--gap-blue);
+  border-radius: 0;
+  background: var(--plate);
+  color: var(--paper);
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.bp-btn:hover,
+.bp-btn-active {
+  background: var(--cyan);
+  color: var(--ink);
+  border-color: var(--cyan);
+}
+
+.num-out {
+  display: inline-block;
+  padding: 6px 10px;
+  background: var(--surf-well);
+  border: 1px solid var(--line-dim);
+  border-radius: 0;
+  color: var(--cyan);
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.bp-shell {
+  display: grid;
+  grid-template-columns: 1fr 290px;
+  min-height: calc(100vh - 108px);
+}
+
+.bp-stage {
+  position: relative;
+  background: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+#unit-svg,
+#unit-canvas {
+  width: 100%;
+  height: auto;
+  max-height: calc(100vh - 116px);
+  display: block;
+}
+
+.bp-inspector {
+  background: var(--plate);
+  border-left: 1px solid var(--line-dim);
+  padding: 18px 20px;
+}
+
+.bp-panel-head {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--gap-blue);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-dim);
+  margin-bottom: 14px;
+}
+
+.bp-kv {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-kv dt {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--gap-blue);
+}
+
+.bp-kv dd {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--paper);
+  font-family: "DejaVu Sans Mono", monospace;
+}
+
+.bp-allow {
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.bp-deny {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.bp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 28px;
+  background: var(--surf-head);
+  border-top: 1px solid var(--line-dim);
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--gap-blue);
+}
+
+.bp-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--cyan);
+}
+
+.dot-out,
+.dot-in,
+.dot-plug {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.dot-out {
+  background: var(--cyan);
+}
+
+.dot-in {
+  background: var(--ink);
+  border: 2px solid var(--cyan);
+}
+
+.dot-plug {
+  background: var(--ink);
+  border: 2px solid var(--gap-blue);
+}
+
+.line-cap,
+.line-stream {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  vertical-align: middle;
+}
+
+.line-cap {
+  border-top: 2px solid var(--cyan);
+}
+
+.line-stream {
+  border-top: 2px dashed var(--paper);
+}
+
+.unit-node {
+  cursor: pointer;
+}
+
+@media (max-width: 1024px) {
+  .bp-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .bp-inspector {
+    border-left: 0;
+    border-top: 1px solid var(--line-dim);
+  }
+}

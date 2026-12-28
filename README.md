@@ -60,7 +60,7 @@ Before the 20 main protocol components, five overarching layers bind AEP 2.9 to 
 
 | Layer | What it is | Home folder | README |
 |-------|------------|-------------|--------|
-| NLA Baseplate | Local Apache-2.0 Wasmtime 48 runtime, ML-DSA-65 signed .nlab bundle host, plain-word DENY on miss capability gate, Base Nodelet host bridge, Linux verified installer, Windows NSIS setup (Desktop icon and Start Menu shortcuts) and starter AEP 2.9 plus Receipt Verifier bundles | AEP-Baseplate/ | [README](AEP-Baseplate/README.md) |
+| NLA Baseplate | Local Apache-2.0 Wasmtime 48 runtime, ML-DSA-65 signed .nlab bundle host, plain-word DENY on miss capability gate, Base Nodelet host bridge, live Visual GAP capability topology projection (baseplate topology and /api/topology), Linux verified installer, Windows NSIS setup (Desktop icon and Start Menu shortcuts) and starter AEP 2.9 plus Receipt Verifier bundles | AEP-Baseplate/ | [README](AEP-Baseplate/README.md) |
 | COSHELL Basic | Bounded Apache-2.0 agent session cell runner (`aep-coshell`) uniting gVisor CAW (11), Base Node dock admission (01), Scanners (12), dynAEP 2.0 (07) and AEP Workspaces (19) with hash-chained local audit logs | `AEP-COSHELL-BASIC/` | [README](AEP-COSHELL-BASIC/README.md) |
 | Hyperlattice Wrap | Policy hyperlattice and custom sub-lattice wrap governing cross-component policy composition and runtime policy envelopes over dynAEP (07) and GAP (06) | `AEP-Components/hyperlattice/` | [README](AEP-Components/hyperlattice/README.md) |
 | AEP Namespace Extensions | Unified ML-DSA-65 signed WebAssembly extension loader (`aep-extension-loader`) and reference UCB schema validator wall running inside bounded `aep-wasm-sandbox` memory and fuel limits | `AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/` | [README](AEP-User-Experience/AEP-NAMESPACE-EXTENSIONS/README.md) |
@@ -128,7 +128,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 03 | Unified Validation Envelope | Active - Hardening | 92 % | The single container in which every validation target of an action is checked in a single pass | `AEP-Components/envelope/` | [README](AEP-Components/envelope/README.md) |
 | 04 | Admit Gate | Active - Hardening | 93 % | The pass in which every wall of an action is collected and judged together, with deny as the default | `AEP-Components/admit/` | [README](AEP-Components/admit/README.md) |
 | 05 | Graph Engine | Active - Hardening | 86 % | The workflow runner behind every run, with parallel joins and hash-chained checkpoints after each node | `AEP-Components/graph-engine/` | [README](AEP-Components/graph-engine/README.md) |
-| 06 | GAP | Active - Hardening | 92 % | Governed Agentic Programming, the instruction language of every policy and agent profile, with native Rust `aep-gap` Draft 2020-12 v1.3 validator, `gapdsl` evaluator and `policy-engine` bridge | `AEP-Components/gap/` | [README](AEP-Components/gap/README.md) |
+| 06 | GAP | Active - Hardening | 92 % | Governed Agentic Programming, the instruction language of every policy and agent profile, with native Rust aep-gap Draft 2020-12 v1.3 validator, gapdsl evaluator, policy-engine bridge and Visual GAP (aep-vgraph-ir) MIMO-FSM capability topology compiler | AEP-Components/gap/ | [README](AEP-Components/gap/README.md) |
 | 07 | dynAEP | Active - Hardening | 92 % | The runtime for time rules and causal event order, with the hyperlattice as its policy wrap | `AEP-Components/dynAEP/` | [README](AEP-Components/dynAEP/README.md) |
 | 08 | Lattice Channels | Active - Hardening | 80 % | The encrypted transport on which every message travels to the Base Node as a sealed capsule | `AEP-Components/lattice-channels/` | [README](AEP-Components/lattice-channels/README.md) |
 | 09 | Evidence Ledger | Active - Hardening | 92 % | Coupled Double-Helix Dual-DAG audit and attestation layer (EntryDAG + VerificationDAG), 5-axis product-poset coordinates, RFC 6962 Merkle consistency proofs, native ML-DSA-65 + Ed25519 witnesses and read-only Base Node anchor bridge | `AEP-Components/evidence-ledger/` | [README](AEP-Components/evidence-ledger/README.md) |
@@ -141,7 +141,7 @@ Readiness scale (implementation vs plan - estimated by Gemini 4 Neon on 29.11.20
 | 16 | Intent Ledger | Active - Hardening | 92 % | Append-only signed canonical provenance chain and public Dual-Galois geometric verifier (Morpho-Logic, Bounded FCA, Ultrametric, Tropical and Betti-0) in `AEP-Components/intent-ledger/` | `AEP-Components/intent-ledger/` | [README](AEP-Components/intent-ledger/README.md) |
 | 17 | Model Gateway | Active - Hardening | 88 % | The governed route for model calls to several providers, with checks on the stream | `AEP-Components/model-gateway/` | [README](AEP-Components/model-gateway/README.md) |
 | 18 | TLA+ | Active - Hardening | 90 % | The formal models of the kernel rules and the checker for their shape | `AEP-Components/tla/` | [README](AEP-Components/tla/README.md) |
-| 19 | AEP Workspaces | Active - Partial | 70 % | The declarative multi-repository topology layer that pairs EDE drafts with isolated CAW sandboxes across dev, review and release lanes | `AEP-Workspaces/` | [README](AEP-Workspaces/README.md) |
+| 19 | AEP Workspaces | Active - Partial | 70 % | The declarative multi-repository topology layer that pairs EDE drafts with isolated CAW sandboxes across dev, review and release lanes plus Visual GAP graph-check and graph-export verification | AEP-Workspaces/ | [README](AEP-Workspaces/README.md) |
 | 20 | EDEs | Active - Hardening | 75 % | Enforced Draft Environments, in which a coding agent proven by its registered ML-DSA-65 key changes a repository only through a scanned draft whose git folder and sealed record remain outside the editable tree | `AEP-Components/ede/` | [README](AEP-Components/ede/README.md) |
 
 ## Quick start
@@ -170,6 +170,16 @@ docker compose -f docker-compose.public.yml exec aep aep init codex
 docker compose -f docker-compose.public.yml exec aep aep init claude-code
 docker compose -f docker-compose.public.yml exec aep aep init cursor
 ```
+
+### Visual GAP (MIMO-FSM capability graphs)
+
+AEP 2.9 ships **Visual GAP**, the clean-room 2D visual programming system built on GAP (06) so biosecure humans and AI agents can author, inspect and verify live composed instructions together. Every unit appears as a circular multi-input multi-output unit with typed radial capability and data pins, smooth pin-to-pin wires, explicit host boundary grants and an enclosing AEP Execution Boundary governed by Validation Walls with boundary plugs.
+
+- **Visual GAP IR and static verifier (AEP-Components/vgraph-ir/, [README](AEP-Components/vgraph-ir/README.md)):** Pure-Rust aep-vgraph-ir crate with forbid unsafe_code parsing canonical .gap topology files (schema_id gap.aep.vgraph.v1), expanding acyclic composite macros, proving zero Barrier-Pin or mixed Stream-Barrier deadlocks via Tarjan SCC plus bounded Johnson cycle enumeration, enforcing linear capability affinity, cumulative spend ceilings, taint declassification and zero ambient authority, then compiling to Graph Engine (05) schedules and wasm32-wasip2 manifests.
+- **Workspace graph verification (AEP-Workspaces/, [README](AEP-Workspaces/README.md)):** aep-workspace graph-check and aep-workspace graph-export unify aep-workspaces.gap, workspace.gap, rootless gVisor CAW profiles and SHA-256 verified-tree digests under the immutable open, scan, verify and promote lifecycle.
+- **Zero-eval Visual GAP Inspector (AEP-User-Experience/vgraph-inspector/, [README](AEP-User-Experience/vgraph-inspector/README.md)):** Static browser SVG and Canvas2D viewer that loads .gap topology files or aep-workspace graph-export projections directly with zero eval calls.
+
+Verify locally from source with cargo test for aep-vgraph-ir and aep-workspaces, node on AEP-User-Experience/vgraph-inspector/test-inspector.mjs and aep-workspace graph-check plus graph-export against AEP-Workspaces/examples/default-topology.
 
 ### COSHELL Basic (`aep-coshell`)
 

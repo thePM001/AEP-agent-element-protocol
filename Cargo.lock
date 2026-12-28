@@ -1047,6 +1047,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-vgraph-ir"
+version = "2.9.0"
+dependencies = [
+ "hex",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aep-wall-set-backpressure"
 version = "0.1.0"
 dependencies = [
@@ -1199,6 +1208,7 @@ dependencies = [
 name = "aep-workspaces"
 version = "2.9.0"
 dependencies = [
+ "aep-vgraph-ir",
  "clap",
  "hex",
  "rand 0.8.7",

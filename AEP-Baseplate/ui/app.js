@@ -17,6 +17,7 @@ import {
   buildConnectorsDirectoryView,
   buildOutputsDirectoryView,
   buildDetonateView,
+  buildTopologyView,
 } from './ops-views.js?v=20261222b';
 
 const T = await (await fetch('./ui/text.json?v=20261222b', { cache: 'no-store' })).json();
@@ -107,6 +108,8 @@ const state = {
   selectedLedgerId: 'evidence-primary',
   ledgerFilter: 'ALL',
   wasmKernel: null,
+  topology: null,
+  topologyShowGap: false,
   canvas: null,
   chats: [],
   aepSeen: new Set(),
@@ -724,6 +727,8 @@ async function refresh(expectedSeq = null, forceRender = false) {
       state.ledger = lData;
       state.settings = setData;
       state.gateway = gwData;
+    } else if (state.view.name === 'topology') {
+      state.topology = await api('GET', '/topology').catch(() => state.topology);
     } else if (state.view.name === 'workspace' && state.selectedWorkspaceId) {
       const wsId = state.selectedWorkspaceId;
       const [stream, chk, mnt] = await Promise.all([
@@ -808,6 +813,7 @@ function routeDisplayLabel(view, wsMode, wsId) {
     return comp ? comp.name.toUpperCase() : 'COMPONENT';
   }
   if (view.name === 'health') return 'SYSTEM HEALTH';
+  if (view.name === 'topology') return 'VISUAL GAP TOPOLOGY';
   if (view.name === 'evidence_ledger') return 'EVIDENCE LEDGER';
   if (view.name === 'intent_ledger') return 'INTENT LEDGER';
   if (view.name === 'agentmesh') return 'AGENTMESH';
@@ -919,6 +925,7 @@ function hashForRoute(view, wsMode, wsId) {
   if (view.name === 'execution_focus') return `#/element/execution/${encodeURIComponent(view.wsId || '')}`;
   if (view.name === 'ede_focus') return `#/element/ede/${encodeURIComponent(view.wsId || '')}`;
   if (view.name === 'health') return '#/health';
+  if (view.name === 'topology') return '#/topology';
   if (view.name === 'routines') return '#/routines';
   if (view.name === 'nodelets') {
     return view.nodelet ? `#/nodelets/${encodeURIComponent(view.nodelet)}` : '#/nodelets';
@@ -980,6 +987,7 @@ function parseHashRoute(rawHash) {
     return { view: { name: 'ede_focus', wsId: parts[2] }, wsMode: null, wsId: parts[2] };
   }
   if (parts[0] === 'health') return { view: { name: 'health' }, wsMode: null, wsId: null };
+  if (parts[0] === 'topology' || parts[0] === 'vgraph') return { view: { name: 'topology' }, wsMode: null, wsId: null };
   if (parts[0] === 'routines') return { view: { name: 'routines' }, wsMode: null, wsId: null };
   if (parts[0] === 'nodelets' || parts[0] === 'nodelet') {
     return { view: { name: 'nodelets', nodelet: parts[1] || null }, wsMode: null, wsId: null };
@@ -1075,6 +1083,8 @@ async function go(view, pushHistory = true, navMeta = null) {
     state.view = { name: view.name, wsId: view.wsId || state.selectedWorkspaceId };
   } else if (view.name === 'health') {
     state.view = { name: 'health' };
+  } else if (view.name === 'topology') {
+    state.view = { name: 'topology' };
   } else if (view.name === 'wall') {
     state.view = { name: 'wall', id: Number(view.id) || view.id };
   } else if (view.name === 'settings') {
@@ -1896,6 +1906,7 @@ function renderRail() {
       'rail-group',
       h('div', 'rail-kicker-row', h('span', 'rail-kicker', t('security_group'))),
       makeItem(t('security_posture'), 'verified_user', v.name === 'security', () => go({ name: 'security' }), 'BP-NT-00016'),
+      makeItem(t('visual_gap_topology'), 'hub', v.name === 'topology', () => go({ name: 'topology' }), 'BP-NT-00018'),
       makeItem(t('system_health'), 'monitoring', v.name === 'health', () => go({ name: 'health' })),
     ),
     'BP-RL-00008',
@@ -8982,6 +8993,20 @@ function componentPageScreen(wsId, compId) {
   );
 }
 
+function topologyPageScreen() {
+  return buildTopologyView({
+    h,
+    btn,
+    kpiCard,
+    numOut,
+    aepTag,
+    go,
+    state,
+    refreshAll,
+    render,
+  });
+}
+
 function healthPageScreen() {
   return buildHealthView({
     h,
@@ -10513,6 +10538,7 @@ function render() {
     : v === 'output' ? outputTargetPageScreen(state.view.id)
     : v === 'wall' ? wallPageScreen(state.view.id)
     : v === 'health' ? healthPageScreen()
+    : v === 'topology' ? topologyPageScreen()
     : v === 'routines' ? routinesScreen()
     : v === 'settings' ? settingsScreen()
     : v === 'add' ? addScreen()

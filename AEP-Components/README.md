@@ -13,7 +13,7 @@ The home folder of a component contains its README with ten parts: title, status
 | 03 | Unified Validation Envelope | `AEP-Components/envelope` | `envelope-walls`, `evaluation-chain`, `unbound-field-close` |
 | 04 | Admit Gate | `AEP-Components/admit` | `admit-budget-window`, `admit-channel-order-walls`, `admit-live-dock`, `admit-temporal-bounds`, `admit-writing-walls`, `policy-system-admit`, `covenant`, `permissions` |
 | 05 | Graph Engine | `AEP-Components/graph-engine` | `decomposition`, `session`, `recovery` |
-| 06 | GAP | `AEP-Components/gap` | `gap-schema-profile-v13`, `policy-engine`, `policy-leftover-skins`, `AEP-Policy-System` |
+| 06 | GAP | AEP-Components/gap | gap-schema-profile-v13, policy-engine, policy-leftover-skins, vgraph-ir, AEP-Policy-System |
 | 07 | dynAEP | `AEP-Components/dynAEP` | `hyperlattice`, `wrap-coverage` |
 | 08 | Lattice Channels | `AEP-Components/lattice-channels` | `lattice-crypto`, `lattice-gated-fetch` |
 | 09 | Evidence Ledger | `AEP-Components/evidence-ledger` | `proof-bundle`, `telemetry` |

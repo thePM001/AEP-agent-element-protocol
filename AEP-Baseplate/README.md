@@ -8,7 +8,7 @@ One local runtime that verifies, compiles ahead of time and hosts AEP 2.9 plus i
 - crates/baseplate-caps: Plain-word capability grants (folder, port and egress) with symlink refusal and SSRF DENY on miss checks.
 - crates/baseplate-core: Wasmtime 48 Component Model runtime, ahead-of-time .cwasm cache, Base Nodelet WIT host bridge (aep:nodelet-ext@0.1.0), loopback HTTP control API on port 8400 and embedded ui assets.
 - crates/baseplate-service: Cross-platform background service registration, Desktop icon and Start Menu / Applications shortcuts, .nlab file association and ML-DSA-65 signed self-update verification.
-- crates/baseplate-cli: baseplate CLI covering keygen, trust add, trust list, pack, add, list, run, serve, verify --walls, egress allow, egress revoke, egress list, service, shortcuts, associate and remove.
+- crates/baseplate-cli: baseplate CLI covering keygen, trust add, trust list, pack, add, list, topology, run, serve, verify --walls, egress allow, egress revoke, egress list, service, shortcuts, associate and remove.
 - tools/componentize: Offline WASI Component Model packager targeting wit/baseplate.wit (aep:baseplate/app@0.1.0).
 - bundles/aep: AEP 2.9 packaged as a standalone signed .nlab WASM bundle enforcing all 15 default Validation Walls with sandboxed verdict logging and an obsidian-and-gold Verdict Console.
 - bundles/receipt-verifier: Second independent signed .nlab WASM bundle proving Baseplate co-hosts multiple isolated applications with pure-Rust FIPS 180-4 SHA-256 hash-chain verification and zero runtime edits.

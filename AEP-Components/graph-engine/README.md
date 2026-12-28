@@ -4,7 +4,7 @@ Status: normative. Stability: stable. Readiness: Verified Rust + TypeScript + TL
 
 ## What it is
 
-Graph Engine is the workflow state machine and runner of AEP. A workflow is a graph of nodes (`action`, `decision`, `wait`, `parallel`, `join` and `loop`) and the engine moves a run from node to node. Before any node runs or ticks its local vector clock, the engine consults its admit gate (default DENY on miss). After every allowed node it writes a SHA-256 hash-chained checkpoint to its checkpoint store (`InMemoryCheckpointStore` or `LatticeMemoryCheckpointStore` on domain `graph`), so a run paused at a wait node or stopped after a failure resumes from the verified chain tip.
+Graph Engine is the workflow state machine and runner of AEP. A workflow is a graph of nodes (action, decision, wait, parallel, join plus loop) and the engine moves a run from node to node. Before any node runs or ticks its local vector clock, the engine consults its admit gate (default DENY on miss). After every allowed node it writes a SHA-256 hash-chained checkpoint to its checkpoint store (InMemoryCheckpointStore or LatticeMemoryCheckpointStore on domain graph), so a run paused at a wait node or stopped after a failure resumes from the verified chain tip.
 
 ## Place among the 20
 
@@ -13,14 +13,14 @@ A workflow author hands a graph to `GraphEngine` or `createGovernedGraphEngine`.
 ## What ships in 2.9
 
 - Dual TypeScript (`lib/graph/`) and Rust workspace crate (`crate/`, package `aep-graph-engine`) implementations with verified SHA-256 topology and checkpoint digest parity.
-- Six node kinds: `action`, `decision`, `wait`, `parallel`, `join` and `loop`.
+- Six node kinds: action, decision, wait, parallel, join plus loop.
 - Strict DENY on miss for unconfigured admit gates, unconfigured action executors, unconfigured wait gates and unconfigured decision evaluators or unmapped branches.
-- Tarjan SCC plus bounded Johnson elementary cycle detection catching both disjoint and shared-node secondary cycles, rejecting unbounded non-loop cycles while permitting bounded `loop` cycles with `maxIterations`, `exitTarget` and `maxSteps`.
-- Bounded parallel frontier execution (`maxConcurrency`), `all`, `any` and `quorum` join barriers, branch failure policies (`fail_fast`, `collect_all`) and conflict-checked variable merges (`strict_no_conflict`, `namespace_by_branch` and `last_write_deterministic_id`).
+- Tarjan SCC plus bounded Johnson elementary cycle detection catching both disjoint and shared-node secondary cycles, rejecting unbounded non-loop cycles while permitting bounded loop cycles with maxIterations, exitTarget plus maxSteps.
+- Bounded parallel frontier execution (maxConcurrency), all, any plus quorum join barriers, branch failure policies (fail_fast, collect_all) plus conflict-checked variable merges (strict_no_conflict, namespace_by_branch plus last_write_deterministic_id).
 - SHA-256 hash-chained checkpoints (`GENESIS_CHECKPOINT_DIGEST`, `computeGraphDigest`, `computeCheckpointDigest`, `verifyCheckpointChain`) with state-restoring `resume()` across restarts and tamper / topology-drift detection.
 - First-party adapters (`lib/adapters/`) for Base Node Admit, GAP Policy, dynAEP ActionLattice + HyperLattice read-only projection, Evidence Ledger and sibling governance hooks (`session`, `recovery`, `decomposition`).
 - Live refuse-then-pass multi-branch and checkpoint-resume verification stage in `AEP-User-Experience/examples/end-to-end-run/src/main.rs`.
-- Formal TLA+ safety and liveness specification documented in `docs/GRAPH-ENGINE-TLA-MODEL.md`, checked by TLC with `CHECK_DEADLOCK TRUE` and zero invariant violations across `AdmitBeforeExecute`, `VectorClockMonotonicAfterAllow`, `JoinBarrierSoundness`, `CheckpointChainIntegrity` and `LoopAndStepBoundedness`.
+- Formal TLA+ safety and liveness specification documented in docs/GRAPH-ENGINE-TLA-MODEL.md, checked by TLC with CHECK_DEADLOCK TRUE and zero invariant violations across AdmitBeforeExecute, VectorClockMonotonicAfterAllow, JoinBarrierSoundness, CheckpointChainIntegrity plus LoopAndStepBoundedness.
 
 ## Layout
 
@@ -48,13 +48,13 @@ A workflow author hands a graph to `GraphEngine` or `createGovernedGraphEngine`.
 
 ## Interfaces
 
-- TypeScript: `GraphEngine`, `createGraphEngine`, `createGovernedGraphEngine`, `computeGraphDigest`, `computeCheckpointDigest`, `verifyCheckpointChain`, `InMemoryCheckpointStore`, `LatticeMemoryCheckpointStore` and adapters in `lib/adapters/`.
-- Rust crate (`aep-graph-engine`): `GraphEngine`, `GraphSpec`, `validate_graph`, `detect_cycles`, `compute_graph_digest`, `compute_checkpoint_digest`, `verify_checkpoint_chain`, `DenyAllAdmitGate`, `LatticeMemoryCheckpointStore`, `InMemoryCheckpointStore` and CLI binary `aep-graph-engine`.
+- TypeScript: GraphEngine, createGraphEngine, createGovernedGraphEngine, computeGraphDigest, computeCheckpointDigest, verifyCheckpointChain, InMemoryCheckpointStore, LatticeMemoryCheckpointStore plus adapters in lib/adapters/.
+- Rust crate (aep-graph-engine): GraphEngine, GraphSpec, validate_graph, detect_cycles, compute_graph_digest, compute_checkpoint_digest, verify_checkpoint_chain, DenyAllAdmitGate, LatticeMemoryCheckpointStore, InMemoryCheckpointStore plus CLI binary aep-graph-engine.
 - Component id `graph-engine` with manifest `AEP-Base-Node/AEP-Registry/components/graph-engine.json`.
 
 ## Gate before a node runs
 
-Before any node runs, `execute` and `resume` must pass an admit gate that defaults to DENY on miss (`DenyAllAdmitGate` in Rust, default deny function in TypeScript). Local vector clock entries tick strictly after allow. Base Node (01) remains the sole live kernel evaluator for drift, age, sequence and replay; dynAEP (07) remains the owner of the live graph state.
+Both execute and resume must pass an admit gate before any node runs; the gate defaults to DENY on miss (DenyAllAdmitGate in Rust, default deny function in TypeScript). Local vector clock entries tick strictly after allow. Base Node (01) remains the sole live kernel evaluator for drift, age, sequence and replay; dynAEP (07) remains the owner of the live graph state.
 
 ## Limits
 
@@ -73,6 +73,7 @@ cargo test -p aep-end-to-end-run
 
 ## Related documents
 
+- AEP-Components/vgraph-ir/README.md for Visual GAP (gap.aep.vgraph.v1) static topologies lowering into Graph Engine schedules
 - `AEP-Components/graph-engine/lib/graph/README.md` for module notes
 - `AEP-Components/dynAEP/README.md` for the owner of the live graph
 - `AEP-Components/tla/README.md` for the TLA+ verification suite

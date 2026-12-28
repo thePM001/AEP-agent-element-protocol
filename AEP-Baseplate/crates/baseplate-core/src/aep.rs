@@ -171,6 +171,8 @@ pub const WIDGETS: &[Widget] = &[
     w("BP-PW-00003", "view", "policy-wall-detail-view", "BP-MN-00001", 20, false, "page", "active paused", "Full-viewport Validation Wall editor page opened from Base Node wall tiles or Validation Walls list."),
     w("BP-WS-00007", "view", "workspace-component-view", "BP-MN-00001", 20, false, "page", "active paused", "Full-viewport Workspace component editor and action page opened from interior canvas cards."),
     w("BP-HL-00001", "view", "system-health-view", "BP-MN-00001", 20, false, "page", "nominal warning critical verified", "Full-viewport System Health diagnostics and ambient mood control page."),
+    w("BP-NT-00018", "button", "rail-visual-gap-topology", "BP-RL-00008", 14, true, "key-main", "inactive active", "Left rail navigation item opening the live Visual GAP circular MIMO-FSM capability topology view."),
+    w("BP-VG-00001", "view", "visual-gap-topology-view", "BP-MN-00001", 20, false, "page", "verified deny", "Full-viewport Visual GAP capability topology page rendering signed bundles, boundary plugs and DENY on miss verdicts."),
     w("BP-BN-00003", "view", "base-node-focus-view", "BP-MN-00001", 20, false, "page", "shown", "Single-element focused window for the Base Node card."),
     w("BP-BN-00004", "panel", "aep-bridge-panel", "BP-BN-00003", 21, false, "panel", "connected standalone", "Connect AEP System panel configuring local loopback or verified TLS remote AEP Base Node bridge."),
     w("BP-WS-00008", "view", "workspace-focus-view", "BP-MN-00001", 20, false, "page", "shown", "Single-element focused window for a clicked Workspace card."),

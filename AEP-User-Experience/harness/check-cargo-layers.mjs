@@ -51,6 +51,7 @@ export const CRATE_LAYERS = {
   'aep-source-check': 0,
   'aep-tla-verify': 0,
   'aep-ucm-core': 0,
+  'aep-vgraph-ir': 0,
   'aep-workspaces': 0,
   'gap-schema-profile-v13': 0,
 

@@ -30,6 +30,7 @@ members = [
     "AEP-Components/live-entry/crate",
     "AEP-Components/dynAEP/crate",
     "AEP-Components/graph-engine/crate",
+    "AEP-Components/vgraph-ir",
     "AEP-Components/evidence-ledger/crate",
     "AEP-Components/economics/crate",
     "AEP-Components/x402-airlock/crate",

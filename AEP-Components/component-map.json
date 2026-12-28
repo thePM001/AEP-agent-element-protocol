@@ -116,6 +116,7 @@
         "AEP-Components/gap-schema-profile-v13",
         "AEP-Components/policy-engine",
         "AEP-Components/policy-leftover-skins",
+        "AEP-Components/vgraph-ir",
         "AEP-Policy-System"
       ],
       "readiness_level": "Active - Hardening",

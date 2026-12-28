@@ -45,6 +45,12 @@ enum Command {
     },
     /// List the added apps.
     List,
+    /// Project installed signed bundles and capability grants as a Visual GAP topology.
+    Topology {
+        /// Output format: json (default) or gap (canonical gap.aep.vgraph.v1 source).
+        #[arg(long, default_value = "json")]
+        format: String,
+    },
     /// Run every added app and the interface on the configured loopback control address.
     Serve {
         /// Loopback address of the interface.
@@ -275,6 +281,16 @@ fn run() -> Result<()> {
             allow,
             allow_all,
         } => add(&bundle, allow, allow_all),
+        Command::Topology { format } => {
+            let home = Home::from_env()?;
+            let topo = baseplate_core::vgraph::topology_snapshot_from_home(&home)?;
+            if format.eq_ignore_ascii_case("gap") {
+                print!("{}", topo["gap_source"].as_str().unwrap_or(""));
+            } else {
+                println!("{}", serde_json::to_string_pretty(&topo)?);
+            }
+            Ok(())
+        }
         Command::List => {
             let home = Home::from_env()?;
             for app in home.list()? {

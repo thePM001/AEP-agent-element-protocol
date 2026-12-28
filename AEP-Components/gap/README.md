@@ -17,6 +17,7 @@ An operator writes GAP files. The Admit Gate (04) receives them as walls, the CA
 - Normalized GAP v1.3 instructions across `AEP-Components/gap/policies/reference/` and `AEP-Policy-System/` (all top-level and reference `.gap` policies pass `aep-gap check`).
 - `lib/gap-compile.mjs`, the compiler and validator (`--validate`) from GAP profiles to resolved CAW profile records.
 - `AEP-Components/policy-engine/lib/policy/gap-bridge.ts`, bridging `.gap` v1.3 instructions and Cedar/Rego transpilers directly into `PolicyEvaluator` (`loadPolicyFromSource`).
+- AEP-Components/vgraph-ir/ (aep-vgraph-ir), the Visual GAP MIMO-FSM capability topology parser, acyclic composite macro expander, static deadlock plus linear-capability plus spend-ceiling verifier and Graph Engine plus wasm32-wasip2 lowering compiler for canonical .gap (gap.aep.vgraph.v1) topology files.
 - Cross-language golden conformance vectors in `AEP-Components/gap/vectors/gap-v13-golden.json` verified by both Rust (`aep-gap`) and Vitest (`tests/gap-golden.test.mjs`).
 - The schema has the fields for self-generation, for example `self_generate` and `lrt`. The Schema Builder estimates fields with MLE and the Policy Builder detects invariants in data. Layer 1 constrained decoding and an autonomous runtime for self-generation through LRT and MLE remain planned.
 
@@ -36,15 +37,16 @@ An operator writes GAP files. The Admit Gate (04) receives them as walls, the CA
 | `AEP-Components/gap-schema-profile-v13/` | The byte-pinned live Admit profile of schema version 1.3 as a crate |
 | `AEP-Components/policy-engine/` | Policy loading, `gap-bridge.ts`, evaluation and Cedar/Rego transpilers |
 | `AEP-Components/policy-leftover-skins/` | Source check: only GAP reference documents load as live walls |
+| AEP-Components/vgraph-ir/ | Visual GAP MIMO-FSM capability graph IR (gap.aep.vgraph.v1), static verifier and Graph Engine plus wasm32-wasip2 compiler |
 | `AEP-Policy-System/` | Live normalized v1.3 policy files, presets and builders |
 
 ## Interfaces
 
-- Rust CLI: `aep-gap check <path>...`, `aep-gap validate <file>`, `aep-gap eval <expr> [--env k=v]...`, `aep-gap schema` and `aep-gap version`.
-- Node CLI: `node AEP-Components/gap/lib/gap-compile.mjs` with `--list-profiles`, `--resolve <profile>`, `--validate <path>` and `--materialize <data folder>`.
-- TypeScript bridge: `loadGapInstruction`, `validateGapInstructionV13`, `gapInstructionToPolicy`, `loadPolicyFromSource`, `parseGapDsl` and `evaluateGapDslBool` in `AEP-Components/policy-engine/lib/policy/index.ts`.
+- Rust CLI: aep-gap check, aep-gap validate, aep-gap eval, aep-gap schema plus aep-gap version.
+- Node CLI: node AEP-Components/gap/lib/gap-compile.mjs with --list-profiles, --resolve, --validate plus --materialize.
+- TypeScript bridge: loadGapInstruction, validateGapInstructionV13, gapInstructionToPolicy, loadPolicyFromSource, parseGapDsl plus evaluateGapDslBool in AEP-Components/policy-engine/lib/policy/index.ts.
 - File format: one `.gap` file per instruction, with an optional second YAML document for a runtime profile. See `FILE-FORMAT.md`.
-- Compile targets: one resolved CAW profile record per profile under `$AEP_DATA/caw-framework/profiles/`, `task-manifest-v1.json` and `implementation-plan-v1.json`.
+- Compile targets: one resolved CAW profile record per profile under $AEP_DATA/caw-framework/profiles/, task-manifest-v1.json plus implementation-plan-v1.json.
 - Agent permission is the field `agent_permission`.
 
 ## The language in this file
@@ -139,7 +141,7 @@ flowchart LR
 | `atomic` | One instruction that stands alone | none |
 | `sequence` | Instructions that run one after the other | `steps` |
 | `conditional` | A choice between two instructions | `condition` and `then`, with an optional `else` |
-| `loop` | An instruction that repeats until a condition holds | `body`, `until` and `max_iterations` |
+| loop | An instruction that repeats until a condition holds | body, until plus max_iterations |
 | `parallel` | Instructions that run side by side and merge by all, any or majority | `branches` and `merge` |
 | `abstraction` | A parameterised instruction with variants | none, with optional `parameters` and `variants` |
 
@@ -211,7 +213,7 @@ An action has one of five types:
 | `reference` | The result of another instruction | the address of that instruction |
 | `pipeline` | The result of several steps | the list of steps |
 
-A pattern is either a text or an object. The object form may carry a `guard`, typed `input` and `output`, an event subscription, `constraints`, `validators` and `invariants`. This instruction reviews pull requests and returns a typed result:
+A pattern is either a text or an object. The object form may carry a guard, typed input plus output, an event subscription, constraints, validators plus invariants. This instruction reviews pull requests and returns a typed result:
 
 ```yaml
 address:
@@ -309,9 +311,9 @@ flowchart LR
 | Subject on the page | Fields of the language |
 | --- | --- |
 | Statistical Trigger (LRT) | `generation_constraints.lrt` with its switch, the significance level and the smallest sample per class |
-| Weight Estimation (MLE) | The top level block for weight estimation with its switch, the smallest sample, `decay_window` and the floor |
+| Weight Estimation (MLE) | The top level block for weight estimation with its switch, the smallest sample, decay_window plus the floor |
 | Latent Governance | `metadata.latent_governance` with its switch, the rejection threshold, the smallest number of observations and `auto_apply` |
-| Limits of the process | `max_variants`, `min_quality_threshold`, `require_approval`, `max_generation_depth`, `pruning` and `promotion_threshold` |
+| Limits of the process | max_variants, min_quality_threshold, require_approval, max_generation_depth, pruning plus promotion_threshold |
 
 ```yaml
 address:
@@ -382,7 +384,7 @@ flowchart LR
 | `tools` | The lists of allowed and forbidden tools |
 | `aspect` | The classification label of the instruction |
 
-The eleven scanner names of the schema are `pii`, `injection`, `secrets`, `jailbreak`, `toxicity`, `url`, `data_profiler`, `prediction`, `brand`, `regulatory` and `temporal`. A structured constraint or invariant carries one of three severities: `hard` blocks activation, `soft` is logged and `advisory` is information only.
+The eleven scanner names of the schema are pii, injection, secrets, jailbreak, toxicity, url, data_profiler, prediction, brand, regulatory plus temporal. A structured constraint or invariant carries one of three severities: hard blocks activation, soft is logged plus advisory is information only.
 
 ```yaml
 metadata:
@@ -467,7 +469,7 @@ flowchart LR
 This tree vendors classic GAP into `AEP-Components/gap/` from github.com/thePM001/gap.
 
 - `schemas/` holds GAP meta-schema v1.3 as the live Layer 2 and Layer 3 schema. v1.1 and v1.2 remain as historical schemas. The schemas are byte copies of GAP-OPEN-SOURCE pinned in `gap-pin.txt`.
-- `gap-pin.txt` names the GAP commit that the schemas, `gap-versions.toml` and the profile crate in `AEP-Components/gap-schema-profile-v13/` come from. `bin/check-gap-pin.mjs` checks every pinned byte and that the pinned GAP version values name this AEP release.
+- gap-pin.txt names the GAP commit that the schemas, gap-versions.toml plus the profile crate in AEP-Components/gap-schema-profile-v13/ come from. bin/check-gap-pin.mjs checks every pinned byte and that the pinned GAP version values name this AEP release.
 - `policies/reference/` holds reference `.gap` instructions for coding governance, CAW sandbox profiles, task manifests and implementation plans.
 - `lib/gap-compile.mjs` compiles each GAP profile of the tier `gvisor` into one resolved profile record with a sha256 digest. See `FILE-FORMAT.md` for the record kinds.
 - Coding governance validation runs in Rust on the AEP vendor tree.
@@ -477,10 +479,10 @@ This tree vendors classic GAP into `AEP-Components/gap/` from github.com/thePM00
 - Operators edit `.gap` and run `gap-compile.mjs` then `aep-caw session create --profile <name>`.
 - `caw-coding-agent.gap` at `dev.aep.caw/coding-agent.v1` is the default profile for a governed coding agent.
 - `${PROJECT_ROOT}` is read-write.
-- `${AEP_AGENT_CONFIG_DIR}`, `${HOME}/.config/agent` and `${HOME}/.local/share/agent` are read-only.
+- ${AEP_AGENT_CONFIG_DIR}, ${HOME}/.config/agent plus ${HOME}/.local/share/agent are read-only.
 - The base policy is `default` with agent_permission grants and the LLM proxy enabled.
 - Use `agent-sandbox` for untrusted code and `compiled-runtime` when the LLM proxy must stay off.
-- Compile with `node lib/gap-compile.mjs --list-profiles`, `node lib/gap-compile.mjs --resolve coding-agent` or `node lib/gap-compile.mjs --materialize /data/aep`.
+- Compile with node lib/gap-compile.mjs --list-profiles, node lib/gap-compile.mjs --resolve coding-agent plus node lib/gap-compile.mjs --materialize /data/aep.
 - UCB is optional. Foreign ingest needs a task manifest that is caller-provided, stored or from an explicitly configured synthesis tier.
 - File format notes live at AEP-Components/gap/FILE-FORMAT.md.
 
@@ -557,6 +559,21 @@ export UCB_LLM_SYNTHESIS_URL=http://$AEP_HOST:8080/v1/structured/task-manifest
 
 GAP template authority: `AEP-Components/gap/policies/reference/task-manifest-v1.gap`. Materialized JSON matches `task-manifest-v1.json` and manifests land in `AEP_TASK_MANIFEST_DIR` (`$AEP_DATA/ucb/manifests/`), where plan execution can also write them.
 
+## Visual GAP (MIMO-FSM capability topologies)
+
+Visual GAP is the graphical capability dialect of GAP (06) implemented in [AEP-Components/vgraph-ir/](../vgraph-ir/README.md). Each GAP primitive maps directly to an auditable 2D visual element rendered by [AEP-User-Experience/vgraph-inspector/](../../AEP-User-Experience/vgraph-inspector/README.md):
+
+| GAP concept | Visual GAP element | Static proof enforced by aep-vgraph-ir |
+|---|---|---|
+| atomic instruction | Circular leaf_nodelet unit with radial perimeter pins | Zero ambient authority, zero raw WASI host imports, explicit fuel and spend ceilings |
+| abstraction composition | Composite macro_def and macro_instance subgraph | Acyclic expansion within declared max_depth, typed exposed-pin compatibility and lossless round-trip serialization |
+| sequence or parallel pipeline | Directed barrier and stream pin-to-pin wires | Pin data-type parity, linear capability out-degree 1 (zero capability cloning) and exact boundary spend ceilings |
+| Approval gate | Double-ringed declassifier unit | Mandatory declassification before untrusted_external data enters internal or public sinks |
+| loop composition | Pure-stream feedback cycle | Rejects every Barrier-Pin and mixed Stream-Barrier deadlock while requiring explicit max_iterations >= 1 on pure-Stream loops |
+| Execution boundary | Dashed AEP Execution Boundary governed by Validation Walls with explicit boundary plugs | Every privileged capability originates at a declared boundary_source with optional allowed_consumers restriction |
+
+Visual GAP documents live in .gap files using schema_id gap.aep.vgraph.v1 and format gap. Verified topologies lower deterministically into Graph Engine (05) execution schedules (compile_to_graph_schedule) and wasm32-wasip2 component manifests (compile_to_wasm_manifests).
+
 ## Limits
 
 - GAP states rules. It enforces nothing by itself: the Admit Gate (04) judges and the CAWs (11) confine.
@@ -574,6 +591,8 @@ npx vitest run AEP-Components/gap AEP-Components/policy-engine
 
 ## Related documents
 
+- AEP-Components/vgraph-ir/README.md for Visual GAP IR (gap.aep.vgraph.v1), macro expansion and static verification
+- AEP-User-Experience/vgraph-inspector/README.md for the zero-eval Visual GAP browser inspector
 - `AEP-Components/gap/FILE-FORMAT.md` for the file format
 - [The GAP repository](https://github.com/thePM001/GAP) for the language, its compiler and its own documents
 - `AEP-Policy-System/README.md` for the policy files, presets and builders

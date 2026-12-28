@@ -1,0 +1,21 @@
+[package]
+name = "aep-vgraph-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Visual GAP MIMO-FSM capability topology IR, static Barrier-Pin deadlock prover and zero-ambient-authority boundary verifier."
+publish = false
+
+[lib]
+name = "aep_vgraph_ir"
+path = "src/lib.rs"
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

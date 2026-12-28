@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Visual GAP for AEP 2.9</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="bp-topbar">
+    <div class="bp-brand">
+      <svg class="bp-hex" viewBox="0 0 64 64" aria-hidden="true">
+        <polygon points="4,32 18,8 46,8 60,32 46,56 18,56" fill="#4DC8E0" />
+      </svg>
+      <div class="bp-title-block">
+        <h1>VISUAL GAP CAPABILITY GRAPH</h1>
+        <p class="bp-sub">ISOLATED MIMO-FSM NODELETS FOR AEP 2.9</p>
+      </div>
+    </div>
+
+    <div class="bp-controls">
+      <label class="bp-btn" for="gap-file">LOAD .GAP</label>
+      <input id="gap-file" type="file" accept=".gap,.json,.txt" hidden />
+      <button id="btn-svg" class="bp-btn bp-btn-active" type="button">SVG VIEW</button>
+      <button id="btn-canvas" class="bp-btn" type="button">CANVAS 2D</button>
+      <output id="ceiling-out" class="num-out">CEILING $2.50 USD</output>
+    </div>
+  </header>
+
+  <main class="bp-shell">
+    <section class="bp-stage" aria-label="Visual GAP MIMO-FSM Capability Graph Canvas">
+      <svg id="unit-svg" viewBox="0 0 1460 640" role="img" aria-label="Visual GAP Capability Graph">
+        <rect x="0" y="0" width="1460" height="640" fill="#020208" />
+        <line x1="44" y1="68" x2="1416" y2="68" stroke="#4DC8E0" stroke-opacity="0.34" stroke-width="1" />
+        <circle cx="965" cy="300" r="74" fill="#0A0A14" stroke="#70E8FF" stroke-width="2.4" />
+        <text x="965" y="303" text-anchor="middle" fill="#FFFFFF">DISPATCH</text>
+      </svg>
+      <canvas id="unit-canvas" width="1460" height="640" hidden></canvas>
+    </section>
+
+    <aside class="bp-inspector" aria-label="Selected Unit Telemetry">
+      <div class="bp-panel-head">UNIT TELEMETRY</div>
+      <dl class="bp-kv">
+        <dt>TOPOLOGY</dt>
+        <dd id="sel-topology">aep-2.9-visual-gap</dd>
+        <dt>SELECTED UNIT</dt>
+        <dd id="sel-title">DISPATCH</dd>
+        <dt>ROLE</dt>
+        <dd id="sel-role">MIMO UNIT</dd>
+        <dt>SANDBOX ZONE</dt>
+        <dd id="sel-zone">CAW SANDBOX</dd>
+        <dt>BUDGET CEILING</dt>
+        <dd><output id="sel-usd" class="num-out">$1.50 USD</output></dd>
+        <dt>FUEL CEILING</dt>
+        <dd><output id="sel-fuel" class="num-out">720K FUEL</output></dd>
+        <dt>EXPLICIT PINS</dt>
+        <dd id="sel-pins">net_cap, spend_cap, clean_out -&gt; receipt</dd>
+        <dt>VERIFICATION</dt>
+        <dd id="sel-verdict" class="bp-allow">ACYCLIC ALLOW</dd>
+      </dl>
+    </aside>
+  </main>
+
+  <footer class="bp-footer">
+    <span>NEW LISBON AGENCY VISUAL GAP FOR AEP 2.9</span>
+    <span class="bp-legend">
+      <i class="dot-out"></i> OUT PIN
+      <i class="dot-in"></i> IN PIN
+      <i class="dot-plug"></i> BOUNDARY PLUG
+      <i class="line-cap"></i> CAPABILITY
+      <i class="line-stream"></i> STREAM
+    </span>
+  </footer>
+
+  <script src="./inspector.js"></script>
+</body>
+</html>

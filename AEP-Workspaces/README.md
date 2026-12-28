@@ -19,7 +19,8 @@ AEP Workspaces (19) sits above EDEs (20) and CAWs (11) to coordinate multi-repos
 
 ## What ships in 2.9
 
-- The Rust library aep-workspaces and CLI binary aep-workspace (init, check, check live mode, list, open, exec, diff, scan, verify, promote, close, pause, resume, status and ledger-check).
+- The Rust library aep-workspaces and CLI binary aep-workspace (init, check, check live mode, list, open, exec, diff, scan, verify, promote, close, pause, resume, status, ledger-check, graph-check and graph-export).
+- Visual GAP topology verification (graph-check) and read-only projection export (graph-export): synthesizes or loads canonical .gap (gap.aep.vgraph.v1) capability graphs via aep-vgraph-ir, proves zero Barrier-Pin or mixed Stream-Barrier deadlocks, enforces linear capability affinity, spend ceilings and stale verified-tree digest guards plus emits read-only projections for the zero-eval Visual GAP Inspector (AEP-User-Experience/vgraph-inspector/).
 - Declarative GAP manifest validation (`aep-workspaces.gap` and per-workspace `workspace.gap`) with strict `deny_unknown_fields`, exclusive mutable repository ownership across workspaces and `gap-compile.mjs` validators (`validateWorkspaceTopologyDoc` and `validateWorkspaceDefinitionDoc`).
 - Atomic draft rollback on CAW failure: if `aep-caw session create` fails after `aep-ede seed`, `aep-workspace open` calls `aep-ede expire` and appends a `rolled_back` entry to `workspace-ledger.jsonl`.
 - Zero `.git` or key exposure in CAW: `aep-workspace open` verifies that the draft tree returned by `aep-ede path` holds no `.git` folder before mounting it into `aep-caw session create`.
@@ -68,6 +69,8 @@ aep-workspace --root ./my-workspaces pause --reason "maintenance" --actor operat
 aep-workspace --root ./my-workspaces resume --reason "ready" --actor operator
 aep-workspace --root ./my-workspaces status
 aep-workspace --root ./my-workspaces ledger-check
+aep-workspace --root ./my-workspaces graph-check
+aep-workspace --root ./my-workspaces graph-export --out topology-projection.json
 ```
 
 ### Optimum usage patterns
@@ -93,6 +96,8 @@ bash AEP-Workspaces/proof/workspace-e2e.sh
 
 ## Related documents
 
+- [AEP-Components/vgraph-ir/README.md](../AEP-Components/vgraph-ir/README.md) for Visual GAP MIMO-FSM capability topology verification (gap.aep.vgraph.v1)
+- [AEP-User-Experience/vgraph-inspector/README.md](../AEP-User-Experience/vgraph-inspector/README.md) for the zero-eval 2D Visual GAP browser inspector
 - [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](../AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) for host deployment, OS user separation, Base Node dock grants and daily agent harness operation
 - [`AEP-Components/ede/README.md`](../AEP-Components/ede/README.md) for EDEs (20)
 - [`AEP-CAWs-RustGvisor/README.md`](../AEP-CAWs-RustGvisor/README.md) for CAWs (11)

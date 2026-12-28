@@ -2941,3 +2941,292 @@ export function buildDetonateView(ctx) {
     'BP-DT-00001',
   );
 }
+
+export function buildTopologyView(ctx) {
+  const { h, btn, kpiCard, numOut, aepTag, go, state, refreshAll } = ctx;
+  const topo = state.topology || {};
+  const units = Array.isArray(topo.units) ? topo.units : [];
+  const plugs = Array.isArray(topo.boundary_plugs) ? topo.boundary_plugs : [];
+  const wires = Array.isArray(topo.wires) ? topo.wires : [];
+  const violations = Array.isArray(topo.violations) ? topo.violations : [];
+  const verified = Boolean(topo.verified && violations.length === 0);
+  const digest = String(topo.topology_digest_sha256 || 'pending');
+  const gapSrc = String(topo.gap_source || '');
+  const showSource = Boolean(state.topologyShowGap);
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const sEl = (tag, attrs = {}, text = null) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    if (text !== null) el.textContent = String(text);
+    return el;
+  };
+
+  // Layout circular MIMO-FSM units in GAP blue (#4DC8E0) over #020208 obsidian.
+  const W = 1120;
+  const H = 560;
+  const svg = sEl('svg', {
+    viewBox: `0 0 ${W} ${H}`,
+    class: 'vgap-svg',
+    role: 'img',
+    'aria-label': 'Visual GAP Capability Topology',
+  });
+  svg.append(sEl('rect', { x: 0, y: 0, width: W, height: H, fill: '#020208' }));
+
+  // AEP Execution Boundary enclosing isolated .nlab bundles and units.
+  const sbX = 270;
+  const sbY = 64;
+  const sbW = 580;
+  const sbH = 432;
+  svg.append(
+    sEl('rect', {
+      x: sbX,
+      y: sbY,
+      width: sbW,
+      height: sbH,
+      rx: 18,
+      fill: '#060A14',
+      stroke: '#4DC8E0',
+      'stroke-width': 2,
+      'stroke-dasharray': '10 6',
+    }),
+  );
+  svg.append(
+    sEl(
+      'text',
+      {
+        x: sbX + 18,
+        y: sbY + 26,
+        fill: '#4DC8E0',
+        'font-family': 'JetBrains Mono, monospace',
+        'font-size': 12,
+        'letter-spacing': 2,
+      },
+      'AEP EXECUTION BOUNDARY - VALIDATION WALLS ACTIVE',
+    ),
+  );
+
+  const leftCaps = units.filter((u) => u.kind === 'BoundaryCapability' || u.id === 'base_node');
+  const centerUnits = units.filter((u) => u.in_sandbox);
+  const rightSinks = units.filter((u) => !u.in_sandbox && u.kind !== 'BoundaryCapability' && u.id !== 'base_node');
+
+  const pos = new Map();
+  const placeColumn = (list, x, top, bottom) => {
+    const step = list.length > 1 ? (bottom - top) / (list.length - 1) : 0;
+    list.forEach((u, i) => {
+      const y = list.length === 1 ? (top + bottom) / 2 : top + i * step;
+      pos.set(u.id, { x, y, r: u.in_sandbox ? 54 : 44 });
+    });
+  };
+  placeColumn(leftCaps, 128, 120, 440);
+  placeColumn(centerUnits, 560, 155, 405);
+  placeColumn(rightSinks, 985, 180, 380);
+
+  // Draw wires first with explicit GAP-blue or crimson DENY on miss strokes.
+  for (const w of wires) {
+    const a = pos.get(w.from_unit);
+    const b = pos.get(w.to_unit);
+    if (!a || !b) continue;
+    const isDeny = w.verdict !== 'ALLOW';
+    const stroke = isDeny ? '#FF3B4E' : w.wire_kind === 'Capability' ? '#4DC8E0' : '#FFFFFF';
+    const x1 = a.x + a.r;
+    const y1 = a.y;
+    const x2 = b.x - b.r;
+    const y2 = b.y;
+    const mx = (x1 + x2) / 2;
+    svg.append(
+      sEl('path', {
+        d: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
+        fill: 'none',
+        stroke,
+        'stroke-width': isDeny ? 3 : 2.2,
+        'stroke-dasharray': isDeny ? '6 4' : 'none',
+      }),
+    );
+    // Boundary plug diamond where capability wire enters AEP Execution Boundary.
+    if (w.wire_kind === 'Capability' && a.x < sbX && b.x > sbX) {
+      const t = (sbX - x1) / Math.max(1, x2 - x1);
+      const py = y1 + (y2 - y1) * t;
+      svg.append(
+        sEl('rect', {
+          x: sbX - 7,
+          y: py - 7,
+          width: 14,
+          height: 14,
+          transform: `rotate(45 ${sbX} ${py})`,
+          fill: '#020208',
+          stroke,
+          'stroke-width': 2.2,
+        }),
+      );
+    }
+  }
+
+  // Draw circular MIMO-FSM units and radial perimeter pins.
+  for (const u of units) {
+    const p = pos.get(u.id);
+    if (!p) continue;
+    const denied = u.state === 'denied' || u.state === 'degraded' || u.state === 'failed';
+    const ring = denied ? '#FF3B4E' : '#4DC8E0';
+    svg.append(
+      sEl('circle', {
+        cx: p.x,
+        cy: p.y,
+        r: p.r,
+        fill: '#0A0A14',
+        stroke: ring,
+        'stroke-width': 2.5,
+      }),
+    );
+    svg.append(
+      sEl('circle', {
+        cx: p.x,
+        cy: p.y,
+        r: p.r - 8,
+        fill: 'none',
+        stroke: ring,
+        'stroke-width': 1,
+        'stroke-dasharray': '4 4',
+      }),
+    );
+    const ins = Array.isArray(u.inputs) ? u.inputs : [];
+    ins.forEach((pin, idx) => {
+      const span = Math.min(1.4, Math.max(0.4, (ins.length - 1) * 0.35));
+      const ang = Math.PI - span / 2 + (ins.length > 1 ? (idx * span) / (ins.length - 1) : 0);
+      const px = p.x + Math.cos(ang) * p.r;
+      const py = p.y + Math.sin(ang) * p.r;
+      svg.append(
+        sEl('circle', {
+          cx: px,
+          cy: py,
+          r: 5,
+          fill: pin.mode === 'Barrier' ? '#4DC8E0' : '#FFFFFF',
+          stroke: '#020208',
+          'stroke-width': 1.5,
+        }),
+      );
+    });
+    const outs = Array.isArray(u.outputs) ? u.outputs : [];
+    outs.forEach((pin, idx) => {
+      const span = Math.min(1.4, Math.max(0.4, (outs.length - 1) * 0.35));
+      const ang = -span / 2 + (outs.length > 1 ? (idx * span) / (outs.length - 1) : 0);
+      const px = p.x + Math.cos(ang) * p.r;
+      const py = p.y + Math.sin(ang) * p.r;
+      svg.append(
+        sEl('circle', {
+          cx: px,
+          cy: py,
+          r: 5,
+          fill: '#4DC8E0',
+          stroke: '#020208',
+          'stroke-width': 1.5,
+        }),
+      );
+    });
+    const shortLabel = String(u.label || u.id).slice(0, 14);
+    svg.append(
+      sEl(
+        'text',
+        {
+          x: p.x,
+          y: p.y - 3,
+          'text-anchor': 'middle',
+          fill: '#FFFFFF',
+          'font-family': 'Space Grotesk, sans-serif',
+          'font-size': 12,
+          'font-weight': 700,
+        },
+        shortLabel,
+      ),
+    );
+    svg.append(
+      sEl(
+        'text',
+        {
+          x: p.x,
+          y: p.y + 14,
+          'text-anchor': 'middle',
+          fill: denied ? '#FF3B4E' : '#4DC8E0',
+          'font-family': 'JetBrains Mono, monospace',
+          'font-size': 10,
+        },
+        String(u.state || u.kind).toUpperCase(),
+      ),
+    );
+  }
+
+  const graphPanel = h(
+    'div',
+    'nl-panel vgap-panel',
+    h(
+      'div',
+      'nl-panel-head',
+      h('span', 'nl-panel-title', 'VISUAL GAP CIRCULAR MIMO-FSM TOPOLOGY (gap.aep.vgraph.v1)'),
+      h(
+        'div',
+        'bp-head-acts',
+        btn(showSource ? 'Show Circular Graph' : 'Inspect Canonical .gap IR', 'line sm', () => {
+          state.topologyShowGap = !state.topologyShowGap;
+          ctx.render();
+        }),
+        btn('Refresh Topology', 'line sm', () => refreshAll(), 'refresh'),
+      ),
+    ),
+    showSource
+      ? h('pre', 'vgap-source-pre', gapSrc || 'schema_id: gap.aep.vgraph.v1')
+      : h('div', 'vgap-canvas-wrap', svg),
+  );
+
+  const violationsPanel = h(
+    'div',
+    'nl-panel',
+    h('div', 'nl-panel-head', h('span', 'nl-panel-title', `VERIFICATION VERDICTS (${violations.length} VIOLATIONS)`)),
+    violations.length === 0
+      ? h('div', 'nl-panel-body', h('div', 'nl-grant-row', h('span', 'nl-grant-title', 'All installed signed bundles satisfy explicit capability boundary plugs with zero ambient authority.')))
+      : h(
+          'div',
+          'nl-panel-body',
+          ...violations.map((v) =>
+            h(
+              'div',
+              'nl-grant-row',
+              h('div', 'nl-grant-copy', h('span', 'nl-grant-title', `${v.verdict}: ${v.scope}`), h('span', 'nl-grant-code', v.detail)),
+            ),
+          ),
+        ),
+  );
+
+  return aepTag(
+    h(
+      'div',
+      'bp-page vgap-page',
+      h(
+        'div',
+        'nl-head-row',
+        h(
+          'div',
+          'bp-head-copy',
+          h('h1', 'bp-title', 'VISUAL GAP TOPOLOGY'),
+          h('div', 'bp-sub', 'Live circular MIMO-FSM capability graph projected from signed .nlab bundles, Base Nodelets, plain-word grants and Base Node Validation Walls.'),
+        ),
+        h(
+          'div',
+          'bp-head-acts',
+          btn('Control Canvas', 'line sm', () => go({ name: 'canvas' })),
+          btn('Security', 'line sm', () => go({ name: 'security' }), 'verified_user'),
+        ),
+      ),
+      h(
+        'div',
+        'nl-kpi-grid cols-4',
+        kpiCard('VERIFICATION', h('span', verified ? 'vgap-ok' : 'vgap-deny', verified ? 'VERIFIED' : 'DENY ON MISS'), 'STATIC PROOF'),
+        kpiCard('CIRCULAR UNITS', numOut(String(units.length)), `${plugs.length} BOUNDARY PLUGS`),
+        kpiCard('CAPABILITY WIRES', numOut(String(wires.length)), 'ZERO AMBIENT'),
+        kpiCard('TOPOLOGY DIGEST', numOut(digest.slice(0, 16)), 'SHA-256'),
+      ),
+      graphPanel,
+      violationsPanel,
+    ),
+    'BP-VG-00001',
+  );
+}

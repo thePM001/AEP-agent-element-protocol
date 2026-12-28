@@ -15,6 +15,7 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+aep-vgraph-ir = { path = "../../AEP-Components/vgraph-ir" }
 clap = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }

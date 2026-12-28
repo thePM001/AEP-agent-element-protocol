@@ -127,6 +127,7 @@
   "not_connected": {"kind": "state", "text": "Not connected"},
   "connected": {"kind": "state", "text": "Connected"},
   "system_health": {"kind": "name", "text": "System Health"},
+  "visual_gap_topology": {"kind": "name", "text": "Visual GAP"},
   "recent_denials": {"kind": "name", "text": "Recent denials"},
   "policy_wall": {"kind": "name", "text": "Validation Wall"},
   "policy_system": {"kind": "action", "text": "Policy System"},

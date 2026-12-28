@@ -6621,3 +6621,32 @@ body:not(.cursor-glow-on) .ws-gate-card {
   );
   border-radius: 0;
 }
+.vgap-canvas-wrap {
+  background: #020208;
+  border: 1px solid #4DC8E0;
+  padding: 12px;
+}
+.vgap-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.vgap-source-pre {
+  background: #020208;
+  color: #4DC8E0;
+  border: 1px solid #4DC8E0;
+  padding: 16px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+  margin: 0;
+}
+.vgap-ok {
+  color: #4DC8E0;
+  font-weight: 700;
+}
+.vgap-deny {
+  color: #FF3B4E;
+  font-weight: 700;
+}

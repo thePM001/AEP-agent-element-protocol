@@ -6,6 +6,7 @@
 
 pub mod check;
 pub mod control;
+pub mod graph_export;
 pub mod ident;
 pub mod init;
 pub mod ledger;
