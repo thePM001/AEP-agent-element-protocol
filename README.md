@@ -171,16 +171,6 @@ docker compose -f docker-compose.public.yml exec aep aep init claude-code
 docker compose -f docker-compose.public.yml exec aep aep init cursor
 ```
 
-### Visual GAP (MIMO-FSM capability graphs)
-
-AEP 2.9 ships **Visual GAP**, the clean-room 2D visual programming system built on GAP (06) so biosecure humans and AI agents can author, inspect and verify live composed instructions together. Every unit appears as a circular multi-input multi-output unit with typed radial capability and data pins, smooth pin-to-pin wires, explicit host boundary grants and an enclosing AEP Execution Boundary governed by Validation Walls with boundary plugs.
-
-- **Visual GAP IR and static verifier (AEP-Components/vgraph-ir/, [README](AEP-Components/vgraph-ir/README.md)):** Pure-Rust aep-vgraph-ir crate with forbid unsafe_code parsing canonical .gap topology files (schema_id gap.aep.vgraph.v1), expanding acyclic composite macros, proving zero Barrier-Pin or mixed Stream-Barrier deadlocks via Tarjan SCC plus bounded Johnson cycle enumeration, enforcing linear capability affinity, cumulative spend ceilings, taint declassification and zero ambient authority, then compiling to Graph Engine (05) schedules and wasm32-wasip2 manifests.
-- **Workspace graph verification (AEP-Workspaces/, [README](AEP-Workspaces/README.md)):** aep-workspace graph-check and aep-workspace graph-export unify aep-workspaces.gap, workspace.gap, rootless gVisor CAW profiles and SHA-256 verified-tree digests under the immutable open, scan, verify and promote lifecycle.
-- **Zero-eval Visual GAP Inspector (AEP-User-Experience/vgraph-inspector/, [README](AEP-User-Experience/vgraph-inspector/README.md)):** Static browser SVG and Canvas2D viewer that loads .gap topology files or aep-workspace graph-export projections directly with zero eval calls.
-
-Verify locally from source with cargo test for aep-vgraph-ir and aep-workspaces, node on AEP-User-Experience/vgraph-inspector/test-inspector.mjs and aep-workspace graph-check plus graph-export against AEP-Workspaces/examples/default-topology.
-
 ### COSHELL Basic (`aep-coshell`)
 
 AEP 2.9 ships **COSHELL Basic** ([`AEP-COSHELL-BASIC/`](AEP-COSHELL-BASIC/), [README](AEP-COSHELL-BASIC/README.md)), a bounded Apache-2.0 session cell runner that unites the Rust and gVisor CAW (11), AEP Base Node kernel dock admission (01) plus Scanners (12), embedded dynAEP 2.0 (07) and AEP Workspaces (19) into one single-shot CLI (spawn, exec, deliver, status, terminate, audit-verify and doctor) with SHA-256 hash-chained local audit logs. Adding `docker-compose.caw.yml` enables `COSHELL=1` alongside `CAW=1`. You can also test it from source:
@@ -713,6 +703,19 @@ cargo build --offline -p aep-weight-reprogram-mini --bin aep-weight-mini
 
 See [AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md](AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md) for GAP policy tuning, drop-in Baseplate .nlab installation, local llama.cpp Safetensors workflows, CAW read-only probing and complete CLI usage.
 
+## Visual GAP (MIMO-FSM capability graphs)
+
+AEP 2.9 ships **Visual GAP** ([AEP-Components/vgraph-ir/](AEP-Components/vgraph-ir/), [IR README](AEP-Components/vgraph-ir/README.md), [Inspector README](AEP-User-Experience/vgraph-inspector/README.md)), the clean-room 2D visual programming system built on GAP (06) so biosecure humans and AI agents can author, inspect and verify live composed instructions together. Every unit appears as a circular multi-input multi-output unit with typed radial capability and data pins, smooth pin-to-pin wires, explicit host boundary grants and an enclosing AEP Execution Boundary governed by Validation Walls with boundary plugs.
+
+| Capability | Crate and artifacts | Governance invariant | Documentation |
+|------------|---------------------|----------------------|---------------|
+| Visual GAP IR and static verifier | aep-vgraph-ir (forbid unsafe_code), schema_id gap.aep.vgraph.v1 | Expands acyclic macros, proves zero Barrier-Pin or mixed Stream-Barrier deadlocks via Tarjan SCC plus bounded Johnson cycle enumeration, enforces linear capability affinity, spend ceilings, taint declassification and zero ambient authority, then lowers to Graph Engine (05) schedules and wasm32-wasip2 manifests | [IR README](AEP-Components/vgraph-ir/README.md) |
+| Workspace graph verification | AEP-Workspaces (aep-workspace graph-check and graph-export) | Unifies aep-workspaces.gap, workspace.gap, rootless gVisor CAW profiles and SHA-256 verified-tree digests under the immutable open, scan, verify and promote lifecycle | [Workspaces README](AEP-Workspaces/README.md) |
+| NLA Baseplate topology projection | AEP-Baseplate (baseplate topology and /api/topology) | Projects installed ML-DSA-65 signed .nlab bundles and explicit folder, port and egress grants directly into a live gap.aep.vgraph.v1 topology with Validation Walls highlighting | [Baseplate README](AEP-Baseplate/README.md) |
+| Zero-eval Visual GAP Inspector | AEP-User-Experience/vgraph-inspector/ | Static browser SVG and Canvas2D viewer loading .gap topology files or aep-workspace graph-export projections directly with zero eval calls | [Inspector README](AEP-User-Experience/vgraph-inspector/README.md) |
+
+Verify locally from source with cargo test for aep-vgraph-ir and aep-workspaces, node on AEP-User-Experience/vgraph-inspector/test-inspector.mjs and aep-workspace graph-check plus graph-export against AEP-Workspaces/examples/default-topology.
+
 ## Shared parts
 
 Four folders under `AEP-Components/` serve more than one component:
@@ -799,6 +802,8 @@ Operator guides:
 | [`AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md`](AEP-User-Experience/docs/AUTONOMOUS-OPERATOR-WORKFLOWS.md) | Autonomous operator workflows: GAP v1.3 policies, Pulse routines, skill quarantine, checkpoint undo, UCB mounts and zero-relay mobile pairing |
 | [AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md](AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md) | Mini Weightspace Re-Programming guide: user-configurable GAP v1.3 bounds, CPU Safetensors operators, three-role Admit governance, CAW probe profile, CLI and zero-GPU example |
 | [AEP-Components/weight-reprogram-mini/README.md](AEP-Components/weight-reprogram-mini/README.md) | Mini Weightspace Re-Programming crate README: F32, F16 and BF16 Safetensors codec, 0-bit-drift rollback journals, negative walls W1..W4 and local inference integration |
+| [AEP-Components/vgraph-ir/README.md](AEP-Components/vgraph-ir/README.md) | Visual GAP IR and static verifier: gap.aep.vgraph.v1 parser, acyclic macro expansion, Tarjan SCC deadlock checks, linear capabilities and Graph Engine plus WASM lowering |
+| [AEP-User-Experience/vgraph-inspector/README.md](AEP-User-Experience/vgraph-inspector/README.md) | Visual GAP Inspector: zero-eval browser SVG and Canvas2D topology viewer for .gap files and aep-workspace graph-export projections |
 | [`AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md`](AEP-User-Experience/docs/AEP-WORKSPACES-DEPLOYMENT-GUIDE.md) | AEP Workspaces deployment guide: topology, lanes, in-sandbox verification and host setup |
 | [`AEP-Components/routines/README.md`](AEP-Components/routines/README.md) | Intent-backed Base Node Pulse routine scheduler and Economics Envelope spend caps |
 | [`AEP-Components/skill-quarantine/README.md`](AEP-Components/skill-quarantine/README.md) | Cryptographic GAP skill and WASM Policy Wall quarantine gate (DENY on miss with operator Keep and Reject) |
