@@ -3,7 +3,7 @@
 pub use crate::tokens::{AuthorityKind, PinDataType, PinMode, TaintLevel, VGraphNodeKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use thiserror::Error;
+use std::fmt;
 
 /// Canonical Visual GAP schema identifier for MIMO-FSM visual capability topologies.
 pub const VGRAPH_SCHEMA_ID: &str = "gap.aep.vgraph.v1";
@@ -19,84 +19,202 @@ pub const DEFAULT_MAX_CYCLES: usize = 64;
 pub const MAX_MACRO_EXPANSION_DEPTH: usize = 8;
 
 /// Prohibited raw host WASI interface prefixes inside pure leaf nodelets.
-pub const FORBIDDEN_RAW_WASI_PREFIXES: &[&str] =
-    &["wasi:filesystem/", "wasi:sockets/", "wasi:cli/environment"];
+pub const FORBIDDEN_RAW_WASI_PREFIXES: &[&str] = &[
+    "wasi:filesystem/",
+    "wasi:sockets/",
+    "wasi:http/",
+    "wasi:cli/environment",
+];
 
 /// Deterministic errors produced during parsing, verification or compilation (DENY on miss).
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VGraphError {
-    #[error("raw JSON topology input is prohibited (require Visual GAP gap.aep.vgraph.v1)")]
     JsonProhibited,
-    #[error("clean-room identifier policy rejected '{token}' at line {line}: {reason}")]
     CleanRoomViolation {
         line: usize,
         token: String,
         reason: &'static str,
     },
-    #[error("unknown Visual GAP key '{key}' at line {line} (deny_unknown_fields)")]
-    UnknownKey { line: usize, key: String },
-    #[error("parse error at line {line}: {detail}")]
-    Parse { line: usize, detail: String },
-    #[error("schema violation: {0}")]
+    UnknownKey {
+        line: usize,
+        key: String,
+    },
+    Parse {
+        line: usize,
+        detail: String,
+    },
     Schema(String),
-    #[error("duplicate identifier ({kind}): {id}")]
-    DuplicateId { kind: &'static str, id: String },
-    #[error("unknown reference ({kind}): {id}")]
-    UnknownReference { kind: &'static str, id: String },
-    #[error("pin type mismatch on edge '{edge_id}': {from_type} -> {to_type}")]
+    DuplicateId {
+        kind: &'static str,
+        id: String,
+    },
+    UnknownReference {
+        kind: &'static str,
+        id: String,
+    },
     PinTypeMismatch {
         edge_id: String,
         from_type: String,
         to_type: String,
     },
-    #[error("cyclic Barrier-Pin deadlock detected: {cycle}")]
-    BarrierDeadlock { cycle: String },
-    #[error("unbounded Stream cycle detected without max_iterations bound: {cycle}")]
-    UnboundedStreamCycle { cycle: String },
-    #[error("ambient authority violation on node '{node_id}': required '{authority}' lacks explicit wired boundary capability pin")]
-    AmbientAuthorityViolation { node_id: String, authority: String },
-    #[error("forged capability edge '{edge_id}' from non-boundary node '{node_id}' lacking verified '{authority}' provenance")]
+    BarrierDeadlock {
+        cycle: String,
+    },
+    UnboundedStreamCycle {
+        cycle: String,
+    },
+    CycleLimitExceeded {
+        limit: usize,
+    },
+    AmbientAuthorityViolation {
+        node_id: String,
+        authority: String,
+    },
     ForgedCapabilityEdge {
         edge_id: String,
         node_id: String,
         authority: String,
     },
-    #[error("linear capability fan-out violation on '{source_node}.{source_pin}': linear capability cannot split across {fanout} consumers")]
     LinearCapabilityFanout {
         source_node: String,
         source_pin: String,
         fanout: usize,
     },
-    #[error(
-        "linear capability edge '{edge_id}' cannot participate in cyclic feedback loop: {cycle}"
-    )]
-    LinearCapabilityInCycle { edge_id: String, cycle: String },
-    #[error("budget ceiling exceeded for boundary '{boundary_source}': consumer demand {requested_micro_usd} micro-USD exceeds ceiling {ceiling_micro_usd} micro-USD")]
+    LinearCapabilityInCycle {
+        edge_id: String,
+        cycle: String,
+    },
     BudgetCeilingExceeded {
         boundary_source: String,
         requested_micro_usd: u64,
         ceiling_micro_usd: u64,
     },
-    #[error("boundary '{boundary_source}' does not permit consumer '{consumer_node}'")]
+    UncappedSpendConsumer {
+        boundary_source: String,
+        consumer_node: String,
+        ceiling_micro_usd: u64,
+    },
     ConsumerNotAllowed {
         boundary_source: String,
         consumer_node: String,
     },
-    #[error("prohibited raw WASI import '{interface}' on node '{node_id}'")]
-    ForbiddenWasiImport { node_id: String, interface: String },
-    #[error("raw_http bypass edge '{edge_id}' is prohibited")]
-    RawHttpBypass { edge_id: String },
-    #[error(
-        "taint escalation without declassifier on edge '{edge_id}': {from_taint} -> {to_taint}"
-    )]
+    ForbiddenWasiImport {
+        node_id: String,
+        interface: String,
+    },
+    RawHttpBypass {
+        edge_id: String,
+    },
     TaintEscalation {
         edge_id: String,
         from_taint: String,
         to_taint: String,
     },
-    #[error("macro expansion violation: {0}")]
     MacroExpansion(String),
 }
+
+impl fmt::Display for VGraphError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::JsonProhibited => write!(
+                f,
+                "raw JSON topology input is prohibited (require Visual GAP gap.aep.vgraph.v1)"
+            ),
+            Self::CleanRoomViolation { line, token, reason } => write!(
+                f,
+                "clean-room identifier policy rejected '{token}' at line {line}: {reason}"
+            ),
+            Self::UnknownKey { line, key } => write!(
+                f,
+                "unknown Visual GAP key '{key}' at line {line} (deny_unknown_fields)"
+            ),
+            Self::Parse { line, detail } => write!(f, "parse error at line {line}: {detail}"),
+            Self::Schema(msg) => write!(f, "schema violation: {msg}"),
+            Self::DuplicateId { kind, id } => write!(f, "duplicate identifier ({kind}): {id}"),
+            Self::UnknownReference { kind, id } => write!(f, "unknown reference ({kind}): {id}"),
+            Self::PinTypeMismatch {
+                edge_id,
+                from_type,
+                to_type,
+            } => write!(f, "pin type mismatch on edge '{edge_id}': {from_type} -> {to_type}"),
+            Self::BarrierDeadlock { cycle } => {
+                write!(f, "cyclic Barrier-Pin deadlock detected: {cycle}")
+            }
+            Self::UnboundedStreamCycle { cycle } => write!(
+                f,
+                "unbounded Stream cycle detected without max_iterations bound: {cycle}"
+            ),
+            Self::CycleLimitExceeded { limit } => write!(
+                f,
+                "cycle enumeration exceeded static verification limit of {limit} elementary cycles"
+            ),
+            Self::AmbientAuthorityViolation { node_id, authority } => write!(
+                f,
+                "ambient authority violation on node '{node_id}': required '{authority}' lacks explicit wired boundary capability pin"
+            ),
+            Self::ForgedCapabilityEdge {
+                edge_id,
+                node_id,
+                authority,
+            } => write!(
+                f,
+                "forged capability edge '{edge_id}' from non-boundary node '{node_id}' lacking verified '{authority}' provenance"
+            ),
+            Self::LinearCapabilityFanout {
+                source_node,
+                source_pin,
+                fanout,
+            } => write!(
+                f,
+                "linear capability fan-out violation on '{source_node}.{source_pin}': linear capability cannot split across {fanout} consumers"
+            ),
+            Self::LinearCapabilityInCycle { edge_id, cycle } => write!(
+                f,
+                "linear capability edge '{edge_id}' cannot participate in cyclic feedback loop: {cycle}"
+            ),
+            Self::BudgetCeilingExceeded {
+                boundary_source,
+                requested_micro_usd,
+                ceiling_micro_usd,
+            } => write!(
+                f,
+                "budget ceiling exceeded for boundary '{boundary_source}': consumer demand {requested_micro_usd} micro-USD exceeds ceiling {ceiling_micro_usd} micro-USD"
+            ),
+            Self::UncappedSpendConsumer {
+                boundary_source,
+                consumer_node,
+                ceiling_micro_usd,
+            } => write!(
+                f,
+                "consumer '{consumer_node}' under spend-capped boundary '{boundary_source}' ({ceiling_micro_usd} micro-USD) must declare explicit spend_cap_micro_usd"
+            ),
+            Self::ConsumerNotAllowed {
+                boundary_source,
+                consumer_node,
+            } => write!(
+                f,
+                "boundary '{boundary_source}' does not permit consumer '{consumer_node}'"
+            ),
+            Self::ForbiddenWasiImport { node_id, interface } => {
+                write!(f, "prohibited raw WASI import '{interface}' on node '{node_id}'")
+            }
+            Self::RawHttpBypass { edge_id } => {
+                write!(f, "raw_http bypass edge '{edge_id}' is prohibited")
+            }
+            Self::TaintEscalation {
+                edge_id,
+                from_taint,
+                to_taint,
+            } => write!(
+                f,
+                "taint escalation without declassifier on edge '{edge_id}': {from_taint} -> {to_taint}"
+            ),
+            Self::MacroExpansion(msg) => write!(f, "macro expansion violation: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for VGraphError {}
 
 /// Typed pin declaration on a visual topology node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

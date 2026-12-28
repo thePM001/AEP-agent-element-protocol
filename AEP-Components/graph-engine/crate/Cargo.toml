@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 aep-lattice-memory = { path = "../../lattice-memory/crate" }
 aep-lattice-memory-core = { path = "../../lattice-memory/core" }
+aep-vgraph-ir = { path = "../../vgraph-ir" }
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

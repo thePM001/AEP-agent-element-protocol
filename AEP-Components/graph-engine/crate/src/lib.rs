@@ -16,6 +16,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
+pub mod vgraph_bridge;
+pub use vgraph_bridge::{
+    execute_visual_gap, load_visual_gap_as_graph_spec, schedule_to_graph_spec,
+};
+
 /// Lattice Memory domain storing graph checkpoints.
 pub const GRAPH_CHECKPOINT_DOMAIN: &str = "graph";
 /// Record kind label for graph checkpoints.

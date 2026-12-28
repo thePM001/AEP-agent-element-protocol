@@ -922,3 +922,268 @@ fn external_safe_aep29_zero_internal_terminology_guard() -> Result<(), Box<dyn s
     }
     Ok(())
 }
+
+#[test]
+fn rem_plat_010_all_seven_soundness_bugs_and_examples_verified(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fault_active = std::env::var("AEP_VGRAPH_003_FAULT").as_deref() == Ok("1");
+
+    let wasi_http = "schema_id: gap.aep.vgraph.v1\nkind: aep.visual.topology\nformat: gap\njson: prohibited\ntopology_id: wasi-http-denied\nversion: 1.0.0\nnode: id=rogue | kind=leaf_nodelet | wit_imports=wasi:http/outgoing-handler@0.2.0\n";
+    let caught_wasi_http = matches!(
+        verify_topology(&parse_topology_gap(wasi_http)?),
+        Err(VGraphError::ForbiddenWasiImport { .. })
+    );
+
+    let parallel_mixed = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: mixed-parallel-deadlock
+version: 1.0.0
+node: id=a | kind=leaf_nodelet | max_iterations=5
+pin_in: node=a | name=from_b | data_type=text | mode=stream
+pin_out: node=a | name=s_out | data_type=text | mode=stream
+pin_out: node=a | name=b_out | data_type=text | mode=barrier
+node: id=b | kind=leaf_nodelet | max_iterations=5
+pin_in: node=b | name=s_in | data_type=text | mode=stream
+pin_in: node=b | name=b_in | data_type=text | mode=barrier
+pin_out: node=b | name=to_a | data_type=text | mode=stream
+edge: id=e_ab_stream | from_node=a | from_pin=s_out | to_node=b | to_pin=s_in
+edge: id=e_ab_barrier | from_node=a | from_pin=b_out | to_node=b | to_pin=b_in
+edge: id=e_ba_stream | from_node=b | from_pin=to_a | to_node=a | to_pin=from_b
+";
+    let caught_parallel_deadlock = matches!(
+        verify_topology(&parse_topology_gap(parallel_mixed)?),
+        Err(VGraphError::BarrierDeadlock { .. })
+    );
+
+    let taint_launder = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: taint-launder
+version: 1.0.0
+node: id=ext | kind=leaf_nodelet
+pin_out: node=ext | name=raw | data_type=text | mode=stream | taint=untrusted_external
+node: id=launderer | kind=leaf_nodelet
+pin_in: node=launderer | name=in_raw | data_type=text | mode=stream | taint=untrusted_external
+pin_out: node=launderer | name=out_clean | data_type=text | mode=stream | taint=public
+node: id=priv_sink | kind=leaf_nodelet
+pin_in: node=priv_sink | name=cmd | data_type=text | mode=barrier | taint=internal
+edge: id=e1 | from_node=ext | from_pin=raw | to_node=launderer | to_pin=in_raw
+edge: id=e2 | from_node=launderer | from_pin=out_clean | to_node=priv_sink | to_pin=cmd
+";
+    let conf_exfil = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: conf-exfil
+version: 1.0.0
+node: id=secret_src | kind=leaf_nodelet
+pin_out: node=secret_src | name=sec | data_type=text | mode=barrier | taint=confidential
+node: id=pub_sink | kind=leaf_nodelet
+pin_in: node=pub_sink | name=out | data_type=text | mode=barrier | taint=public
+edge: id=e1 | from_node=secret_src | from_pin=sec | to_node=pub_sink | to_pin=out
+";
+    let caught_taint = matches!(
+        verify_topology(&parse_topology_gap(taint_launder)?),
+        Err(VGraphError::TaintEscalation { .. })
+    ) && matches!(
+        verify_topology(&parse_topology_gap(conf_exfil)?),
+        Err(VGraphError::TaintEscalation { .. })
+    );
+
+    let uncapped_spend = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: spend-bypass
+version: 1.0.0
+boundary: source_node=cap | authority=spend | scope=usd | max_spend_micro_usd=100
+node: id=cap | kind=boundary_source
+pin_out: node=cap | name=s | data_type=capability | mode=barrier | authority=spend
+node: id=uncapped | kind=leaf_nodelet | required_authorities=spend
+pin_in: node=uncapped | name=s | data_type=capability | mode=barrier | authority=spend
+edge: id=e1 | from_node=cap | from_pin=s | to_node=uncapped | to_pin=s
+";
+    let caught_uncapped = matches!(
+        verify_topology(&parse_topology_gap(uncapped_spend)?),
+        Err(VGraphError::UncappedSpendConsumer { .. })
+    );
+
+    let linear_relay_clone = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: linear-relay-clone
+version: 1.0.0
+boundary: source_node=cap | authority=spend | scope=usd | max_spend_micro_usd=2000000
+node: id=cap | kind=boundary_source
+pin_out: node=cap | name=s | data_type=capability | mode=barrier | authority=spend
+node: id=relay | kind=leaf_nodelet | spend_cap_micro_usd=0
+pin_in: node=relay | name=s_in | data_type=capability | mode=barrier | authority=spend
+pin_out: node=relay | name=s_out | data_type=capability | mode=barrier | authority=spend
+node: id=w1 | kind=leaf_nodelet | spend_cap_micro_usd=500000 | required_authorities=spend
+pin_in: node=w1 | name=s | data_type=capability | mode=barrier | authority=spend
+node: id=w2 | kind=leaf_nodelet | spend_cap_micro_usd=500000 | required_authorities=spend
+pin_in: node=w2 | name=s | data_type=capability | mode=barrier | authority=spend
+edge: id=e0 | from_node=cap | from_pin=s | to_node=relay | to_pin=s_in | linear_capability=true
+edge: id=e1 | from_node=relay | from_pin=s_out | to_node=w1 | to_pin=s
+edge: id=e2 | from_node=relay | from_pin=s_out | to_node=w2 | to_pin=s
+";
+    let caught_relay_clone = verify_topology_collect_all(&parse_topology_gap(linear_relay_clone)?)
+        .is_err_and(|errs| {
+            errs.iter()
+                .any(|e| matches!(e, VGraphError::LinearCapabilityFanout { .. }))
+        });
+
+    let m1 = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: macro-digest
+version: 1.0.0
+macro_def: name=stage | max_depth=2
+macro_pin_in: macro=stage | name=x | data_type=text | mode=barrier
+macro_pin_out: macro=stage | name=y | data_type=text | mode=barrier
+macro_node: macro=stage | id=inner | kind=leaf_nodelet | fuel_limit=100
+macro_node_pin_in: macro=stage | node=inner | name=a | data_type=text | mode=barrier
+macro_node_pin_out: macro=stage | node=inner | name=b | data_type=text | mode=barrier
+macro_edge: macro=stage | id=m1 | from_node=macro_in | from_pin=x | to_node=inner | to_pin=a
+macro_edge: macro=stage | id=m2 | from_node=inner | from_pin=b | to_node=macro_out | to_pin=y
+node: id=src | kind=leaf_nodelet
+pin_out: node=src | name=o | data_type=text | mode=barrier
+node: id=inst | kind=macro_instance | macro_name=stage
+pin_in: node=inst | name=x | data_type=text | mode=barrier
+pin_out: node=inst | name=y | data_type=text | mode=barrier
+edge: id=e1 | from_node=src | from_pin=o | to_node=inst | to_pin=x
+";
+    let m2 = m1.replace("fuel_limit=100", "fuel_limit=999999");
+    let t1 = parse_topology_gap(m1)?;
+    let t2 = parse_topology_gap(m2.as_str())?;
+    let caught_macro_digest = aep_vgraph_ir::canonical_topology_digest(&t1)
+        != aep_vgraph_ir::canonical_topology_digest(&t2)
+        && verify_topology(&t1)?.digest != verify_topology(&t2)?.digest;
+
+    let mut k6 = String::from(
+        "schema_id: gap.aep.vgraph.v1\nkind: aep.visual.topology\nformat: gap\njson: prohibited\ntopology_id: k6-cycles\nversion: 1.0.0\n",
+    );
+    for i in 0..6usize {
+        k6.push_str(&format!(
+            "node: id=n{i} | kind=leaf_nodelet | max_iterations=4\n"
+        ));
+        k6.push_str(&format!(
+            "pin_in: node=n{i} | name=i | data_type=text | mode=stream\n"
+        ));
+        k6.push_str(&format!(
+            "pin_out: node=n{i} | name=o | data_type=text | mode=stream\n"
+        ));
+    }
+    let mut eid = 0usize;
+    for i in 0..6usize {
+        for j in 0..6usize {
+            if i != j {
+                k6.push_str(&format!(
+                    "edge: id=e{eid} | from_node=n{i} | from_pin=o | to_node=n{j} | to_pin=i\n"
+                ));
+                eid += 1;
+            }
+        }
+    }
+    let caught_cycle_limit =
+        verify_topology_collect_all(&parse_topology_gap(&k6)?).is_err_and(|errs| {
+            errs.iter()
+                .any(|e| matches!(e, VGraphError::CycleLimitExceeded { .. }))
+        });
+
+    let dual_fault = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: dual-cycle-collect-all
+version: 1.0.0
+node: id=b1 | kind=leaf_nodelet
+pin_in: node=b1 | name=i | data_type=text | mode=barrier
+pin_out: node=b1 | name=o | data_type=text | mode=barrier
+node: id=s1 | kind=leaf_nodelet
+pin_in: node=s1 | name=i | data_type=text | mode=stream
+pin_out: node=s1 | name=o | data_type=text | mode=stream
+node: id=s2 | kind=leaf_nodelet
+pin_in: node=s2 | name=i | data_type=text | mode=stream
+pin_out: node=s2 | name=o | data_type=text | mode=stream
+edge: id=eb | from_node=b1 | from_pin=o | to_node=b1 | to_pin=i
+edge: id=es1 | from_node=s1 | from_pin=o | to_node=s2 | to_pin=i
+edge: id=es2 | from_node=s2 | from_pin=o | to_node=s1 | to_pin=i
+";
+    let caught_dual_collect = verify_topology_collect_all(&parse_topology_gap(dual_fault)?)
+        .is_err_and(|errs| {
+            errs.iter()
+                .any(|e| matches!(e, VGraphError::BarrierDeadlock { .. }))
+                && errs
+                    .iter()
+                    .any(|e| matches!(e, VGraphError::UnboundedStreamCycle { .. }))
+        });
+
+    let caught_count = [
+        caught_wasi_http,
+        caught_parallel_deadlock,
+        caught_taint,
+        caught_uncapped,
+        caught_relay_clone,
+        caught_macro_digest,
+        caught_cycle_limit && caught_dual_collect,
+    ]
+    .into_iter()
+    .filter(|&b| b)
+    .count();
+
+    let examples_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut verified_examples = 0usize;
+    for entry in std::fs::read_dir(&examples_dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("gap") {
+            let text = std::fs::read_to_string(&path)?;
+            let parsed = parse_topology_gap(&text)?;
+            let _ = verify_topology(&parsed)?;
+            verified_examples += 1;
+        }
+    }
+
+    if fault_active {
+        assert!(
+            caught_count < 7 || verified_examples < 3,
+            "AEP_VGRAPH_003_FAULT=1 negative control failed deterministically because all 7 soundness checks and 3 examples passed"
+        );
+    } else {
+        assert_eq!(caught_count, 7);
+        assert!(verified_examples >= 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn visual_gap_studio_node_suite_and_negative_control_aep_vgraph_006(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../AEP-User-Experience/vgraph-inspector/test-inspector.mjs");
+    let out = std::process::Command::new("node").arg(&script).output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in stdout.lines() {
+        if line.starts_with("METRIC ") {
+            println!("{line}");
+        }
+    }
+    assert!(
+        out.status.success(),
+        "Visual GAP Studio test-inspector.mjs failed: stdout={stdout} stderr={stderr}"
+    );
+    Ok(())
+}

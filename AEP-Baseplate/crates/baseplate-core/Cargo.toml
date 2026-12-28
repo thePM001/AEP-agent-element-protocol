@@ -23,6 +23,7 @@ wasmtime.workspace = true
 baseplate-bundle.workspace = true
 baseplate-caps.workspace = true
 baseplate-service.workspace = true
+aep-vgraph-ir.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true

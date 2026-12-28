@@ -32,6 +32,9 @@ pub struct ScheduledGraphNode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduledLoopConfig {
     pub max_iterations: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_target: Option<String>,
+    pub on_bound_exceeded: String,
     pub cycle_depth: u16,
     pub fail_on_bound_exceeded: bool,
     pub barrier_free_verified: bool,
@@ -46,6 +49,7 @@ pub struct GraphEngineSchedule {
     pub topology_id: String,
     pub topology_digest_bytes: [u8; 32],
     pub entry_node_id: Option<String>,
+    pub nodes: Vec<ScheduledGraphNode>,
     pub topological_order: Vec<String>,
     pub nodes_by_id: BTreeMap<String, ScheduledGraphNode>,
     pub edge_counts: (usize, usize, usize, usize),
@@ -146,11 +150,17 @@ pub fn compile_to_graph_schedule(verified: &VerifiedTopology) -> GraphEngineSche
         {
             bounded_loop_count += 1;
             let depth = u16::try_from(members.len()).unwrap_or(u16::MAX);
+            let exit_target = next
+                .iter()
+                .find(|target| !members.contains(target))
+                .cloned();
             (
                 "loop".to_string(),
                 None,
                 Some(ScheduledLoopConfig {
                     max_iterations: max_iter,
+                    exit_target,
+                    on_bound_exceeded: "fail".to_string(),
                     cycle_depth: depth,
                     fail_on_bound_exceeded: true,
                     barrier_free_verified: verified.barrier_deadlock_free,
@@ -182,11 +192,25 @@ pub fn compile_to_graph_schedule(verified: &VerifiedTopology) -> GraphEngineSche
         );
     }
 
-    let entry_node_id = verified.topological_order.first().cloned();
+    let mut ordered_nodes = Vec::with_capacity(nodes_by_id.len());
+    let mut seen_ordered: BTreeSet<&str> = BTreeSet::new();
+    for id in &verified.topological_order {
+        if let Some(node) = nodes_by_id.get(id) {
+            ordered_nodes.push(node.clone());
+            seen_ordered.insert(id.as_str());
+        }
+    }
+    for (id, node) in &nodes_by_id {
+        if !seen_ordered.contains(id.as_str()) {
+            ordered_nodes.push(node.clone());
+        }
+    }
+    let entry_node_id = ordered_nodes.first().map(|n| n.id.clone());
     GraphEngineSchedule {
         topology_id: verified.topology.header.topology_id.clone(),
         topology_digest_bytes: verified.digest_bytes,
         entry_node_id,
+        nodes: ordered_nodes,
         topological_order: verified.topological_order.clone(),
         nodes_by_id,
         edge_counts: (

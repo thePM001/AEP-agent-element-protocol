@@ -705,16 +705,24 @@ See [AEP-User-Experience/docs/MINI-WEIGHTSPACE-REPROGRAMMING-GUIDE.md](AEP-User-
 
 ## Visual GAP (MIMO-FSM capability graphs)
 
-AEP 2.9 ships **Visual GAP** ([AEP-Components/vgraph-ir/](AEP-Components/vgraph-ir/), [IR README](AEP-Components/vgraph-ir/README.md), [Inspector README](AEP-User-Experience/vgraph-inspector/README.md)), the clean-room 2D visual programming system built on GAP (06) so biosecure humans and AI agents can author, inspect and verify live composed instructions together. Every unit appears as a circular multi-input multi-output unit with typed radial capability and data pins, smooth pin-to-pin wires, explicit host boundary grants and an enclosing AEP Execution Boundary governed by Validation Walls with boundary plugs.
+AEP 2.9 ships **Visual GAP** ([AEP-Components/vgraph-ir/](AEP-Components/vgraph-ir/), [IR README](AEP-Components/vgraph-ir/README.md) and [Studio README](AEP-User-Experience/vgraph-inspector/README.md)), the standalone open-source 2D visual programming system built on GAP (06) so biosecure humans and AI agents can author, verify, execute and inspect composed units using standard stable Rust Cargo, Node and any modern browser. Every unit renders as a circular multi-input multi-output unit with typed radial capability and data pins, smooth pin-to-pin wires, explicit host boundary grants and an enclosing AEP Execution Boundary governed by Validation Walls with boundary plugs.
 
 | Capability | Crate and artifacts | Governance invariant | Documentation |
 |------------|---------------------|----------------------|---------------|
-| Visual GAP IR and static verifier | aep-vgraph-ir (forbid unsafe_code), schema_id gap.aep.vgraph.v1 | Expands acyclic macros, proves zero Barrier-Pin or mixed Stream-Barrier deadlocks via Tarjan SCC plus bounded Johnson cycle enumeration, enforces linear capability affinity, spend ceilings, taint declassification and zero ambient authority, then lowers to Graph Engine (05) schedules and wasm32-wasip2 manifests | [IR README](AEP-Components/vgraph-ir/README.md) |
-| Workspace graph verification | AEP-Workspaces (aep-workspace graph-check and graph-export) | Unifies aep-workspaces.gap, workspace.gap, rootless gVisor CAW profiles and SHA-256 verified-tree digests under the immutable open, scan, verify and promote lifecycle | [Workspaces README](AEP-Workspaces/README.md) |
-| NLA Baseplate topology projection | AEP-Baseplate (baseplate topology and /api/topology) | Projects installed ML-DSA-65 signed .nlab bundles and explicit folder, port and egress grants directly into a live gap.aep.vgraph.v1 topology with Validation Walls highlighting | [Baseplate README](AEP-Baseplate/README.md) |
-| Zero-eval Visual GAP Inspector | AEP-User-Experience/vgraph-inspector/ | Static browser SVG and Canvas2D viewer loading .gap topology files or aep-workspace graph-export projections directly with zero eval calls | [Inspector README](AEP-User-Experience/vgraph-inspector/README.md) |
+| Visual GAP IR and static verifier | aep-vgraph-ir (forbid unsafe_code), byte-pinned to GAP-OPEN-SOURCE, schema gap.aep.vgraph.v1 | Expands acyclic macros, rejects pure Barrier plus mixed Stream-Barrier multigraph deadlocks (BarrierDeadlock) and >64-cycle truncation (CycleLimitExceeded), enforces transitive linear-capability non-cloning, mandatory spend caps (UncappedSpendConsumer), wasi:http/ plus wasi:filesystem/ plus wasi:sockets/ refusal, transitive taint declassification and macro-sensitive SHA-256 digests | [IR README](AEP-Components/vgraph-ir/README.md) |
+| Live Graph Engine execution and GAP bridge | aep-graph-engine (validate-vgraph and run-vgraph) and aep-gap (check and vgraph-project) | Lowers verified .gap topologies directly into GraphSpec schedules and executes them with SHA-256 hash-chained checkpoints while aep-gap verifies Visual GAP files and projects classic GAP v1.3 compositions | [Graph Engine README](AEP-Components/graph-engine/README.md) |
+| Workspace graph verification and promote gate | AEP-Workspaces (aep-workspace graph-check, graph-export and promote gating) | Unifies aep-workspaces.gap, workspace.gap, rootless gVisor CAW profiles, dynamic multi-workspace spend headroom and automatic Visual GAP static verification before promote | [Workspaces README](AEP-Workspaces/README.md) |
+| NLA Baseplate canonical topology projection | AEP-Baseplate (baseplate topology and /api/topology) | Links canonical aep-vgraph-ir directly to project ML-DSA-65 signed .nlab bundles and explicit folder, port and egress grants into canonical gap.aep.vgraph.v1 topologies passing gap-vgraph check | [Baseplate README](AEP-Baseplate/README.md) |
+| Offline zero-eval Visual GAP Studio | AEP-User-Experience/vgraph-inspector/ | Interactive offline browser SVG and Canvas 2D studio authoring units, radial pins, wires and dragged coordinates with Rust-parity static verification, bundled examples and canonical .gap export | [Studio README](AEP-User-Experience/vgraph-inspector/README.md) |
 
-Verify locally from source with cargo test for aep-vgraph-ir and aep-workspaces, node on AEP-User-Experience/vgraph-inspector/test-inspector.mjs and aep-workspace graph-check plus graph-export against AEP-Workspaces/examples/default-topology.
+Quickstart from a clean checkout using standard Rust Cargo and Node:
+
+    cargo build -p aep-graph-engine -p aep-gap
+    cargo test -p aep-vgraph-ir -p aep-graph-engine -p aep-gap -p aep-workspaces
+    cargo test --manifest-path AEP-Baseplate/Cargo.toml -p baseplate-core vgraph
+    rust/target/debug/aep-graph-engine run-vgraph AEP-Components/vgraph-ir/examples/audit-pipeline.gap --allow-all
+    rust/target/debug/aep-gap check AEP-Components/vgraph-ir/examples/bounded-stream-loop.gap
+    node AEP-User-Experience/vgraph-inspector/test-inspector.mjs
 
 ## Shared parts
 

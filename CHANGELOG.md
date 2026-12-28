@@ -2,6 +2,14 @@
 
 This file is the EXTERNAL changelog. Public product notes for the AEP 2.9 public tree live here. Internal ticket-close records remain on the INTERNAL changelog and do not ride this tree.
 
+## [2.9.0] - 2026-12-28 - Visual GAP Soundness, Canonical Baseplate Link, Live Graph Engine Execution and Interactive Studio
+AEP 2.9 hardens Visual GAP across AEP-Components/vgraph-ir, AEP-Baseplate, AEP-Components/graph-engine, AEP-Components/gap, AEP-Workspaces and AEP-User-Experience/vgraph-inspector so outside users can author, verify, execute and inspect Visual GAP topologies standalone using standard Rust Cargo, Node and any browser.
+
+- AEP-Components/vgraph-ir is byte-pinned across 17 files to GAP-OPEN-SOURCE (check-gap-pin.mjs passes with zero drift), ships three standalone .gap examples under examples/ and enforces all seven soundness guarantees: raw wasi:http/ refusal, multigraph parallel Stream plus Barrier deadlock rejection (BarrierDeadlock), transitive node-level taint declassification, mandatory explicit spend_cap_micro_usd on spend-bounded consumers (UncappedSpendConsumer), transitive linear-capability non-cloning across relays, deterministic macro_def body hashing and DENY on miss CycleLimitExceeded refusal above 64 cycles.
+- AEP-Baseplate removes its shadow Visual GAP serializer, links canonical aep-vgraph-ir directly in baseplate-core so baseplate topology and GET /api/topology emit canonical gap.aep.vgraph.v1 source with exact canonical_topology_digest hashes and adds one-click canonical .gap export to AEP-Baseplate/ui/ops-views.js.
+- AEP-Components/graph-engine adds vgraph_bridge (validate-vgraph and run-vgraph) lowering verified multi-root Visual GAP topologies into runnable GraphSpec schedules with SHA-256 hash-chained checkpoints, AEP-Components/gap adds Visual GAP verification in check plus classic GAP v1.3 vgraph-project and AEP-Workspaces wires automatic Visual GAP verification into promote_work while replacing the hardcoded 2500000 micro-USD workspace boundary cap with dynamic multi-workspace scaling.
+- AEP-User-Experience/vgraph-inspector upgrades into an offline zero-eval interactive Visual GAP Studio with unit and pin authoring, wire editing, dragged x and y coordinate persistence, SVG plus Canvas 2D parity, 100 percent Rust verifier parity, bundled examples and canonical .gap export.
+
 ## [2.9.0] - 2026-12-28 - Visual GAP MIMO-FSM Capability Topology IR, Workspaces Graph CLI and Static 2D Inspector
 AEP 2.9 adds Visual GAP under GAP (06) with pure-Rust Track 1 crate AEP-Components/vgraph-ir (Cargo Layer 0, forbid unsafe_code), extends the aep-workspace CLI with graph-check and read-only graph-export subcommands and ships a static zero-eval 2D SVG and Canvas2D Visual GAP Inspector under AEP-User-Experience/vgraph-inspector.
 

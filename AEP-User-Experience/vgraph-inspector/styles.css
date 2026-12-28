@@ -95,6 +95,55 @@ body {
   border-color: var(--cyan);
 }
 
+.bp-btn-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.bp-btn-danger:hover {
+  background: var(--danger);
+  color: var(--ink);
+  border-color: var(--danger);
+}
+
+.bp-select,
+.bp-input {
+  padding: 6px 8px;
+  border: 1px solid var(--line-dim);
+  border-radius: 0;
+  background: var(--surf-well);
+  color: var(--paper);
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.bp-panel-gap {
+  margin-top: 16px;
+}
+
+.bp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 10px;
+  color: var(--gap-blue);
+}
+
 .num-out {
   display: inline-block;
   padding: 6px 10px;
@@ -110,7 +159,7 @@ body {
 
 .bp-shell {
   display: grid;
-  grid-template-columns: 1fr 290px;
+  grid-template-columns: 1fr 330px;
   min-height: calc(100vh - 108px);
 }
 

@@ -805,6 +805,8 @@ pub fn promote_work(
         }
     }
 
+    let _ = crate::graph_export::verify_draft_visual_topologies(Path::new(&rec.tree_path))?;
+
     let out = runner.run(
         &bins.ede_bin,
         &[

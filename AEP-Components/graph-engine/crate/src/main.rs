@@ -1,9 +1,10 @@
 //! CLI entrypoint for the AEP 2.9 Graph Engine (`aep-graph-engine`).
 
 use aep_graph_engine::{
-    compute_graph_digest, validate_graph, verify_checkpoint_chain, AllowAllAdmitGate,
-    ChainVerification, DenyAllAdmitGate, GraphCheckpoint, GraphEngine, GraphExecutionContext,
-    GraphNode, GraphSpec, InMemoryCheckpointStore, NodeExecutor, RunOptions,
+    compute_graph_digest, execute_visual_gap, load_visual_gap_as_graph_spec, validate_graph,
+    verify_checkpoint_chain, AllowAllAdmitGate, ChainVerification, DenyAllAdmitGate,
+    GraphCheckpoint, GraphEngine, GraphExecutionContext, GraphNode, GraphSpec,
+    InMemoryCheckpointStore, NodeExecutor, RunOptions,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -32,11 +33,104 @@ fn read_spec(path: &str) -> Result<GraphSpec, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
-        eprintln!("usage: aep-graph-engine <validate|digest|run|verify-checkpoints> <graph.json> [options]");
+        eprintln!("usage: aep-graph-engine <validate|digest|run|validate-vgraph|run-vgraph|verify-checkpoints> <graph> [options]");
         return ExitCode::from(2);
     };
 
     match cmd {
+        "validate-vgraph" => {
+            let Some(path) = args.get(1) else {
+                eprintln!("missing Visual GAP .gap path");
+                return ExitCode::from(2);
+            };
+            let raw = match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("failed reading {path}: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            match load_visual_gap_as_graph_spec(&raw) {
+                Ok((spec, verified)) => {
+                    let digest = compute_graph_digest(&spec).unwrap_or_default();
+                    println!(
+                        "{}",
+                        json!({
+                            "valid": true,
+                            "topologyId": verified.topology.header.topology_id,
+                            "vgraphDigest": verified.digest,
+                            "graphDigest": digest,
+                            "nodes": spec.nodes.len()
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("deny: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "run-vgraph" => {
+            let Some(path) = args.get(1) else {
+                eprintln!("missing Visual GAP .gap path");
+                return ExitCode::from(2);
+            };
+            let allow_all = args.iter().any(|a| a == "--allow-all");
+            let raw = match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("failed reading {path}: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let ctx = GraphExecutionContext {
+                agent_id: "cli-agent".to_string(),
+                session_id: "cli-session".to_string(),
+                variables: BTreeMap::new(),
+                trace_id: None,
+            };
+            let mut opts = RunOptions::new("cli-vgraph-run");
+            opts.executor = Some(&NoopActionExecutor);
+            let res = if allow_all {
+                execute_visual_gap(
+                    &raw,
+                    AllowAllAdmitGate,
+                    InMemoryCheckpointStore::default(),
+                    ctx,
+                    opts,
+                )
+            } else {
+                execute_visual_gap(
+                    &raw,
+                    DenyAllAdmitGate,
+                    InMemoryCheckpointStore::default(),
+                    ctx,
+                    opts,
+                )
+            };
+            match res {
+                Ok((r, verified)) => {
+                    println!(
+                        "{}",
+                        json!({
+                            "topologyId": verified.topology.header.topology_id,
+                            "vgraphDigest": verified.digest,
+                            "run": r
+                        })
+                    );
+                    if r.status == aep_graph_engine::RunStatus::Completed {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
+                }
+                Err(e) => {
+                    eprintln!("deny: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         "validate" => {
             let Some(path) = args.get(1) else {
                 eprintln!("missing graph path");

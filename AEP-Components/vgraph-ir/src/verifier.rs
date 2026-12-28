@@ -10,8 +10,8 @@ use crate::digest::{
 };
 use crate::macros::expand_macros;
 use crate::policy_checks::{
-    collect_linear_capability_fanout, inspect_cycle_edges, verify_capability_edges_and_budgets,
-    BoundaryDecl, IdIndex, PinMap,
+    collect_linear_capability_fanout, collect_taint_boundary_violations, inspect_cycle_edges,
+    verify_capability_edges_and_budgets, BoundaryDecl, IdIndex, PinMap,
 };
 use crate::schema::{
     AuthorityKind, PinDataType, PinMode, VGraphError, VGraphNode, VisualTopology,
@@ -111,60 +111,83 @@ pub fn verify_topology_collect_all(
     let (barrier_adj, full_adj, barrier_edges, stream_edges) =
         build_indexed_adjacency(&expanded, &id_to_idx, &in_pins);
 
-    let barrier_sccs = tarjan_scc_indexed(&barrier_adj);
-    let barrier_cycles = find_cycles_indexed(&barrier_adj, &barrier_sccs, DEFAULT_MAX_CYCLES);
-    for cycle in &barrier_cycles {
-        let rendered: Vec<&str> = cycle.iter().map(|&i| sorted_ids[i]).collect();
-        errors.push(VGraphError::BarrierDeadlock {
-            cycle: rendered.join(" -> "),
-        });
-    }
+    let linear_edges =
+        collect_linear_capability_fanout(&expanded, &id_to_idx, &in_pins, &out_pins, &mut errors);
 
-    let full_sccs = tarjan_scc_indexed(&full_adj);
-    let full_cycles = find_cycles_indexed(&full_adj, &full_sccs, DEFAULT_MAX_CYCLES);
-    let mut stream_cycles = Vec::with_capacity(full_cycles.len());
-    if barrier_cycles.is_empty() {
-        for cycle in full_cycles {
-            let cycle_names: Vec<String> =
-                cycle.iter().map(|&i| sorted_ids[i].to_string()).collect();
-            let (cycle_edges, barrier_hits, linear_cap_edge) =
-                inspect_cycle_edges(&cycle_names, &expanded, &id_to_idx, &in_pins);
-            if let Some(linear_id) = linear_cap_edge {
-                errors.push(VGraphError::LinearCapabilityInCycle {
-                    edge_id: linear_id,
-                    cycle: cycle_names.join(" -> "),
-                });
-                continue;
-            }
-            if barrier_hits > 0 {
-                errors.push(VGraphError::BarrierDeadlock {
-                    cycle: cycle_names.join(" -> "),
-                });
-                continue;
-            }
-            let min_bound = cycle
-                .iter()
-                .filter_map(|&idx| node_by_idx[idx].budget.max_iterations)
-                .filter(|&m| m >= 1)
-                .min();
-            if min_bound.is_none() {
-                errors.push(VGraphError::UnboundedStreamCycle {
-                    cycle: cycle_names.join(" -> "),
-                });
-                continue;
-            }
-            let stream_hits = cycle_edges.len();
-            stream_cycles.push(CycleWitness {
-                cycle_nodes: cycle_names,
-                cycle_edges,
-                barrier_pin_hits: barrier_hits,
-                stream_pin_hits: stream_hits,
-                max_iteration_bound: min_bound,
-            });
+    let barrier_sccs = tarjan_scc_indexed(&barrier_adj);
+    let mut barrier_cycles =
+        find_cycles_indexed(&barrier_adj, &barrier_sccs, DEFAULT_MAX_CYCLES + 1);
+    let mut cycle_limit_reported = false;
+    if barrier_cycles.len() > DEFAULT_MAX_CYCLES {
+        barrier_cycles.truncate(DEFAULT_MAX_CYCLES);
+        errors.push(VGraphError::CycleLimitExceeded {
+            limit: DEFAULT_MAX_CYCLES,
+        });
+        cycle_limit_reported = true;
+    }
+    let mut reported_barrier_cycles: BTreeSet<String> = BTreeSet::new();
+    for cycle in &barrier_cycles {
+        let rendered: String = cycle
+            .iter()
+            .map(|&i| sorted_ids[i])
+            .collect::<Vec<&str>>()
+            .join(" -> ");
+        if reported_barrier_cycles.insert(rendered.clone()) {
+            errors.push(VGraphError::BarrierDeadlock { cycle: rendered });
         }
     }
 
-    collect_linear_capability_fanout(&expanded, &mut errors);
+    let full_sccs = tarjan_scc_indexed(&full_adj);
+    let mut full_cycles = find_cycles_indexed(&full_adj, &full_sccs, DEFAULT_MAX_CYCLES + 1);
+    if full_cycles.len() > DEFAULT_MAX_CYCLES {
+        full_cycles.truncate(DEFAULT_MAX_CYCLES);
+        if !cycle_limit_reported {
+            errors.push(VGraphError::CycleLimitExceeded {
+                limit: DEFAULT_MAX_CYCLES,
+            });
+        }
+    }
+    let mut stream_cycles = Vec::with_capacity(full_cycles.len());
+    for cycle in full_cycles {
+        let cycle_names: Vec<String> = cycle.iter().map(|&i| sorted_ids[i].to_string()).collect();
+        let cycle_rendered = cycle_names.join(" -> ");
+        let (cycle_edges, barrier_hits, linear_cap_edge) =
+            inspect_cycle_edges(&cycle_names, &expanded, &id_to_idx, &in_pins, &linear_edges);
+        if let Some(linear_id) = linear_cap_edge {
+            errors.push(VGraphError::LinearCapabilityInCycle {
+                edge_id: linear_id,
+                cycle: cycle_rendered.clone(),
+            });
+            continue;
+        }
+        if barrier_hits > 0 {
+            if reported_barrier_cycles.insert(cycle_rendered.clone()) {
+                errors.push(VGraphError::BarrierDeadlock {
+                    cycle: cycle_rendered,
+                });
+            }
+            continue;
+        }
+        let min_bound = cycle
+            .iter()
+            .filter_map(|&idx| node_by_idx[idx].budget.max_iterations)
+            .filter(|&m| m >= 1)
+            .min();
+        if min_bound.is_none() {
+            errors.push(VGraphError::UnboundedStreamCycle {
+                cycle: cycle_rendered,
+            });
+            continue;
+        }
+        let stream_hits = cycle_edges.len();
+        stream_cycles.push(CycleWitness {
+            cycle_nodes: cycle_names,
+            cycle_edges,
+            barrier_pin_hits: barrier_hits,
+            stream_pin_hits: stream_hits,
+            max_iteration_bound: min_bound,
+        });
+    }
 
     let authority_proofs = collect_zero_ambient_authority(
         &expanded,
@@ -190,7 +213,10 @@ pub fn verify_topology_collect_all(
 
     let topological_order = compute_barrier_topological_order(&sorted_ids, &barrier_adj);
     let digest_bytes = canonical_topology_digest_bytes(&expanded);
-    let digest = hex::encode(digest_bytes);
+    let digest = digest_bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
 
     Ok(VerifiedTopology {
         topology: expanded,
@@ -836,39 +862,6 @@ fn collect_zero_ambient_authority(
 }
 
 static EMPTY_CONSUMERS: BTreeSet<String> = BTreeSet::new();
-
-fn collect_taint_boundary_violations(
-    topology: &VisualTopology,
-    id_to_idx: &IdIndex<'_>,
-    node_by_idx: &[&VGraphNode],
-    in_pins: &PinMap<'_>,
-    out_pins: &PinMap<'_>,
-    errors: &mut Vec<VGraphError>,
-) {
-    for edge in &topology.edges {
-        let (Some(&src), Some(&dst)) = (
-            id_to_idx.get(edge.source.node.as_str()),
-            id_to_idx.get(edge.target.node.as_str()),
-        ) else {
-            continue;
-        };
-        let (Some(fp), Some(tp)) = (
-            out_pins.get(&(src, edge.source.pin.as_str())),
-            in_pins.get(&(dst, edge.target.pin.as_str())),
-        ) else {
-            continue;
-        };
-        if fp.taint.requires_declassifier_before(tp.taint)
-            && !node_by_idx[dst].kind.allows_declassification()
-        {
-            errors.push(VGraphError::TaintEscalation {
-                edge_id: edge.id.clone(),
-                from_taint: fp.taint.wire_label().to_string(),
-                to_taint: tp.taint.wire_label().to_string(),
-            });
-        }
-    }
-}
 
 fn compute_barrier_topological_order(
     sorted_ids: &[&str],

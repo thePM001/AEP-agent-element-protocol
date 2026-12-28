@@ -16,9 +16,9 @@ pub use gapdsl::{
 };
 pub use schema::{
     address_of, collect_gap_files, composition_problems, gapdsl_expression_problems,
-    is_instruction, load_time_wall_problems, read_documents, validate_draft202012_bounded,
-    validate_instruction_v13, Document, GapChecker, Problem, SourceReport, ACTION_TYPES,
-    COMPOSITION_TYPES,
+    is_instruction, is_visual_gap_source, load_time_wall_problems, project_instruction_to_vgraph,
+    read_documents, validate_draft202012_bounded, validate_instruction_v13, Document, GapChecker,
+    Problem, SourceReport, ACTION_TYPES, COMPOSITION_TYPES,
 };
 
 use serde_json::Value as JsonValue;
@@ -205,5 +205,66 @@ mod aep_sec_060_tests {
             deep = json!({"n": deep});
         }
         assert!(validate_draft202012_bounded(&schema, &deep, 65_536, 32).is_err());
+    }
+
+    #[test]
+    fn gap_checker_verifies_visual_gap_and_projects_classic_composition() {
+        let checker = GapChecker::new().expect("gap checker init");
+        let valid_vgraph = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: gap-crate-vgraph-check-v1
+version: 1.0.0
+node: id=src | kind=leaf_nodelet | fuel_limit=100000
+pin_out: node=src | name=out | data_type=text | mode=barrier
+node: id=sink | kind=boundary_sink | fuel_limit=100000
+pin_in: node=sink | name=inp | data_type=text | mode=barrier
+edge: id=e1 | from_node=src | from_pin=out | to_node=sink | to_pin=inp
+";
+        let ok_rep = checker.check_source(valid_vgraph);
+        assert!(ok_rep.ok(), "valid Visual GAP must pass aep-gap check");
+
+        let bad_vgraph = valid_vgraph.replace(
+            "edge: id=e1 | from_node=src | from_pin=out | to_node=sink | to_pin=inp",
+            "pin_in: node=src | name=back | data_type=text | mode=barrier\npin_out: node=sink | name=loop_out | data_type=text | mode=barrier\nedge: id=e1 | from_node=src | from_pin=out | to_node=sink | to_pin=inp\nedge: id=e2 | from_node=sink | from_pin=loop_out | to_node=src | to_pin=back",
+        );
+        let bad_rep = checker.check_source(&bad_vgraph);
+        assert!(
+            !bad_rep.ok(),
+            "deadlocking Visual GAP must fail aep-gap check"
+        );
+
+        let classic = "\
+address:
+  domain: com.example.ops
+  id: sequence-demo.v1
+pattern:
+  guard: \"true\"
+action:
+  type: template
+  content: run pipeline
+weight: 1.0
+composition:
+  type: sequence
+  steps:
+    - address:
+        domain: com.example.ops
+        id: step-one.v1
+    - address:
+        domain: com.example.ops
+        id: step-two.v1
+metadata:
+  provenance: aep.test
+  version: 1.0.0
+  stability: experimental
+";
+        let docs = read_documents(classic).expect("classic GAP sequence parses");
+        let projected = project_instruction_to_vgraph(&docs[0].value)
+            .expect("classic GAP sequence must project to verified Visual GAP");
+        assert!(projected.contains("schema_id: gap.aep.vgraph.v1"));
+        assert!(checker.check_source(&projected).ok());
+        println!("METRIC gapc_vgraph_dispatch_pass_pct=100.0");
     }
 }

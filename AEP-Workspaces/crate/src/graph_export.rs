@@ -207,6 +207,77 @@ pub fn verify_topology_promote_gate(
     Ok(verified.digest)
 }
 
+/// Scan a draft working tree for any Visual GAP (`gap.aep.vgraph.v1`) `.gap` files and
+/// verify every discovered topology before `aep-workspace promote` lands changes.
+pub fn verify_draft_visual_topologies(tree_dir: &Path) -> Result<usize> {
+    if !tree_dir.exists() {
+        return Ok(0);
+    }
+    let mut stack = vec![tree_dir.to_path_buf()];
+    let mut verified_count = 0usize;
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|source| WorkspaceError::Io {
+            path: dir.display().to_string(),
+            source,
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|source| WorkspaceError::Io {
+                path: dir.display().to_string(),
+                source,
+            })?;
+            let path = entry.path();
+            let ftype = entry.file_type().map_err(|source| WorkspaceError::Io {
+                path: path.display().to_string(),
+                source,
+            })?;
+            if ftype.is_symlink() {
+                continue;
+            }
+            if ftype.is_dir() {
+                if path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n == ".git" || n == "target" || n == "node_modules")
+                {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if ftype.is_file() && path.extension().and_then(|s| s.to_str()) == Some("gap") {
+                let mut file = open_regular_readonly_nofollow(&path)?;
+                let mut raw = String::new();
+                file.read_to_string(&mut raw)
+                    .map_err(|source| WorkspaceError::Io {
+                        path: path.display().to_string(),
+                        source,
+                    })?;
+                let is_vgraph = raw
+                    .lines()
+                    .take(12)
+                    .any(|line| line.trim() == format!("schema_id: {VGRAPH_SCHEMA_ID}"));
+                if !is_vgraph {
+                    continue;
+                }
+                let parsed = parse_topology_gap(&raw).map_err(|err| {
+                    WorkspaceError::PolicyDenied(format!(
+                        "visual topology '{}' failed parse gate before promote: {err}",
+                        path.display()
+                    ))
+                })?;
+                let _ = verify_topology(&parsed).map_err(|err| {
+                    WorkspaceError::PolicyDenied(format!(
+                        "visual topology '{}' failed static verification before promote: {err}",
+                        path.display()
+                    ))
+                })?;
+                verified_count += 1;
+            }
+        }
+    }
+    Ok(verified_count)
+}
+
 fn load_gap_topology_file(path: &Path) -> Result<VisualTopology> {
     let mut file = open_regular_readonly_nofollow(path)?;
     let mut raw = String::new();
@@ -222,13 +293,27 @@ fn load_gap_topology_file(path: &Path) -> Result<VisualTopology> {
 }
 
 fn synthesize_workspace_topology(loaded: &LoadedTopology) -> VisualTopology {
+    let mut workspace_spends: Vec<(&String, u64)> = Vec::with_capacity(loaded.workspaces.len());
+    let mut total_ws_spend = 0u64;
+    for (ws_id, (_, ws)) in &loaded.workspaces {
+        let spend_micro = ws
+            .lanes
+            .values()
+            .next()
+            .map(|l| l.time_limit_secs.saturating_mul(1_000).max(200_000))
+            .unwrap_or(500_000);
+        total_ws_spend = total_ws_spend.saturating_add(spend_micro);
+        workspace_spends.push((ws_id, spend_micro));
+    }
+    let boundary_ceiling = total_ws_spend.saturating_add(500_000).max(2_500_000);
+
     let boundaries = vec![BoundaryCapability {
         source_node: "caw-boundary".to_string(),
         authority: AuthorityKind::FILESYSTEM,
         scope: loaded.root.display().to_string(),
         allowed_scopes: vec![loaded.root.display().to_string()],
         allowed_consumers: BTreeSet::new(),
-        max_spend_micro_usd: Some(2_500_000),
+        max_spend_micro_usd: Some(boundary_ceiling),
         lease_window_bounds: None,
     }];
 
@@ -241,7 +326,7 @@ fn synthesize_workspace_topology(loaded: &LoadedTopology) -> VisualTopology {
         budget: NodeExecutionBudget {
             fuel_limit: None,
             max_iterations: None,
-            spend_cap_micro_usd: Some(2_500_000),
+            spend_cap_micro_usd: Some(boundary_ceiling),
             enforce_strict_fuel: false,
             max_memory_pages: 0,
         },
@@ -271,14 +356,8 @@ fn synthesize_workspace_topology(loaded: &LoadedTopology) -> VisualTopology {
     let mut edges = Vec::new();
     let mut y_offset = 100i32;
 
-    for (ws_id, (_, ws)) in &loaded.workspaces {
+    for (ws_id, spend_micro) in workspace_spends {
         let node_id = format!("ws-{ws_id}");
-        let spend_micro = ws
-            .lanes
-            .values()
-            .next()
-            .map(|l| l.time_limit_secs.saturating_mul(1_000).max(200_000))
-            .unwrap_or(500_000);
 
         nodes.push(VGraphNode {
             id: node_id.clone(),

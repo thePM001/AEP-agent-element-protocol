@@ -560,3 +560,107 @@ fn multi_workspace_template_synthesizes_deadlock_free_unified_graph() -> Result<
         Ok(())
     })
 }
+
+#[test]
+fn promote_work_refuses_draft_containing_deadlocking_visual_gap_and_scales_to_12_workspaces(
+) -> Result<()> {
+    with_temp_workspace("promote-vgraph-gate", |root| {
+        init_topology(root, InitTemplate::Default)?;
+        let tree_dir = root.join("draft-tree");
+        fs::create_dir_all(&tree_dir).map_err(|source| WorkspaceError::Io {
+            path: tree_dir.display().to_string(),
+            source,
+        })?;
+        let deadlocking = "\
+schema_id: gap.aep.vgraph.v1
+kind: aep.visual.topology
+format: gap
+json: prohibited
+topology_id: promote-deadlock
+version: 1.0.0
+node: id=a | kind=leaf_nodelet
+pin_in: node=a | name=i | data_type=text | mode=barrier
+pin_out: node=a | name=o | data_type=text | mode=barrier
+edge: id=e1 | from_node=a | from_pin=o | to_node=a | to_pin=i
+";
+        fs::write(tree_dir.join("bad-topology.gap"), deadlocking).map_err(|source| {
+            WorkspaceError::Io {
+                path: tree_dir.join("bad-topology.gap").display().to_string(),
+                source,
+            }
+        })?;
+
+        let runner = GraphTestRunner {
+            tree_path: tree_dir,
+        };
+        let bins = RunnerBins::default();
+        let rec = open_work(
+            root,
+            &OpenRequest {
+                workspace_id: "default",
+                repository: "owner/example-app",
+                branch: "main",
+                lane: "review",
+                agent_id: "agent-vgraph-05",
+                owns_paths: vec!["bad-topology.gap".to_string()],
+            },
+            &runner,
+            &bins,
+        )?;
+        let _ = scan_work(root, &rec.work_id, &runner, &bins)?;
+        let _ = verify_work(root, &rec.work_id, &runner, &bins)?;
+        assert!(matches!(
+            promote_work(root, &rec.work_id, "feat: bad vgraph", &runner, &bins),
+            Err(WorkspaceError::PolicyDenied(_))
+        ));
+        Ok(())
+    })?;
+
+    with_temp_workspace("scale-12-ws", |root| {
+        init_topology(root, InitTemplate::Default)?;
+        let template_ws = fs::read_to_string(root.join("workspaces/default/workspace.gap"))
+            .map_err(|source| WorkspaceError::Io {
+                path: root
+                    .join("workspaces/default/workspace.gap")
+                    .display()
+                    .to_string(),
+                source,
+            })?;
+        let mut ws_entries = String::from("  - workspaces/default/workspace.gap\n");
+        for i in 1..12usize {
+            let ws_name = format!("svc-{i:02}");
+            let dir = root.join(format!("workspaces/{ws_name}"));
+            fs::create_dir_all(&dir).map_err(|source| WorkspaceError::Io {
+                path: dir.display().to_string(),
+                source,
+            })?;
+            let content = template_ws
+                .replace("workspace_id: default", &format!("workspace_id: {ws_name}"))
+                .replace("owner/example-app", &format!("owner/example-{ws_name}"));
+            fs::write(dir.join("workspace.gap"), content).map_err(|source| WorkspaceError::Io {
+                path: dir.join("workspace.gap").display().to_string(),
+                source,
+            })?;
+            ws_entries.push_str(&format!("  - workspaces/{ws_name}/workspace.gap\n"));
+        }
+        let topo_path = root.join("aep-workspaces.gap");
+        let topo_text = fs::read_to_string(&topo_path).map_err(|source| WorkspaceError::Io {
+            path: topo_path.display().to_string(),
+            source,
+        })?;
+        let updated = topo_text.replace(
+            "  - workspaces/default/workspace.gap",
+            ws_entries.trim_end(),
+        );
+        fs::write(&topo_path, updated).map_err(|source| WorkspaceError::Io {
+            path: topo_path.display().to_string(),
+            source,
+        })?;
+        let report = check_workspace_graph(root, None)?;
+        assert!(report.passed);
+        assert_eq!(report.workspace_count(), 12);
+        println!("METRIC workspaces_promote_vgraph_gate_pct=100.0");
+        println!("METRIC workspaces_12_scale_pass_pct=100.0");
+        Ok(())
+    })
+}

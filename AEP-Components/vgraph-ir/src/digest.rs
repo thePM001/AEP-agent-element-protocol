@@ -244,6 +244,144 @@ pub fn canonical_topology_digest_bytes(topology: &VisualTopology) -> [u8; 32] {
         buf.push('\n');
     }
 
+    for (m_name, def) in &topology.macros {
+        let _ = writeln!(buf, "M:{m_name}:depth={}", def.max_expansion_depth);
+        let mut exp_in: Vec<usize> = (0..def.exposed_inputs.len()).collect();
+        exp_in
+            .sort_unstable_by(|&a, &b| def.exposed_inputs[a].name.cmp(&def.exposed_inputs[b].name));
+        for p_idx in exp_in {
+            let p = &def.exposed_inputs[p_idx];
+            let _ = writeln!(
+                buf,
+                "MI:{m_name}:{}:{}:{}:{}:{}",
+                p.name,
+                p.data_type.wire_label(),
+                p.mode.wire_label(),
+                p.taint.wire_label(),
+                p.authority.wire_label()
+            );
+        }
+        let mut exp_out: Vec<usize> = (0..def.exposed_outputs.len()).collect();
+        exp_out.sort_unstable_by(|&a, &b| {
+            def.exposed_outputs[a]
+                .name
+                .cmp(&def.exposed_outputs[b].name)
+        });
+        for p_idx in exp_out {
+            let p = &def.exposed_outputs[p_idx];
+            let _ = writeln!(
+                buf,
+                "MO:{m_name}:{}:{}:{}:{}:{}",
+                p.name,
+                p.data_type.wire_label(),
+                p.mode.wire_label(),
+                p.taint.wire_label(),
+                p.authority.wire_label()
+            );
+        }
+        let mut mn_order: Vec<usize> = (0..def.nodes.len()).collect();
+        mn_order.sort_unstable_by(|&a, &b| def.nodes[a].id.cmp(&def.nodes[b].id));
+        for n_idx in mn_order {
+            let n = &def.nodes[n_idx];
+            let _ = write!(buf, "MN:{m_name}:{}:{}", n.id, n.kind.wire_label());
+            if let Some(ref c) = n.component_ref {
+                let _ = write!(buf, ":comp={c}");
+            }
+            if let Some(ref m) = n.macro_name {
+                let _ = write!(buf, ":macro={m}");
+            }
+            if let Some(fuel) = n.budget.fuel_limit {
+                let _ = write!(buf, ":fuel={fuel}");
+            }
+            if let Some(iter) = n.budget.max_iterations {
+                let _ = write!(buf, ":iter={iter}");
+            }
+            if let Some(spend) = n.budget.spend_cap_micro_usd {
+                let _ = write!(buf, ":spend={spend}");
+            }
+            if let Some(ref bind) = n.capability_binding {
+                let _ = write!(buf, ":bind={bind}");
+            }
+            if !n.interface.wit_imports.is_empty() {
+                let mut sorted_wit: Vec<&str> =
+                    n.interface.wit_imports.iter().map(String::as_str).collect();
+                sorted_wit.sort_unstable();
+                for wit in sorted_wit {
+                    let _ = write!(buf, "|wit:{wit}");
+                }
+            }
+            let mut in_order: Vec<usize> = (0..n.interface.inputs.len()).collect();
+            in_order.sort_unstable_by(|&a, &b| {
+                n.interface.inputs[a].name.cmp(&n.interface.inputs[b].name)
+            });
+            for p_idx in in_order {
+                let p = &n.interface.inputs[p_idx];
+                let _ = write!(
+                    buf,
+                    "|in:{}:{}:{}:{}:{}",
+                    p.name,
+                    p.data_type.wire_label(),
+                    p.mode.wire_label(),
+                    p.taint.wire_label(),
+                    p.authority.wire_label()
+                );
+            }
+            let mut out_order: Vec<usize> = (0..n.interface.outputs.len()).collect();
+            out_order.sort_unstable_by(|&a, &b| {
+                n.interface.outputs[a]
+                    .name
+                    .cmp(&n.interface.outputs[b].name)
+            });
+            for p_idx in out_order {
+                let p = &n.interface.outputs[p_idx];
+                let _ = write!(
+                    buf,
+                    "|out:{}:{}:{}:{}:{}",
+                    p.name,
+                    p.data_type.wire_label(),
+                    p.mode.wire_label(),
+                    p.taint.wire_label(),
+                    p.authority.wire_label()
+                );
+            }
+            let mut req_order: Vec<usize> = (0..n.interface.required_authorities.len()).collect();
+            req_order.sort_unstable_by(|&a, &b| {
+                n.interface.required_authorities[a].cmp(&n.interface.required_authorities[b])
+            });
+            for r_idx in req_order {
+                let _ = write!(
+                    buf,
+                    "|req:{}",
+                    n.interface.required_authorities[r_idx].wire_label()
+                );
+            }
+            buf.push('\n');
+        }
+        let mut me_order: Vec<usize> = (0..def.edges.len()).collect();
+        me_order.sort_unstable_by(|&a, &b| def.edges[a].id.cmp(&def.edges[b].id));
+        for e_idx in me_order {
+            let e = &def.edges[e_idx];
+            let _ = write!(
+                buf,
+                "ME:{m_name}:{}:{}.{}->{}.{}",
+                e.id, e.source.node, e.source.pin, e.target.node, e.target.pin
+            );
+            if e.meta.linear_capability {
+                buf.push_str(":linear");
+            }
+            if let Some(ref lease) = e.meta.capability_lease_id {
+                let _ = write!(buf, ":lease={lease}");
+            }
+            if let Some(ref label) = e.meta.policy_label {
+                let _ = write!(buf, ":pol={label}");
+            }
+            if e.meta.raw_http {
+                buf.push_str(":raw_http");
+            }
+            buf.push('\n');
+        }
+    }
+
     let mut node_order: Vec<usize> = (0..topology.nodes.len()).collect();
     node_order.sort_unstable_by(|&a, &b| topology.nodes[a].id.cmp(&topology.nodes[b].id));
     for idx in node_order {

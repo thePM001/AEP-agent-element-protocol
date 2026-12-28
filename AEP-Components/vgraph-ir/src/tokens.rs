@@ -179,7 +179,20 @@ impl TaintLevel {
     }
 
     pub const fn requires_declassifier_before(self, target: Self) -> bool {
-        self.untrusted_origin && !target.untrusted_origin
+        (self.untrusted_origin && !target.untrusted_origin)
+            || (self.rank == Self::CONFIDENTIAL.rank && target.rank == Self::PUBLIC.rank)
+    }
+
+    pub const fn is_untrusted_origin(self) -> bool {
+        self.untrusted_origin
+    }
+
+    pub const fn is_confidential(self) -> bool {
+        self.rank == Self::CONFIDENTIAL.rank
+    }
+
+    pub const fn is_public(self) -> bool {
+        self.rank == Self::PUBLIC.rank
     }
 
     pub const fn clearance_rank(self) -> u8 {

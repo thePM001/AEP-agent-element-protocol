@@ -13,9 +13,7 @@ name = "aep_vgraph_ir"
 path = "src/lib.rs"
 
 [dependencies]
-hex.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 
 [lints]
 workspace = true

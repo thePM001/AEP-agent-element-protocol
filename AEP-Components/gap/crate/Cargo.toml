@@ -11,6 +11,7 @@ name = "aep-gap"
 path = "src/main.rs"
 
 [dependencies]
+aep-vgraph-ir = { path = "../../vgraph-ir" }
 gap-schema-profile-v13 = { path = "../../gap-schema-profile-v13/crate" }
 jsonschema = { version = "0.30", default-features = false }
 serde_json.workspace = true

@@ -43,3 +43,4 @@ baseplate-bundle = { path = "crates/baseplate-bundle" }
 baseplate-caps = { path = "crates/baseplate-caps" }
 baseplate-core = { path = "crates/baseplate-core" }
 baseplate-service = { path = "crates/baseplate-service" }
+aep-vgraph-ir = { path = "../AEP-Components/vgraph-ir" }

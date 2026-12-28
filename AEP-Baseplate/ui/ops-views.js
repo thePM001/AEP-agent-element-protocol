@@ -3169,6 +3169,16 @@ export function buildTopologyView(ctx) {
           state.topologyShowGap = !state.topologyShowGap;
           ctx.render();
         }),
+        btn('Export Canonical .gap', 'line sm', () => {
+          const text = gapSrc || 'schema_id: gap.aep.vgraph.v1\n';
+          const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'baseplate-topology.gap';
+          link.click();
+          URL.revokeObjectURL(url);
+        }),
         btn('Refresh Topology', 'line sm', () => refreshAll(), 'refresh'),
       ),
     ),

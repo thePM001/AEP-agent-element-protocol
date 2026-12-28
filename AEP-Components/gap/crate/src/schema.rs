@@ -109,8 +109,11 @@ impl GapChecker {
         problems
     }
 
-    /// Validate a complete `.gap` source text (single JSON or multi-document YAML).
+    /// Validate a complete `.gap` source text (classic YAML/JSON GAP v1.3 or Visual GAP `gap.aep.vgraph.v1`).
     pub fn check_source(&self, source: &str) -> SourceReport {
+        if is_visual_gap_source(source) {
+            return check_visual_gap_source(source);
+        }
         let mut report = SourceReport::default();
         let docs = match read_documents(source) {
             Ok(d) => d,
@@ -154,6 +157,314 @@ impl GapChecker {
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         Ok(self.check_source(&source))
     }
+}
+
+/// Return true when a `.gap` source declares Visual GAP (`schema_id: gap.aep.vgraph.v1`).
+pub fn is_visual_gap_source(source: &str) -> bool {
+    let trimmed = source.trim_start();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return false;
+    }
+    trimmed
+        .lines()
+        .take(16)
+        .any(|line| line.trim() == format!("schema_id: {}", aep_vgraph_ir::VGRAPH_SCHEMA_ID))
+}
+
+fn check_visual_gap_source(source: &str) -> SourceReport {
+    let mut report = SourceReport::default();
+    let topo = match aep_vgraph_ir::parse_topology_gap(source) {
+        Ok(t) => t,
+        Err(e) => {
+            report.problems.push(Problem {
+                document: Some(0),
+                message: format!("visual gap parse error: {e}"),
+            });
+            return report;
+        }
+    };
+    match aep_vgraph_ir::verify_topology_collect_all(&topo) {
+        Ok(verified) => {
+            report
+                .instructions
+                .push(format!("vgraph:{}", verified.topology.header.topology_id));
+        }
+        Err(errs) => {
+            for e in errs {
+                report.problems.push(Problem {
+                    document: Some(0),
+                    message: format!("visual gap verify error: {e}"),
+                });
+            }
+        }
+    }
+    report
+}
+
+fn sanitize_vgraph_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "unit".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Deterministically project a classic GAP v1.3 instruction (`atomic`, `sequence`, `conditional`,
+/// `loop`, `parallel` or `abstraction`) into a canonical verified Visual GAP (`gap.aep.vgraph.v1`)
+/// topology string.
+pub fn project_instruction_to_vgraph(doc: &Value) -> Result<String, String> {
+    let addr = address_of(doc);
+    let topo_id = format!("projected-{}", sanitize_vgraph_ident(&addr));
+    let comp_type = doc
+        .get("composition")
+        .and_then(|c| c.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("atomic");
+
+    let mut out = String::new();
+    out.push_str(&format!("schema_id: {}\n", aep_vgraph_ir::VGRAPH_SCHEMA_ID));
+    out.push_str(&format!("kind: {}\n", aep_vgraph_ir::VGRAPH_KIND));
+    out.push_str(&format!("format: {}\n", aep_vgraph_ir::VGRAPH_FORMAT));
+    out.push_str("json: prohibited\n");
+    out.push_str(&format!("topology_id: {topo_id}\n"));
+    out.push_str("version: 1.0.0\n");
+
+    match comp_type {
+        "sequence" => {
+            let steps = doc
+                .get("composition")
+                .and_then(|c| c.get("steps"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if steps.is_empty() {
+                out.push_str(
+                    "node: id=step_0 | kind=leaf_nodelet | fuel_limit=250000 | x=420 | y=280\n",
+                );
+                out.push_str(
+                    "pin_out: node=step_0 | name=out | data_type=structured | mode=barrier\n",
+                );
+            } else {
+                for (i, step) in steps.iter().enumerate() {
+                    let label = step
+                        .get("address")
+                        .and_then(|a| a.get("id"))
+                        .and_then(Value::as_str)
+                        .map(sanitize_vgraph_ident)
+                        .unwrap_or_else(|| format!("step_{i}"));
+                    let id = format!("s{i}_{label}");
+                    let x = 220 + i * 260;
+                    out.push_str(&format!(
+                        "node: id={id} | kind=leaf_nodelet | component_ref=gap:{label} | fuel_limit=250000 | x={x} | y=280\n"
+                    ));
+                    if i > 0 {
+                        out.push_str(&format!(
+                            "pin_in: node={id} | name=inp | data_type=structured | mode=barrier\n"
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "pin_out: node={id} | name=out | data_type=structured | mode=barrier\n"
+                    ));
+                    if i > 0 {
+                        let prev_label = steps[i - 1]
+                            .get("address")
+                            .and_then(|a| a.get("id"))
+                            .and_then(Value::as_str)
+                            .map(sanitize_vgraph_ident)
+                            .unwrap_or_else(|| format!("step_{}", i - 1));
+                        let prev_id = format!("s{}_{prev_label}", i - 1);
+                        out.push_str(&format!(
+                            "edge: id=e_seq_{i} | from_node={prev_id} | from_pin=out | to_node={id} | to_pin=inp\n"
+                        ));
+                    }
+                }
+            }
+        }
+        "parallel" => {
+            let branches = doc
+                .get("composition")
+                .and_then(|c| c.get("branches"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            out.push_str(
+                "node: id=fanout | kind=leaf_nodelet | fuel_limit=150000 | x=220 | y=300\n",
+            );
+            out.push_str(
+                "pin_out: node=fanout | name=dispatch | data_type=structured | mode=stream\n",
+            );
+            out.push_str(
+                "node: id=merge_sink | kind=boundary_sink | fuel_limit=150000 | x=980 | y=300\n",
+            );
+            let count = branches.len().max(2);
+            for i in 0..count {
+                let id = format!("branch_{i}");
+                let y = 160 + i * 140;
+                out.push_str(&format!(
+                    "node: id={id} | kind=leaf_nodelet | fuel_limit=250000 | x=600 | y={y}\n"
+                ));
+                out.push_str(&format!(
+                    "pin_in: node={id} | name=inp | data_type=structured | mode=stream\n"
+                ));
+                out.push_str(&format!(
+                    "pin_out: node={id} | name=res | data_type=receipt | mode=barrier\n"
+                ));
+                out.push_str(&format!(
+                    "pin_in: node=merge_sink | name=in_{i} | data_type=receipt | mode=barrier\n"
+                ));
+                out.push_str(&format!(
+                    "edge: id=e_fan_{i} | from_node=fanout | from_pin=dispatch | to_node={id} | to_pin=inp\n"
+                ));
+                out.push_str(&format!(
+                    "edge: id=e_join_{i} | from_node={id} | from_pin=res | to_node=merge_sink | to_pin=in_{i}\n"
+                ));
+            }
+        }
+        "loop" => {
+            let max_iter = doc
+                .get("composition")
+                .and_then(|c| c.get("max_iterations"))
+                .and_then(Value::as_u64)
+                .unwrap_or(8)
+                .max(1);
+            out.push_str(&format!(
+                "node: id=loop_body | kind=leaf_nodelet | fuel_limit=300000 | max_iterations={max_iter} | x=480 | y=280\n"
+            ));
+            out.push_str(
+                "pin_in: node=loop_body | name=state_in | data_type=structured | mode=stream\n",
+            );
+            out.push_str(
+                "pin_out: node=loop_body | name=state_out | data_type=structured | mode=stream\n",
+            );
+            out.push_str(
+                "node: id=loop_check | kind=leaf_nodelet | fuel_limit=150000 | x=820 | y=280\n",
+            );
+            out.push_str(
+                "pin_in: node=loop_check | name=candidate | data_type=structured | mode=stream\n",
+            );
+            out.push_str(
+                "pin_out: node=loop_check | name=retry | data_type=structured | mode=stream\n",
+            );
+            out.push_str("edge: id=e_fwd | from_node=loop_body | from_pin=state_out | to_node=loop_check | to_pin=candidate\n");
+            out.push_str("edge: id=e_back | from_node=loop_check | from_pin=retry | to_node=loop_body | to_pin=state_in\n");
+        }
+        "conditional" => {
+            out.push_str(
+                "node: id=guard | kind=leaf_nodelet | fuel_limit=150000 | x=260 | y=300\n",
+            );
+            out.push_str(
+                "pin_out: node=guard | name=branch_sel | data_type=structured | mode=barrier\n",
+            );
+            out.push_str(
+                "node: id=then_branch | kind=leaf_nodelet | fuel_limit=250000 | x=640 | y=200\n",
+            );
+            out.push_str(
+                "pin_in: node=then_branch | name=inp | data_type=structured | mode=barrier\n",
+            );
+            out.push_str(
+                "pin_out: node=then_branch | name=out | data_type=receipt | mode=barrier\n",
+            );
+            out.push_str(
+                "node: id=else_branch | kind=leaf_nodelet | fuel_limit=250000 | x=640 | y=400\n",
+            );
+            out.push_str(
+                "pin_in: node=else_branch | name=inp | data_type=structured | mode=barrier\n",
+            );
+            out.push_str(
+                "pin_out: node=else_branch | name=out | data_type=receipt | mode=barrier\n",
+            );
+            out.push_str(
+                "node: id=join_sink | kind=boundary_sink | fuel_limit=100000 | x=1020 | y=300\n",
+            );
+            out.push_str(
+                "pin_in: node=join_sink | name=then_in | data_type=receipt | mode=barrier\n",
+            );
+            out.push_str(
+                "pin_in: node=join_sink | name=else_in | data_type=receipt | mode=barrier\n",
+            );
+            out.push_str("edge: id=e_then | from_node=guard | from_pin=branch_sel | to_node=then_branch | to_pin=inp\n");
+            out.push_str("edge: id=e_else | from_node=guard | from_pin=branch_sel | to_node=else_branch | to_pin=inp\n");
+            out.push_str("edge: id=e_join_t | from_node=then_branch | from_pin=out | to_node=join_sink | to_pin=then_in\n");
+            out.push_str("edge: id=e_join_e | from_node=else_branch | from_pin=out | to_node=join_sink | to_pin=else_in\n");
+        }
+        "abstraction" => {
+            let mname = sanitize_vgraph_ident(&addr);
+            out.push_str(&format!("macro_def: name={mname} | max_depth=3\n"));
+            out.push_str(&format!(
+                "macro_pin_in: macro={mname} | name=inp | data_type=structured | mode=barrier\n"
+            ));
+            out.push_str(&format!(
+                "macro_pin_out: macro={mname} | name=out | data_type=receipt | mode=barrier\n"
+            ));
+            out.push_str(&format!(
+                "macro_node: macro={mname} | id=body | kind=leaf_nodelet | fuel_limit=250000\n"
+            ));
+            out.push_str(&format!(
+                "macro_node_pin_in: macro={mname} | node=body | name=inp | data_type=structured | mode=barrier\n"
+            ));
+            out.push_str(&format!(
+                "macro_node_pin_out: macro={mname} | node=body | name=out | data_type=receipt | mode=barrier\n"
+            ));
+            out.push_str(&format!(
+                "macro_edge: macro={mname} | id=mi | from_node=macro_in | from_pin=inp | to_node=body | to_pin=inp\n"
+            ));
+            out.push_str(&format!(
+                "macro_edge: macro={mname} | id=mo | from_node=body | from_pin=out | to_node=macro_out | to_pin=out\n"
+            ));
+            out.push_str(
+                "node: id=input_src | kind=leaf_nodelet | fuel_limit=100000 | x=240 | y=300\n",
+            );
+            out.push_str(
+                "pin_out: node=input_src | name=inp | data_type=structured | mode=barrier\n",
+            );
+            out.push_str(&format!(
+                "node: id=inst | kind=macro_instance | macro_name={mname} | x=640 | y=300\n"
+            ));
+            out.push_str("pin_in: node=inst | name=inp | data_type=structured | mode=barrier\n");
+            out.push_str("pin_out: node=inst | name=out | data_type=receipt | mode=barrier\n");
+            out.push_str(
+                "node: id=sink | kind=boundary_sink | fuel_limit=100000 | x=1040 | y=300\n",
+            );
+            out.push_str("pin_in: node=sink | name=out | data_type=receipt | mode=barrier\n");
+            out.push_str(
+                "edge: id=e_in | from_node=input_src | from_pin=inp | to_node=inst | to_pin=inp\n",
+            );
+            out.push_str(
+                "edge: id=e_out | from_node=inst | from_pin=out | to_node=sink | to_pin=out\n",
+            );
+        }
+        _ => {
+            let unit_id = sanitize_vgraph_ident(&addr);
+            out.push_str(&format!(
+                "node: id={unit_id} | kind=leaf_nodelet | component_ref=gap:{unit_id} | fuel_limit=250000 | x=520 | y=280\n"
+            ));
+            out.push_str(&format!(
+                "pin_out: node={unit_id} | name=receipt | data_type=receipt | mode=barrier\n"
+            ));
+            out.push_str(
+                "node: id=sink | kind=boundary_sink | fuel_limit=100000 | x=960 | y=280\n",
+            );
+            out.push_str("pin_in: node=sink | name=receipt | data_type=receipt | mode=barrier\n");
+            out.push_str(&format!(
+                "edge: id=e_out | from_node={unit_id} | from_pin=receipt | to_node=sink | to_pin=receipt\n"
+            ));
+        }
+    }
+
+    let parsed = aep_vgraph_ir::parse_topology_gap(&out)
+        .map_err(|e| format!("projected topology parse error: {e}"))?;
+    let _ = aep_vgraph_ir::verify_topology(&parsed)
+        .map_err(|e| format!("projected topology verify error: {e}"))?;
+    Ok(out)
 }
 
 /// Validate one parsed GAP v1.3 instruction JSON value using the cached Draft 2020-12 validator,
