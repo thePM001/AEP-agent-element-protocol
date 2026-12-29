@@ -46,14 +46,11 @@ fn bp201_default_account_exposes_only_published_fa_addons() {
     for forbidden in [
         "AEP CI Cartridge",
         "AEP Ontology Maker",
-        "Private Fleet Stigmergy",
         "Agentstream Polygres",
         "Polygres",
-        "Stigmergy",
         "EDE ingest",
         "aep-ci-v1",
         "ontology-maker-v1",
-        "stigmergy-pro-v1",
         "agentstream-v1",
         "fa.newlisbon.agency/billing",
         "fa.newlisbon.agency/checkout/",
@@ -130,19 +127,6 @@ fn bp201_stale_disk_account_store_prunes_unpublished_cartridges_and_dead_urls() 
                 "lease_expires_unix": null
             },
             {
-                "id": "aep-stigmergy-pro",
-                "name": "Private Fleet Stigmergy",
-                "sku": "aep-stigmergy-pro-v1.aep-cart",
-                "wasm_module": "aep-stigmergy-pro.wasm",
-                "description": "retired",
-                "checkout_url": "https://fa.newlisbon.agency/checkout/legacy-stigmergy-v1",
-                "licensed": false,
-                "activation_code": null,
-                "epoch": 1,
-                "lease_issued_unix": null,
-                "lease_expires_unix": null
-            },
-            {
                 "id": "agentstream",
                 "name": "Agentstream Polygres",
                 "sku": "aep-agentstream-v1.aep-cart",
@@ -194,7 +178,6 @@ fn bp201_stale_disk_account_store_prunes_unpublished_cartridges_and_dead_urls() 
     for retired in [
         "aep-ci",
         "aep-ontology-maker",
-        "aep-stigmergy-pro",
         "Agentstream Polygres",
         "https://fa.newlisbon.agency/billing",
     ] {
@@ -211,12 +194,7 @@ fn bp201_unlock_and_revoke_deny_retired_cartridge_ids() {
     let home = Home::open(tmp.path().join("home")).unwrap();
     let code = fixture_code("DENY");
 
-    for retired_id in [
-        "aep-ci",
-        "aep-ontology-maker",
-        "aep-stigmergy-pro",
-        "agentstream",
-    ] {
+    for retired_id in ["aep-ci", "aep-ontology-maker", "agentstream"] {
         let unlock_res =
             unlock_fa_capability(&home, &json!({ "capability_id": retired_id, "code": code }));
         assert!(
@@ -257,7 +235,6 @@ fn bp201_ui_and_core_sources_contain_zero_unpublished_cartridges_or_dead_fa_link
         for forbidden in [
             "AEP CI Cartridge",
             "AEP Ontology Maker",
-            "Private Fleet Stigmergy",
             "Agentstream Polygres",
             "fa.newlisbon.agency/billing",
             "fa.newlisbon.agency/checkout/",

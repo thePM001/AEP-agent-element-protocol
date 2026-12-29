@@ -1,6 +1,5 @@
 //! Local `0o600` atomic HMAC-SHA256 rollback, same-revision fork, missing-head and
-//! monotonic wall-clock anchor store for AEP 2.9 Fa cartridge catalogs, cartridge epochs
-//! and Stigmergy transparency tree heads.
+//! monotonic wall-clock anchor store for AEP 2.9 Fa cartridge catalogs and cartridge epochs.
 //!
 //! Security contract: DENY on miss. Any missing anchor when prior state is required,
 //! any tampered HMAC, any group/world-readable file permission, any lower revision,
@@ -30,7 +29,6 @@ const ANCHOR_FORMAT_V1: &str = "aep-dock-anchor-v1";
 pub enum AnchorScopeKind {
     FaCatalog,
     CartridgeEpoch,
-    StigmergyHead,
 }
 
 impl AnchorScopeKind {
@@ -38,7 +36,6 @@ impl AnchorScopeKind {
         match self {
             Self::FaCatalog => "fa_catalog",
             Self::CartridgeEpoch => "cartridge_epoch",
-            Self::StigmergyHead => "stigmergy_head",
         }
     }
 }
@@ -76,7 +73,7 @@ impl Drop for AnchorKey {
     }
 }
 
-/// Candidate catalog, epoch or Stigmergy head submitted for anchor verification.
+/// Candidate catalog or cartridge epoch head submitted for anchor verification.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AnchorHead {
     pub revision: u64,
@@ -654,7 +651,7 @@ mod tests {
             Err(AnchorError::ClockRegression { .. })
         ));
 
-        // Stigmergy tree size rollback even at higher revision MUST be refused
+        // Tree size rollback even at higher revision MUST be refused
         assert!(matches!(
             store.verify_and_advance(
                 AnchorScopeKind::FaCatalog,
@@ -697,8 +694,8 @@ mod tests {
         let now = 1_796_290_000i64;
         store
             .verify_and_advance(
-                AnchorScopeKind::StigmergyHead,
-                "stig-public",
+                AnchorScopeKind::CartridgeEpoch,
+                "epoch-public",
                 &AnchorHead {
                     revision: 1,
                     tree_size: 50,
@@ -709,10 +706,10 @@ mod tests {
             )
             .unwrap();
         let path_a = store
-            .anchor_path(AnchorScopeKind::StigmergyHead, "stig-public")
+            .anchor_path(AnchorScopeKind::CartridgeEpoch, "epoch-public")
             .unwrap();
         let path_b = store
-            .anchor_path(AnchorScopeKind::StigmergyHead, "stig-other")
+            .anchor_path(AnchorScopeKind::CartridgeEpoch, "epoch-other")
             .unwrap();
 
         // Cross-scope file swap detected by HMAC-bound scope_id
@@ -723,7 +720,7 @@ mod tests {
             fs::set_permissions(&path_b, fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(matches!(
-            store.load(AnchorScopeKind::StigmergyHead, "stig-other"),
+            store.load(AnchorScopeKind::CartridgeEpoch, "epoch-other"),
             Err(AnchorError::ScopeMismatch { .. })
         ));
 
@@ -733,7 +730,7 @@ mod tests {
             .replace("root-1", "root-9");
         fs::write(&path_a, tampered).unwrap();
         assert_eq!(
-            store.load(AnchorScopeKind::StigmergyHead, "stig-public"),
+            store.load(AnchorScopeKind::CartridgeEpoch, "epoch-public"),
             Err(AnchorError::IntegrityTampered)
         );
 
@@ -743,7 +740,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path_a, fs::Permissions::from_mode(0o644)).unwrap();
             assert!(matches!(
-                store.load(AnchorScopeKind::StigmergyHead, "stig-public"),
+                store.load(AnchorScopeKind::CartridgeEpoch, "epoch-public"),
                 Err(AnchorError::InsecurePermissions(_))
             ));
         }
@@ -758,11 +755,11 @@ mod tests {
         fs::write(&victim, b"{}").unwrap();
         fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).unwrap();
         let path = store
-            .anchor_path(AnchorScopeKind::StigmergyHead, "stig-link")
+            .anchor_path(AnchorScopeKind::CartridgeEpoch, "epoch-link")
             .unwrap();
         symlink(&victim, &path).unwrap();
         assert!(store
-            .load(AnchorScopeKind::StigmergyHead, "stig-link")
+            .load(AnchorScopeKind::CartridgeEpoch, "epoch-link")
             .is_err());
     }
 }
