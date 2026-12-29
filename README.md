@@ -834,7 +834,6 @@ Operator guides:
 | [`PUBLIC_CLAIMS.md`](PUBLIC_CLAIMS.md) | Public capability claims traced to tests or planned status |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting policy and release verification |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contributor verification checklist and standards |
-| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Contributor Covenant code of conduct |
 | [`NOTICE`](NOTICE) | Apache-2.0 copyright and third-party attribution notice |
 | [`AEP-Research-Paper/README.md`](https://github.com/thePM001/AEP-agent-element-protocol/blob/main/AEP-Research-Paper/README.md) | DAL-AEP paper + OTS proof |
 | [`rust/README.md`](rust/README.md) | Rust workspace build |
