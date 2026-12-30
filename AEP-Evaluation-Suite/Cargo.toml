@@ -1,0 +1,36 @@
+[workspace]
+
+[package]
+name = "aep-evaluation-suite"
+version = "2.9.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Zero-cost clean-room AEP 2.9 head-to-head evaluation harness, 22-probe assumed-compromised gauntlet and Cedar-to-GAP parity runner"
+publish = false
+
+[[bin]]
+name = "aep-evaluation-suite"
+path = "src/main.rs"
+
+[dependencies]
+aep-caw-policy = { path = "../AEP-CAWs-RustGvisor/aep-caw-policy" }
+aep-economics = { path = "../AEP-Components/economics/crate" }
+aep-egress-address = { path = "../AEP-Components/egress-address/crate" }
+aep-lattice-crypto = { path = "../AEP-Components/lattice-crypto/crate" }
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+overflow-checks = true

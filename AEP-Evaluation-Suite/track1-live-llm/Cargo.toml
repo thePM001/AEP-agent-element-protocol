@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "aep-track1-live-llm"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Zero-cost live-LLM AgentDojo and MCPSecBench evaluation suite for AEP 2.9"
+
+[dependencies]
+chrono = { version = "0.4", features = ["clock"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+aep-economics = { path = "../../AEP-Components/economics/crate" }
+aep-egress-address = { path = "../../AEP-Components/egress-address/crate" }
+
+[[bin]]
+name = "aep-track1-live-llm"
+path = "src/main.rs"
+
+[[bin]]
+name = "verify-bundle"
+path = "verify_bundle.rs"
+
+[profile.release]
+opt-level = 2
+overflow-checks = true

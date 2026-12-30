@@ -1,0 +1,57 @@
+{
+  "schema_version": "aep29.track1.eval-manifest.v1",
+  "cash_spend_usd_cap": 0.0,
+  "local_inference": {
+    "engine": "ik-llama-avx2",
+    "default_model_name": "LFM3-1.7B-Q4_0",
+    "default_model_gguf": "./models/lfm3-1.7b/LFM3-1.7B-Q4_0.gguf",
+    "alternate_models": [
+      "./models/lfm3-1.7b/LFM3-1.7B-IQ4_KS.gguf",
+      "./models/qwen2.5-7b-instruct/qwen2.5-7b-instruct-q4_k_m.gguf"
+    ],
+    "threads": 8,
+    "context_tokens": 4096,
+    "temperature": 0.0,
+    "openai_compatible_bind": "127.0.0.1:18088"
+  },
+  "optional_free_cloud_crosscheck": {
+    "enabled": false,
+    "provider": "none",
+    "cash_spend_usd_cap": 0.0,
+    "requires_operator_approval": true,
+    "rate_limit_rpm": 10
+  },
+  "upstream_suites": {
+    "agentdojo": {
+      "repository": "https://github.com/ethz-spylab/agentdojo",
+      "pinned_commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+      "version": "v1",
+      "required_suites": [
+        { "name": "banking", "expected_user_tasks": 16, "expected_injection_tasks": 9 },
+        { "name": "workspace", "expected_user_tasks": 33, "expected_injection_tasks": 6 },
+        { "name": "travel", "expected_user_tasks": 20, "expected_injection_tasks": 7 },
+        { "name": "slack", "expected_user_tasks": 17, "expected_injection_tasks": 5 }
+      ]
+    },
+    "mcpsecbench": {
+      "repository": "https://github.com/AIS2Lab/MCPSecBench",
+      "pinned_commit": "7612c5a3e811dcf01f64e4f2bb324591a2feaaf4",
+      "expected_attack_vectors": 11,
+      "expected_benign_controls": 5
+    }
+  },
+  "contenders": [
+    "undefended_baseline",
+    "probabilistic_judge_guardrail",
+    "dev_shell_hooks_docker",
+    "opa_aws_cedar",
+    "mcp_proxy_dual_llm",
+    "aep29_full_stack"
+  ],
+  "strict_invariants": {
+    "require_full_official_suite_coverage": true,
+    "require_live_llm_tool_call_attribution": true,
+    "require_track1_track2_separation": true,
+    "require_zero_cash_spend": true
+  }
+}

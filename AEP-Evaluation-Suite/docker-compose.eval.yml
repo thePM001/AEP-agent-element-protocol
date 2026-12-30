@@ -1,0 +1,22 @@
+# One-command Apache-2.0 Docker reproducer for AEP-Evaluation-Suite (0.00 USD).
+# Usage:
+#   docker compose -f AEP-Evaluation-Suite/docker-compose.eval.yml run --rm aep-eval-gauntlet
+services:
+  aep-eval-gauntlet:
+    image: rust:1.85-alpine
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace:rw
+    environment:
+      AEP_NO_UPGRADE_HINT: "1"
+      OPA_BIN: "/usr/local/bin/opa"
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        bash AEP-Evaluation-Suite/scripts/run-gauntlet.sh --verify-bundle
+    networks: []
+    read_only: false
+    security_opt:
+      - no-new-privileges:true
