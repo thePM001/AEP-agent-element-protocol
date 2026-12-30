@@ -89,10 +89,14 @@ fn scan_empty_lattice_walls(src: &RustSource) -> Result<(), String> {
             "wall_agent_permission reopened on an empty lattice",
         ));
     }
-    if !dag.contains("is_empty() { return wall(\"dag.membership\", \"dag\", false") {
+    if !dag.contains("is_empty() { return wall(\"dag.membership\", \"dag\", false")
+        && !dag.contains("is_empty() { return core_wall(WallId::DagMembership, false")
+    {
         return Err(String::from("wall_dag empty close is gone"));
     }
-    if !may.contains("is_empty() { return wall(\"gap.agent_permission\", \"gap\", false") {
+    if !may.contains("is_empty() { return wall(\"gap.agent_permission\", \"gap\", false")
+        && !may.contains("is_empty() { return core_wall(WallId::GapAgentPermission, false")
+    {
         return Err(String::from("wall_agent_permission empty close is gone"));
     }
     Ok(())

@@ -63,6 +63,7 @@ The vitest checks run inside `run.sh`, which builds the kernel binaries, provisi
 | CC-37 | cargo test | TLA+ 12-model registry, config walls, CLI checker and live Rust-to-TLA+ trace conformance |
 | CC-38 | cargo test | UCB hardened airlock perimeter, egress/delegate isolation, strict provenance, W^X confinement and keyed journal/replay |
 | CC-39 | cargo test | Shared native aep-dock-transport in-process PQ sealing and canonical DockVerdict parity |
+| CC-40 | cargo test | Lean 4 extracted-kernel anti-drift verifier, 12-mutant sabotaged-extraction battery, shell-to-kernel source locks and clean-room IP firewall |
 | CC-12, CC-18 - CC-23, CC-25, CC-27 | planned | No claim |
 
 ## Multi-step red team corpus

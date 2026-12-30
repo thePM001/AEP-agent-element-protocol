@@ -8,6 +8,7 @@ publish = false
 
 
 [dependencies]
+aep-admit-kernel = { path = "../../admit-kernel/crate" }
 aep-admit = { path = "../../admit/crate" }
 aep-admit-writing-walls = { path = "../../admit-writing-walls/crate" }
 aep-admit-channel-order-walls = { path = "../../admit-channel-order-walls/crate" }

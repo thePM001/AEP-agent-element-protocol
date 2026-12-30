@@ -10,6 +10,14 @@
 pub mod gapdsl;
 pub mod schema;
 
+pub use gap_canon_kernel::{
+    ast_equiv, canonical_policy_digest_hex, canonical_vgraph_digest_hex, canonicalize_ast,
+    canonicalize_vgraph_topology, compose_policies, decode_canonical, decode_vgraph_canonical,
+    encode_canonical, encode_vgraph_canonical, encode_vgraph_canonical_lines, policy_allows,
+    sha256_bytes, sha256_hex, ActionKind, AgentPermission, CodecError, CompositionKind,
+    GapPolicyAst, PolicyAttr, PolicyRequest, Stability, VGraphBoundarySummary,
+    VGraphCanonicalTopology, VGraphEdgeSummary, VGraphNodeSummary, MAX_WEIGHT_MICROS,
+};
 pub use gapdsl::{
     check_types, evaluate, evaluate_bool, parse as parse_gapdsl, EvalContext, EvalError, Expr,
     ParseError, Span, Type, TypeEnv, TypeError, Value as GapDslValue,
@@ -53,8 +61,318 @@ pub fn try_eval_context_from_json(root: &JsonValue) -> Result<EvalContext, Strin
 }
 
 fn canonical_json_object(map: &serde_json::Map<String, JsonValue>) -> Result<String, String> {
-    let ordered: std::collections::BTreeMap<&String, &JsonValue> = map.iter().collect();
-    serde_json::to_string(&ordered).map_err(|e| format!("serialize JSON object element: {e}"))
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort_by(|a, b| gap_canon_kernel::cmp_utf8_bytes(a, b));
+    let mut ordered = serde_json::Map::with_capacity(map.len());
+    for key in keys {
+        if let Some(val) = map.get(key) {
+            ordered.insert(key.clone(), val.clone());
+        }
+    }
+    serde_json::to_string(&JsonValue::Object(ordered))
+        .map_err(|e| format!("serialize JSON object element: {e}"))
+}
+
+fn collect_policy_attributes(path: &str, node: &JsonValue, attrs: &mut Vec<PolicyAttr>) {
+    match node {
+        JsonValue::Object(obj) => {
+            let mut ks: Vec<&String> = obj.keys().collect();
+            ks.sort_by(|a, b| gap_canon_kernel::cmp_utf8_bytes(a, b));
+            for k in ks {
+                if let Some(child) = obj.get(k) {
+                    let sub = format!("{path}.{k}");
+                    collect_policy_attributes(&sub, child, attrs);
+                }
+            }
+        }
+        JsonValue::Array(arr) => {
+            for (i, elem) in arr.iter().enumerate() {
+                collect_policy_attributes(&format!("{path}[{i}]"), elem, attrs);
+            }
+        }
+        JsonValue::String(s) => attrs.push(PolicyAttr {
+            key: path.to_string(),
+            value: s.clone(),
+        }),
+        JsonValue::Bool(b) => attrs.push(PolicyAttr {
+            key: path.to_string(),
+            value: if *b {
+                String::from("true")
+            } else {
+                String::from("false")
+            },
+        }),
+        JsonValue::Number(n) => attrs.push(PolicyAttr {
+            key: path.to_string(),
+            value: n.to_string(),
+        }),
+        JsonValue::Null => attrs.push(PolicyAttr {
+            key: path.to_string(),
+            value: String::from("null"),
+        }),
+    }
+}
+
+/// Lower one validated GAP v1.3 instruction document into a canonicalized `GapPolicyAst`
+/// backed by the byte-pinned pure-Rust `gap-canon-kernel` crate.
+pub fn lower_gap_instruction(doc: &JsonValue) -> Result<GapPolicyAst, String> {
+    let domain = doc
+        .pointer("/address/domain")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| String::from("instruction missing address.domain"))?;
+    let id = doc
+        .pointer("/address/id")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| String::from("instruction missing address.id"))?;
+
+    let action_kind = ActionKind::from_label(
+        doc.pointer("/action/type")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("template"),
+    )
+    .map_err(|e| format!("invalid action.type: {e}"))?;
+
+    let composition_kind = CompositionKind::from_label(
+        doc.pointer("/composition/type")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("atomic"),
+    )
+    .map_err(|e| format!("invalid composition.type: {e}"))?;
+
+    let stability = Stability::from_label(
+        doc.pointer("/metadata/stability")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("experimental"),
+    )
+    .map_err(|e| format!("invalid metadata.stability: {e}"))?;
+
+    let raw_weight = doc.get("weight").and_then(JsonValue::as_f64).unwrap_or(1.0);
+    if !raw_weight.is_finite() || !(0.0..=1.0).contains(&raw_weight) {
+        return Err(String::from("instruction weight out of [0.0, 1.0] range"));
+    }
+    let weight_micros =
+        ((raw_weight * f64::from(MAX_WEIGHT_MICROS)).round() as u32).min(MAX_WEIGHT_MICROS);
+
+    let mut guards = Vec::new();
+    let mut hard_invariants = Vec::new();
+    match doc.get("pattern") {
+        Some(JsonValue::String(s)) => guards.push(s.clone()),
+        Some(JsonValue::Object(pat)) => {
+            if let Some(g) = pat.get("guard") {
+                if let Some(s) = g.as_str() {
+                    guards.push(s.to_string());
+                } else if let Some(expr) = g.get("expr").and_then(JsonValue::as_str) {
+                    guards.push(expr.to_string());
+                }
+            }
+            if let Some(list) = pat.get("constraints").and_then(JsonValue::as_array) {
+                for item in list {
+                    if let Some(s) = item.as_str() {
+                        hard_invariants.push(s.to_string());
+                    }
+                }
+            }
+            if let Some(list) = pat.get("invariants").and_then(JsonValue::as_array) {
+                for item in list {
+                    if let Some(s) = item.as_str() {
+                        hard_invariants.push(s.to_string());
+                    } else if let Some(obj) = item.as_object() {
+                        let sev = obj
+                            .get("severity")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("hard");
+                        if sev == "hard" {
+                            if let Some(expr) = obj.get("expr").and_then(JsonValue::as_str) {
+                                hard_invariants.push(expr.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let mut required_wraps = Vec::new();
+    let mut allowed_permissions = Vec::new();
+    let mut denied_actions = Vec::new();
+    if let Some(meta) = doc.get("metadata").and_then(JsonValue::as_object) {
+        if let Some(w) = meta.get("wrap").and_then(JsonValue::as_str) {
+            if !w.is_empty() {
+                required_wraps.push(w.to_string());
+            }
+        }
+        if let Some(arr) = meta.get("agent_permission").and_then(JsonValue::as_array) {
+            for entry in arr {
+                if let Some(s) = entry.as_str() {
+                    let (ag, ac) = match s.split_once(':') {
+                        Some((a, b)) => (a.trim(), b.trim()),
+                        None => ("*", s.trim()),
+                    };
+                    allowed_permissions.push(AgentPermission {
+                        agent_id: ag.to_string(),
+                        action: ac.to_string(),
+                    });
+                } else if let Some(obj) = entry.as_object() {
+                    if let (Some(ag), Some(ac)) = (
+                        obj.get("agent_id").and_then(JsonValue::as_str),
+                        obj.get("action").and_then(JsonValue::as_str),
+                    ) {
+                        allowed_permissions.push(AgentPermission {
+                            agent_id: ag.to_string(),
+                            action: ac.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(arr) = meta.get("denied_actions").and_then(JsonValue::as_array) {
+            for entry in arr {
+                if let Some(s) = entry.as_str() {
+                    denied_actions.push(s.to_string());
+                }
+            }
+        }
+    }
+
+    let mut attributes = Vec::new();
+    for section in [
+        "action",
+        "composition",
+        "metadata",
+        "extensions",
+        "execution",
+    ] {
+        if let Some(val) = doc.get(section) {
+            if section == "metadata" {
+                if let Some(meta_obj) = val.as_object() {
+                    let mut ks: Vec<&String> = meta_obj.keys().collect();
+                    ks.sort_by(|a, b| gap_canon_kernel::cmp_utf8_bytes(a, b));
+                    for k in ks {
+                        if matches!(
+                            k.as_str(),
+                            "agent_permission" | "wrap" | "stability" | "denied_actions"
+                        ) {
+                            continue;
+                        }
+                        if let Some(child) = meta_obj.get(k) {
+                            collect_policy_attributes(
+                                &format!("metadata.{k}"),
+                                child,
+                                &mut attributes,
+                            );
+                        }
+                    }
+                }
+            } else {
+                collect_policy_attributes(section, val, &mut attributes);
+            }
+        }
+    }
+
+    Ok(canonicalize_ast(&GapPolicyAst {
+        schema_version: 13,
+        address_domains: vec![domain.to_string()],
+        address_ids: vec![id.to_string()],
+        guards,
+        action_kind,
+        composition_kind,
+        weight_micros,
+        enabled: doc
+            .get("enabled")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true),
+        stability,
+        required_wraps,
+        allowed_permissions,
+        hard_invariants,
+        denied_actions,
+        attributes,
+    }))
+}
+
+/// Validate a `.gap` source via `GapChecker`, lower every instruction through
+/// `gap-canon-kernel` and return deterministic canonical byte vectors verified via
+/// round-trip `decode_canonical`.
+pub fn compile_canonical_source(
+    checker: &GapChecker,
+    source: &str,
+) -> Result<Vec<Vec<u8>>, Vec<Problem>> {
+    let report = checker.check_source(source);
+    if !report.ok() {
+        return Err(report.problems);
+    }
+    let docs = read_documents(source).map_err(|message| {
+        vec![Problem {
+            document: None,
+            message,
+        }]
+    })?;
+    let mut payloads = Vec::new();
+    for doc in docs {
+        if !is_instruction(&doc.value) {
+            continue;
+        }
+        let ast = lower_gap_instruction(&doc.value).map_err(|message| {
+            vec![Problem {
+                document: Some(doc.index),
+                message,
+            }]
+        })?;
+        let bytes = encode_canonical(&ast);
+        let roundtrip = decode_canonical(&bytes).map_err(|err| {
+            vec![Problem {
+                document: Some(doc.index),
+                message: format!("canonical decode failure: {err}"),
+            }]
+        })?;
+        if roundtrip != ast {
+            return Err(vec![Problem {
+                document: Some(doc.index),
+                message: String::from("canonical decode round-trip mismatch"),
+            }]);
+        }
+        payloads.push(bytes);
+    }
+    Ok(payloads)
+}
+
+/// Validate and monotonically compose two single-instruction GAP sources via
+/// `gap_canon_kernel::compose_policies`.
+pub fn compose_gap_sources(
+    checker: &GapChecker,
+    left_source: &str,
+    right_source: &str,
+) -> Result<GapPolicyAst, Vec<Problem>> {
+    let left_bytes = compile_canonical_source(checker, left_source)?;
+    let right_bytes = compile_canonical_source(checker, right_source)?;
+    let Some(lb) = left_bytes.first() else {
+        return Err(vec![Problem {
+            document: None,
+            message: String::from("left source contains zero GAP instructions"),
+        }]);
+    };
+    let Some(rb) = right_bytes.first() else {
+        return Err(vec![Problem {
+            document: None,
+            message: String::from("right source contains zero GAP instructions"),
+        }]);
+    };
+    let p1 = decode_canonical(lb).map_err(|e| {
+        vec![Problem {
+            document: Some(0),
+            message: format!("decode left policy: {e}"),
+        }]
+    })?;
+    let p2 = decode_canonical(rb).map_err(|e| {
+        vec![Problem {
+            document: Some(0),
+            message: format!("decode right policy: {e}"),
+        }]
+    })?;
+    Ok(compose_policies(&p1, &p2))
 }
 
 fn bind_json_value(

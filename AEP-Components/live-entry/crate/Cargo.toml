@@ -11,6 +11,7 @@ name = "aep-live-entry"
 path = "src/main.rs"
 
 [dependencies]
+aep-dispatch-gate-kernel = { path = "../../dispatch-gate-kernel/crate" }
 aep-envelope = { path = "../../envelope/crate" }
 aep-admit-budget-window = { path = "../../admit-budget-window/crate" }
 thiserror.workspace = true

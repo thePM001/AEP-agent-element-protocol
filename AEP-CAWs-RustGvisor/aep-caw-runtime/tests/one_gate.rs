@@ -64,19 +64,51 @@ fn exactly_one_place_calls_the_sandbox_and_it_is_the_gate() {
         .iter()
         .find(|(name, _)| name == "session.rs")
         .expect("session.rs");
+    let propose = session
+        .find("propose_frame(")
+        .expect("the gate proposes a typestate frame");
     let admit = session
         .find("gate.admit(")
         .expect("the gate asks the kernel dock");
+    let admit_cap = session
+        .find("admit_frame(proposed, true)")
+        .expect("the gate mints AdmittedFrame strictly on allow");
     let start_event = session
         .find("\"kind\": \"start\"")
         .expect("the gate writes the start event");
+    let commit_ev = session
+        .find("commit_lattice_evidence(")
+        .expect("the gate commits lattice evidence after start audit sync");
+    let mint_cap = session
+        .find("mint_caw_launch_cap(")
+        .expect("the gate mints sealed CawLaunchCap");
     let sandbox = session
         .find("= run(\n")
         .expect("the gate starts the sandbox");
     assert!(
-        admit < start_event && start_event < sandbox,
-        "the order is: kernel dock, start event, sandbox"
+        propose < admit
+            && admit < admit_cap
+            && admit_cap < start_event
+            && start_event < commit_ev
+            && commit_ev < mint_cap
+            && mint_cap < sandbox,
+        "the order is: propose, kernel dock admit, AdmittedFrame, start event, CommittedLatticeEvidence, CawLaunchCap, sandbox"
     );
+
+    let (_, sandbox_src) = sources
+        .iter()
+        .find(|(name, _)| name == "sandbox.rs")
+        .expect("sandbox.rs");
+    assert!(
+        sandbox_src.contains("launch_cap: CawLaunchCap"),
+        "sandbox::run must require sealed CawLaunchCap"
+    );
+    assert!(
+        sandbox_src.contains("launch_cap\n        .verify_plan_digest(")
+            || sandbox_src.contains("launch_cap.verify_plan_digest("),
+        "sandbox::run must verify plan digest binding on CawLaunchCap"
+    );
+    println!("METRIC source_check_single_gate_pass=1");
 }
 
 #[test]

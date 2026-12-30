@@ -5,6 +5,10 @@
 
 // the public kernel type set lives in aep-kernel-types,
 // so this crate re-exports the one definition site of every public type.
+pub use aep_admit_kernel::{
+    eval_admit, AdmitVerdict, ClosedCoreWall, CoreAdmitDecision, WallId, WallOutcome, WallReading,
+    CORE_WALL_COUNT, CORE_WALL_IDS,
+};
 pub use aep_kernel_types::{
     AdmitResult, AdmitWall, AgentPermission, AgentPermissionLookup, Pulse, DENY_NO_PERMISSION,
     PULSE_MS, WALL_AGENT_PERMISSION,
@@ -20,23 +24,56 @@ pub mod admit_collect_all {
     use super::{AdmitResult, AdmitWall};
 
     /// Closed when a strict Admit Gate pass receives zero walls (DENY on miss).
-    pub const WALL_ADMIT_EMPTY_SET: &str = "admit.empty_wall_set";
+    pub const WALL_ADMIT_EMPTY_SET: &str = aep_admit_kernel::WALL_ADMIT_EMPTY_SET;
 
-    /// AND of compiled walls. Collect every closed wall. Do not stop at the first close.
+    fn into_admit_result(outcome: aep_admit_kernel::CollectAllOutcome) -> AdmitResult {
+        let closed = outcome
+            .closed
+            .into_iter()
+            .map(|w| AdmitWall {
+                id: w.id,
+                family: w.family,
+                closed: w.closed,
+                reason: w.reason,
+            })
+            .collect();
+        let open = outcome
+            .open
+            .into_iter()
+            .map(|w| AdmitWall {
+                id: w.id,
+                family: w.family,
+                closed: w.closed,
+                reason: w.reason,
+            })
+            .collect();
+        AdmitResult::new(closed, open)
+    }
+
+    fn to_kernel_entries(walls: &[AdmitWall]) -> Vec<aep_admit_kernel::WallEntry> {
+        walls
+            .iter()
+            .map(|w| {
+                aep_admit_kernel::WallEntry::new(
+                    w.id.clone(),
+                    w.family.clone(),
+                    w.closed,
+                    w.reason.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// AND of compiled walls. Collect every closed wall via `aep-admit-kernel`.
     pub fn admit_collect_all(walls: &[AdmitWall]) -> AdmitResult {
-        // one collect-all shape for every caller.
-        AdmitResult::from_walls(walls)
+        let entries = to_kernel_entries(walls);
+        into_admit_result(aep_admit_kernel::collect_all_entries(&entries))
     }
 
     /// Strict collect-all AND for live and CLI gate boundaries: an empty wall set denies.
     pub fn admit_collect_all_strict(walls: &[AdmitWall]) -> AdmitResult {
-        if walls.is_empty() {
-            return AdmitResult::from_walls(&[AdmitWall::close(
-                WALL_ADMIT_EMPTY_SET,
-                "no walls evaluated; DENY on miss",
-            )]);
-        }
-        AdmitResult::from_walls(walls)
+        let entries = to_kernel_entries(walls);
+        into_admit_result(aep_admit_kernel::collect_all_entries_strict(&entries))
     }
 }
 
@@ -893,9 +930,9 @@ pub use compile_writing_walls::{
 
 pub mod compile_lattice;
 pub use compile_lattice::{
-    compile_lattice_policy, compile_lattice_walls, default_rego_path, load_policy_sets,
-    parent_satisfied_partitioned, parse_policy_sets, prove_rego_source, CompiledPolicy,
-    LatticeCompileInput, PolicySets,
+    agent_partition_id, agent_record_key, compile_lattice_policy, compile_lattice_walls,
+    default_rego_path, load_policy_sets, parent_satisfied_partitioned, parse_policy_sets,
+    prove_rego_source, CompiledPolicy, LatticeCompileInput, PolicySets,
 };
 
 pub mod compile_permission;
@@ -903,6 +940,15 @@ pub use compile_permission::{
     agent_has_permission, agent_permission, agent_permission_from_admit, agent_permission_wall_id,
     compile_agent_permission_wall, compile_agent_permission_wall_from,
     compile_node_agent_permission_wall, fold_agent_permission_into_admit,
+};
+
+pub mod sheaf_gluing;
+pub use sheaf_gluing::{
+    coboundary_residual, compile_sheaf_gluing_wall, edge_residuals, eval_overlap_residual,
+    glue_policy_cover, resolve_edge_stalk, sparse_coboundary_apply, ChartId, Cycle3Cell, EdgeId,
+    EdgeResidual, EdgeRestriction, GluedPolicySection, IncidenceSign, OverlapEdge, PolicyCover,
+    PolicySection, ResidualVec, SheafError, SparseCoboundaryRow, SparseIncidenceTerm, StalkDigest,
+    WALL_SHEAF_GLUING, ZERO_RESIDUAL,
 };
 
 /// Wave 4 kernel facade. ClosedWall and DenyReport are the dock Deny types.

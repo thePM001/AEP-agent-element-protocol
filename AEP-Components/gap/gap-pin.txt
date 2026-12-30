@@ -1,7 +1,7 @@
 # GAP byte pin. GAP-OPEN-SOURCE is the one source of these files and AEP holds byte copies.
 # AEP-Components/gap/bin/check-gap-pin.mjs checks every line. Its repin mode copies the files from a GAP checkout and rewrites this pin.
 gap_repository https://github.com/thePM001/GAP
-gap_commit 44cf05cae3a970abfec50ac2efee98897816d4a1
+gap_commit 05a8d4ccd9aa90404b1a161af4c9d993b8680f91
 file k7syrd72zboabmtijn3peityojp4hdya7wm3rmun2x76lbdkjsrq packages/gap-schema-profile-v13/Cargo.toml AEP-Components/gap-schema-profile-v13/crate/Cargo.toml
 file a3k67dv5symehi7qdthltgylr5fgqg7gtixrn7eq6qmkvfbj6ixq packages/gap-schema-profile-v13/src/lib.rs AEP-Components/gap-schema-profile-v13/crate/src/lib.rs
 file 5ln6vkxgl3q43lqxr5aupdyklqpnh2lsnztx6w6nnav5dpd7uowq packages/gap-schema-profile-v13/src/main.rs AEP-Components/gap-schema-profile-v13/crate/src/main.rs
@@ -10,7 +10,7 @@ file oxhaig7s3apaz2nksqzzic3qvcwwcevy2kusbi3jggss5daeqsha schemas/gap-meta-schem
 file l7gn662462tk6ozrqwiuul5jqedfeftcfhey5yeypgumnbyjrbua schemas/gap-meta-schema-v1.2.json AEP-Components/gap/schemas/gap-meta-schema-v1.2.json
 file hhi6u7vjf2ie2hmkm7ywwrg66v6qzy3khwyuza4gfuldh4qdmkkq schemas/gap-meta-schema-v1.3.json AEP-Components/gap/schemas/gap-meta-schema-v1.3.json
 file oxhaig7s3apaz2nksqzzic3qvcwwcevy2kusbi3jggss5daeqsha schemas/gap-meta-schema-v1.1.json AEP-Components/gap/schemas/gap-meta-schema-v1.json
-file ivcvyx6zsr3imqamxacesvmokbu2lx357qxsh7q3jekzhvzkupza gap-versions.toml AEP-Components/gap/gap-versions.toml
+file bwqkj6ya52mx5i55ikymjqm77hjuckz2rtynvlrfzu4a7tr3qhva gap-versions.toml AEP-Components/gap/gap-versions.toml
 file yjf7tos5nspnr6mueite6du2ny72pxhlsj6222lp36lfn6hgmtfa packages/gap-vgraph/src/tokens.rs AEP-Components/vgraph-ir/src/tokens.rs
 file 2lbf5vrtqls5bcxe4srudmpmier33veuakfyl2q56y7gba6g3pda packages/gap-vgraph/src/schema.rs AEP-Components/vgraph-ir/src/schema.rs
 file xyf7b3buu2de5pw6bacgdrdmxkpiy3zbd3cpf4v6y2x3zsep5tla packages/gap-vgraph/src/parser.rs AEP-Components/vgraph-ir/src/parser.rs
@@ -19,3 +19,7 @@ file cn5sjzgfykl24jfqhz3uhs6mfgzqliyvprlu3zms3bzknatanb4a packages/gap-vgraph/sr
 file ta5gpnpyh3xqyswfew2zbbox5k3zbnsxk6lhs4rjq4cwjtnjtesa packages/gap-vgraph/src/policy_checks.rs AEP-Components/vgraph-ir/src/policy_checks.rs
 file phuk7fdjtzudhfifjiigu37uvt5d6m5niquyfxkevfrxo72v4jqq packages/gap-vgraph/src/verifier.rs AEP-Components/vgraph-ir/src/verifier.rs
 file 65j3ygolxqultchlbvodj4mf2ouzre4z2s4ojq5ecl53l7kl6cyq packages/gap-vgraph/src/compiler.rs AEP-Components/vgraph-ir/src/compiler.rs
+file 6ezr2sf663lgnkewpgmu4wvro65xozxhcvmdadkhauh352p2tlzq packages/gap-canon-kernel/Cargo.toml AEP-Components/gap-canon-kernel/crate/Cargo.toml
+file erw7ztgxywywxpbin4qa5v3isup4idralgfzvclgo2x7ux3gwrrq packages/gap-canon-kernel/src/lib.rs AEP-Components/gap-canon-kernel/crate/src/lib.rs
+file geciqnrh7po737k52znrb5kfsikw65xsx2woev4j7t3edmie66da packages/gap-canon-kernel/src/vgraph.rs AEP-Components/gap-canon-kernel/crate/src/vgraph.rs
+file ktwed5pj7lirf3jfe4esudaukxx4upxmcm5spchzywexqr3rwmua packages/gap-canon-kernel/tests/determinism.rs AEP-Components/gap-canon-kernel/crate/tests/determinism.rs

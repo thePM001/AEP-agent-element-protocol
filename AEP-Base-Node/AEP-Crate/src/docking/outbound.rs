@@ -9,6 +9,7 @@
 
 use super::pulse::{remember_applied, PulseState};
 use super::{deny_closed, DockFrameResponse};
+use aep_dispatch_gate_kernel::DockDispatchCap;
 use aep_lattice_gated_fetch::{
     execute_bound_http_after_allow_with_policy_and_timeout, GatewayRoutes, GatewaySpec, SsrfPolicy,
     REQUEST_TIMEOUT,
@@ -258,9 +259,33 @@ fn run_job(pulse: Arc<Mutex<PulseState>>, policy: SsrfPolicy, job: OutboundJob) 
 }
 
 /// Move an admitted gateway frame from the held map to the in flight book and start its
-/// request on a thread of its own. The digest sits in the held map, the book or the
-/// answers at every instant that the pulse lock is free.
-pub(crate) fn start(pulse: &Arc<Mutex<PulseState>>, policy: SsrfPolicy, job: OutboundJob) {
+/// request on a thread of its own strictly after verifying its sealed [`DockDispatchCap`].
+/// The digest sits in the held map, the book or the answers at every instant that the
+/// pulse lock is free.
+pub(crate) fn start(
+    pulse: &Arc<Mutex<PulseState>>,
+    policy: SsrfPolicy,
+    job: OutboundJob,
+    dispatch_cap: DockDispatchCap,
+) {
+    let cap_bound = u64::try_from(job.event_id)
+        .ok()
+        .is_some_and(|eid| dispatch_cap.verify_binding(eid, &job.digest).is_ok());
+    if !cap_bound {
+        let resp = deny_closed(
+            Some(job.digest.clone()),
+            String::from("outbound dispatch capability did not match committed frame"),
+            "dispatch.gate",
+            CLASS_SECURITY,
+        );
+        {
+            let mut g = pulse_guard(pulse);
+            g.held.remove(&job.digest);
+            g.outbound.release(&job.agent_id);
+            remember_applied(&mut g, job.digest, resp);
+        }
+        return;
+    }
     {
         let mut g = pulse_guard(pulse);
         g.held.remove(&job.digest);
@@ -359,6 +384,50 @@ mod tests {
         assert!(!g.outbound.is_in_flight("d1"));
         assert_eq!(g.outbound.held_by("a"), 0);
         let resp = g.last_applied.get("d1").expect("answer");
+        assert!(!resp.ok);
+        assert!(resp.deny.is_some());
+    }
+
+    #[test]
+    fn outbound_start_denies_mismatched_dispatch_cap_and_releases_slot() {
+        let pulse = Arc::new(Mutex::new(PulseState::default()));
+        reserve_slot(&pulse, "agent-x")
+            .expect("slot")
+            .hand_to_request();
+        let proposed = aep_dispatch_gate_kernel::propose_frame(
+            String::from("sha256:other-digest"),
+            String::from("action:fetch"),
+            aep_dispatch_gate_kernel::DispatchTarget::Dock,
+        )
+        .expect("propose");
+        let admitted = aep_dispatch_gate_kernel::admit_frame(proposed, true).expect("admit");
+        let evidence = aep_dispatch_gate_kernel::commit_lattice_evidence(
+            admitted,
+            &aep_dispatch_gate_kernel::CommitReceipt::new(99, "sha256:other-digest", 99),
+        )
+        .expect("commit");
+        let mismatched_cap =
+            aep_dispatch_gate_kernel::mint_dock_dispatch_cap(evidence, 99, "sha256:other-digest")
+                .expect("mint");
+        start(
+            &pulse,
+            SsrfPolicy::from_env(),
+            OutboundJob {
+                digest: String::from("sha256:target-digest"),
+                agent_id: String::from("agent-x"),
+                event_id: 99,
+                spec: GatewaySpec::default(),
+                timeout: REQUEST_TIMEOUT,
+            },
+            mismatched_cap,
+        );
+        let g = pulse_guard(&pulse);
+        assert!(!g.outbound.is_in_flight("sha256:target-digest"));
+        assert_eq!(g.outbound.held_by("agent-x"), 0);
+        let resp = g
+            .last_applied
+            .get("sha256:target-digest")
+            .expect("deny answer recorded");
         assert!(!resp.ok);
         assert!(resp.deny.is_some());
     }

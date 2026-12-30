@@ -10,7 +10,7 @@
 // Hashes are sha256 written in lowercase RFC 4648 base32 without padding.
 
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,6 +19,8 @@ export const AEP_ROOT = resolve(here, "../../..");
 export const PIN_PATH = "AEP-Components/gap/gap-pin.txt";
 const CRATE_SRC = "AEP-Components/gap-schema-profile-v13/crate/src";
 const CRATE_MANIFEST = "AEP-Components/gap-schema-profile-v13/crate/Cargo.toml";
+const CANON_CRATE_SRC = "AEP-Components/gap-canon-kernel/crate/src";
+const CANON_CRATE_MANIFEST = "AEP-Components/gap-canon-kernel/crate/Cargo.toml";
 const VERSIONS = "AEP-Components/gap/gap-versions.toml";
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 
@@ -146,6 +148,18 @@ export function checkPin(root = AEP_ROOT, gapDir = null) {
   for (const name of readdirSync(join(root, CRATE_SRC))) {
     if (!pinnedSrc.has(name)) problems.push(`byte check: ${CRATE_SRC}/${name} is not a pinned GAP file`);
   }
+  if (existsSync(join(root, CANON_CRATE_SRC))) {
+    const pinnedCanonSrc = new Set(
+      pin.files
+        .filter((f) => f.aep.startsWith(`${CANON_CRATE_SRC}/`))
+        .map((f) => f.aep.slice(CANON_CRATE_SRC.length + 1)),
+    );
+    for (const name of readdirSync(join(root, CANON_CRATE_SRC))) {
+      if (!pinnedCanonSrc.has(name)) {
+        problems.push(`byte check: ${CANON_CRATE_SRC}/${name} is not a pinned GAP file`);
+      }
+    }
+  }
 
   // Version check: the pinned GAP version values agree with this AEP release.
   const versions = parseVersions(read(VERSIONS).toString("utf8"));
@@ -163,6 +177,14 @@ export function checkPin(root = AEP_ROOT, gapDir = null) {
       `version check: GAP names gap-schema-profile-v13 ${versions["gap-schema-profile-v13"]}, the pinned crate is ${crateVersion}`,
     );
   }
+  if (versions["gap-canon-kernel"] && existsSync(join(root, CANON_CRATE_MANIFEST))) {
+    const canonVersion = cargoPackageVersion(read(CANON_CRATE_MANIFEST).toString("utf8"), "package");
+    if (versions["gap-canon-kernel"] !== canonVersion) {
+      problems.push(
+        `version check: GAP names gap-canon-kernel ${versions["gap-canon-kernel"]}, the pinned crate is ${canonVersion}`,
+      );
+    }
+  }
   const live = `AEP-Components/gap/schemas/gap-meta-schema-v${versions.live_schema}.json`;
   if (!pin.files.some((f) => f.aep === live)) problems.push(`version check: live schema ${live} is not pinned`);
 
@@ -178,6 +200,7 @@ export function repin(gapDir, root = AEP_ROOT) {
   const pin = parsePin(readFileSync(join(root, PIN_PATH), "utf8"));
   pin.commit = gitHead(gapDir);
   for (const f of pin.files) {
+    mkdirSync(dirname(join(root, f.aep)), { recursive: true });
     copyFileSync(join(gapDir, f.gap), join(root, f.aep));
     f.hash = digest(readFileSync(join(root, f.aep)));
   }

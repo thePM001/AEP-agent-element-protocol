@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 aep-caw-egress = { path = "../aep-caw-egress" }
 aep-caw-policy = { path = "../aep-caw-policy" }
+aep-dispatch-gate-kernel = { path = "../../AEP-Components/dispatch-gate-kernel/crate" }
 aep-isolation = { path = "../../AEP-Components/isolation/crate" }
 rustix = { version = "1", features = ["net", "process", "fs"] }
 serde.workspace = true

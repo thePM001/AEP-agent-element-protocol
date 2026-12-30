@@ -13,6 +13,7 @@ sha2.workspace = true
 hex.workspace = true
 aep-lattice-crypto = { path = "../../../../AEP-Components/lattice-crypto/crate" }
 aep-scanners = { path = "../../../../AEP-Components/scanners/crate" }
+aep-ucb-journal-kernel = { path = "../journal-kernel" }
 zeroize = "1.9"
 
 [dev-dependencies]

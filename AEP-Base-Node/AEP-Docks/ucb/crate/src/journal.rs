@@ -1,10 +1,11 @@
 //! Node-keyed HMAC-SHA256 hash-chained Extend-Write evidence log and persistent
 //! bounded replay index.
 
-use aep_ucb_perimeter_v1::{
-    chain_append_keyed, rollback_named, verify_chain_keyed, ChainedDiffRecord, JournalError,
-    WireLimits,
+use crate::journal_bridge::{
+    append_keyed_record, check_named_tail_rollback, recover_verified_prefix_from_file,
+    verify_keyed_entries,
 };
+use aep_ucb_perimeter_v1::WireLimits;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
@@ -188,14 +189,8 @@ impl DiffJournal {
         let diff_id = format!("ucb-diff-{}-{}", now_ms(), rand_suffix());
         let payload = snapshot_from_record(&record);
         let prev_opt = cache.last_digest.as_deref();
-        let chained = chain_append_keyed(
-            self.hmac_key.as_slice(),
-            prev_opt,
-            &diff_id,
-            &operation,
-            payload,
-        )
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        let chained =
+            append_keyed_record(&self.hmac_key, prev_opt, &diff_id, &operation, &payload)?;
         let segment_anchor = if cache.stamp.is_none() {
             cache.pending_segment_anchor.clone()
         } else {
@@ -308,10 +303,7 @@ impl DiffJournal {
     pub fn check_rollback_named(&self, ids: &[String]) -> Result<(), String> {
         self.verify_chain()?;
         let entries = read_entries_checked(&self.path)?;
-        let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
-        rollback_named(&chained, ids)
-            .map(|_| ())
-            .map_err(rollback_err)
+        check_named_tail_rollback(&entries, ids)
     }
 
     /// An agent key rolls back only a diff of its own agent. `None` is the operator,
@@ -343,8 +335,7 @@ impl DiffJournal {
     pub fn rollback_tail(&self, diff_id: &str) -> Result<DiffRecord, String> {
         self.verify_chain()?;
         let entries = read_entries_checked(&self.path)?;
-        let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
-        rollback_named(&chained, &[diff_id.to_string()]).map_err(rollback_err)?;
+        check_named_tail_rollback(&entries, &[diff_id.to_string()])?;
         let Some(last) = entries.last().cloned() else {
             return Err("unknown diff id".into());
         };
@@ -417,6 +408,10 @@ impl DiffJournal {
             .take(limit)
             .filter_map(|r| parse_fingerprint(r.binding_fingerprint))
             .collect()
+    }
+
+    pub fn recover_verified_prefix_entries(&self) -> Result<Vec<DiffRecord>, String> {
+        recover_verified_prefix_from_file(&self.path, &self.hmac_key)
     }
 
     fn rotated_segments(&self) -> Vec<PathBuf> {
@@ -700,8 +695,7 @@ fn verify_segment(
             }
         }
     }
-    let chained: Vec<ChainedDiffRecord> = entries.iter().map(to_chained).collect();
-    verify_chain_keyed(key, expected_initial_prev, &chained).map_err(|e| e.to_string())
+    verify_keyed_entries(key, expected_initial_prev, entries)
 }
 
 fn read_journal_key_file(key_path: &Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
@@ -886,33 +880,8 @@ fn sync_parent_dir(path: &Path) {
     let _ = path;
 }
 
-fn rollback_err(err: JournalError) -> String {
-    match err {
-        JournalError::NotTail => String::from("rollback id is not the tail"),
-        other => other.to_string(),
-    }
-}
-
 fn snapshot_from_record(record: &Value) -> Value {
     record.get("snapshot").cloned().unwrap_or(Value::Null)
-}
-
-fn snapshot_payload(rec: &DiffRecord) -> Value {
-    rec.snapshot.clone().unwrap_or(Value::Null)
-}
-
-fn to_chained(rec: &DiffRecord) -> ChainedDiffRecord {
-    ChainedDiffRecord {
-        diff_id: rec.diff_id.clone(),
-        prev_digest: if rec.prev_digest.is_empty() {
-            String::from("genesis")
-        } else {
-            rec.prev_digest.clone()
-        },
-        record_digest: rec.record_digest.clone(),
-        operation: rec.operation.clone(),
-        payload: snapshot_payload(rec),
-    }
 }
 
 fn last_digest(entries: &[DiffRecord]) -> Option<&str> {
@@ -1203,5 +1172,29 @@ mod tests {
             j.verify_chain_cached().is_err(),
             "tampered active segment must deny"
         );
+    }
+
+    #[test]
+    fn recover_verified_prefix_entries_drops_corrupt_crash_tail_while_verify_denies(
+    ) -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let j = DiffJournal::new(dir.path());
+        let a = j.append(sample(1)).map_err(|e| e.to_string())?;
+        let b = j.append(sample(2)).map_err(|e| e.to_string())?;
+        j.verify_chain()?;
+
+        let mut raw = std::fs::read_to_string(j.path()).map_err(|e| e.to_string())?;
+        raw.push_str("{\"diff_id\":\"truncated-crash");
+        std::fs::write(j.path(), raw).map_err(|e| e.to_string())?;
+
+        // Normal verification still refuses corrupted files loudly.
+        assert!(j.verify_chain().is_err());
+
+        // Explicit prefix recovery returns strictly the two valid committed records.
+        let recovered = j.recover_verified_prefix_entries()?;
+        assert_eq!(recovered.len(), 2);
+        assert_eq!(recovered[0].diff_id, a.diff_id);
+        assert_eq!(recovered[1].diff_id, b.diff_id);
+        Ok(())
     }
 }

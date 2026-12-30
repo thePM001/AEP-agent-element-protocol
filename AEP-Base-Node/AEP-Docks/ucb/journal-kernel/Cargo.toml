@@ -1,0 +1,19 @@
+[package]
+name = "aep-ucb-journal-kernel"
+description = "Pure zero-unsafe UCB Airlock byte-payload hash-chained journal kernel extracted to Lean 4 for rollback atomicity and truncated-prefix crash recovery proofs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "aep_ucb_journal_kernel"
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+aep-ucb-perimeter-v1 = { path = "../perimeter-v1" }
+
+[lints]
+workspace = true

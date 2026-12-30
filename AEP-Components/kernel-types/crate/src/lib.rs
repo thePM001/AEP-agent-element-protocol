@@ -135,14 +135,41 @@ impl AdmitResult {
         }
     }
 
-    /// Collect every closed wall and every open wall. Do not stop at the first close.
+    /// Collect every closed wall and every open wall through `aep-admit-kernel`.
+    /// Do not stop at the first close.
     pub fn from_walls(walls: &[AdmitWall]) -> Self {
-        let mut closed: Vec<AdmitWall> = walls.iter().filter(|w| w.closed).cloned().collect();
-        closed.sort_by(|a, b| a.id.cmp(&b.id).then(a.reason.cmp(&b.reason)));
-        closed.dedup_by(|a, b| a.id == b.id && a.reason == b.reason);
-        let mut open: Vec<AdmitWall> = walls.iter().filter(|w| !w.closed).cloned().collect();
-        open.sort_by(|a, b| a.id.cmp(&b.id).then(a.reason.cmp(&b.reason)));
-        open.dedup_by(|a, b| a.id == b.id && a.reason == b.reason);
+        let entries: Vec<aep_admit_kernel::WallEntry> = walls
+            .iter()
+            .map(|w| {
+                aep_admit_kernel::WallEntry::new(
+                    w.id.clone(),
+                    w.family.clone(),
+                    w.closed,
+                    w.reason.clone(),
+                )
+            })
+            .collect();
+        let outcome = aep_admit_kernel::collect_all_entries(&entries);
+        let closed = outcome
+            .closed
+            .into_iter()
+            .map(|w| AdmitWall {
+                id: w.id,
+                family: w.family,
+                closed: w.closed,
+                reason: w.reason,
+            })
+            .collect();
+        let open = outcome
+            .open
+            .into_iter()
+            .map(|w| AdmitWall {
+                id: w.id,
+                family: w.family,
+                closed: w.closed,
+                reason: w.reason,
+            })
+            .collect();
         Self::new(closed, open)
     }
 

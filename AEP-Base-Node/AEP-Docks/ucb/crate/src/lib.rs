@@ -18,6 +18,7 @@ pub mod identity;
 pub mod inference;
 pub mod ingress;
 pub mod journal;
+pub(crate) mod journal_bridge;
 pub mod lattice;
 pub mod manifest;
 pub mod mcp;

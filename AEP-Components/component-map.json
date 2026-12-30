@@ -15,6 +15,7 @@
         "AEP-Base-Node/AEP-Agent-Control-Hub",
         "AEP-Base-Node/AEP-Potomitan",
         "AEP-Base-Node/AEP-Multi-Base-Node",
+        "AEP-Components/dispatch-gate-kernel",
         "AEP-Components/kernel-types",
         "AEP-Components/live-entry",
         "AEP-Components/one-live-evaluation",
@@ -76,6 +77,7 @@
       "folders": [
         "AEP-Components/admit-budget-window",
         "AEP-Components/admit-channel-order-walls",
+        "AEP-Components/admit-kernel",
         "AEP-Components/admit-live-dock",
         "AEP-Components/admit-temporal-bounds",
         "AEP-Components/admit-writing-walls",
@@ -113,6 +115,7 @@
       "readme": "AEP-Components/gap/README.md",
       "summary": "Governed Agentic Programming, the instruction language in which every policy and agent profile is written.",
       "folders": [
+        "AEP-Components/gap-canon-kernel",
         "AEP-Components/gap-schema-profile-v13",
         "AEP-Components/policy-engine",
         "AEP-Components/policy-leftover-skins",
@@ -356,6 +359,10 @@
     {
       "folder": "AEP-Components/platform-core",
       "role": "Shared path helpers and the catalog of regulation modules that several components import."
+    },
+    {
+      "folder": "AEP-Components/lean",
+      "role": "SHA-256 pinned Lean 4, Charon and Aeneas extraction workspace and pure-Rust aep-lean-verify CLI auditing zero sorry, standard Lean axioms only and Rust-to-Lean source hash parity."
     },
     {
       "folder": "AEP-Components/source-check",

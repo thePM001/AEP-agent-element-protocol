@@ -1,0 +1,22 @@
+[package]
+name = "aep-admit-kernel"
+description = "Pure zero-unsafe 15-wall Admit Gate kernel extracted to Lean 4 for totality, List.Perm commutativity and strict DENY on miss proofs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "aep_admit_kernel"
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+aep-admit = { path = "../../admit/crate" }
+aep-envelope = { path = "../../envelope/crate", default-features = false }
+aep-kernel-types = { path = "../../kernel-types/crate" }
+proptest = "1"
+
+[lints]
+workspace = true

@@ -129,7 +129,7 @@ impl Default for PolicySystemCompileInput {
     }
 }
 
-fn collect_strings(v: &Value, out: &mut Vec<String>) {
+pub fn collect_strings(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::String(s) => out.push(s.clone()),
         Value::Array(a) => {

@@ -1,3 +1,7 @@
+use aep_ucb_journal_kernel::{
+    chain_append_bytes, keyed_mac_message, rollback_named_bytes, verify_chain_bytes,
+    ByteChainedRecord, JournalMac, KernelJournalError,
+};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +21,84 @@ pub enum JournalError {
     NotTail,
     #[error("unknown diff id {0}")]
     UnknownId(String),
+    #[error("payload serialization failed: {0}")]
+    PayloadSerialization(String),
+    #[error("invalid journal field: {0}")]
+    InvalidField(String),
+}
+
+impl From<KernelJournalError> for JournalError {
+    fn from(err: KernelJournalError) -> Self {
+        match err {
+            KernelJournalError::ChainBreak(id) => Self::ChainBreak(id),
+            KernelJournalError::NotTail => Self::NotTail,
+            KernelJournalError::UnknownId(id) => Self::UnknownId(id),
+            KernelJournalError::EmptyDiffId => Self::InvalidField(String::from("empty diff_id")),
+            KernelJournalError::EmptyOperation => {
+                Self::InvalidField(String::from("empty operation"))
+            }
+            KernelJournalError::EmptyDigest => Self::InvalidField(String::from("empty digest")),
+        }
+    }
+}
+
+struct UnkeyedSha256Mac;
+
+impl JournalMac for UnkeyedSha256Mac {
+    fn compute_digest(
+        &self,
+        diff_id: &str,
+        prev_digest: &str,
+        operation: &str,
+        payload_bytes: &[u8],
+    ) -> String {
+        let mut h = Sha256::new();
+        h.update(diff_id.as_bytes());
+        h.update(prev_digest.as_bytes());
+        h.update(operation.as_bytes());
+        h.update(payload_bytes);
+        hex::encode(h.finalize())
+    }
+}
+
+struct KeyedHmacSha256Mac<'a> {
+    key: &'a [u8],
+}
+
+impl JournalMac for KeyedHmacSha256Mac<'_> {
+    fn compute_digest(
+        &self,
+        diff_id: &str,
+        prev_digest: &str,
+        operation: &str,
+        payload_bytes: &[u8],
+    ) -> String {
+        let msg = keyed_mac_message(diff_id, prev_digest, operation, payload_bytes);
+        hex::encode(hmac_sha256(self.key, &msg))
+    }
+
+    fn digest_eq(&self, lhs: &str, rhs: &str) -> bool {
+        crate::auth::ct_eq(lhs.as_bytes(), rhs.as_bytes())
+    }
+}
+
+fn canonical_payload_bytes(payload: &serde_json::Value) -> Result<Vec<u8>, JournalError> {
+    serde_json::to_vec(payload).map_err(|e| JournalError::PayloadSerialization(e.to_string()))
+}
+
+fn to_byte_records(records: &[ChainedDiffRecord]) -> Result<Vec<ByteChainedRecord>, JournalError> {
+    let mut out = Vec::with_capacity(records.len());
+    for rec in records {
+        let payload_bytes = canonical_payload_bytes(&rec.payload)?;
+        out.push(ByteChainedRecord {
+            diff_id: rec.diff_id.clone(),
+            prev_digest: rec.prev_digest.clone(),
+            record_digest: rec.record_digest.clone(),
+            operation: rec.operation.clone(),
+            payload_bytes,
+        });
+    }
+    Ok(out)
 }
 
 pub fn chain_append(
@@ -25,29 +107,20 @@ pub fn chain_append(
     operation: &str,
     payload: serde_json::Value,
 ) -> Result<ChainedDiffRecord, JournalError> {
-    let prev_digest = prev.unwrap_or("genesis").to_string();
-    let record_digest = digest_record(diff_id, &prev_digest, operation, &payload);
+    let payload_bytes = canonical_payload_bytes(&payload)?;
+    let rec = chain_append_bytes(&UnkeyedSha256Mac, prev, diff_id, operation, payload_bytes)?;
     Ok(ChainedDiffRecord {
-        diff_id: diff_id.into(),
-        prev_digest,
-        record_digest,
-        operation: operation.into(),
+        diff_id: rec.diff_id,
+        prev_digest: rec.prev_digest,
+        record_digest: rec.record_digest,
+        operation: rec.operation,
         payload,
     })
 }
 
 pub fn verify_chain(records: &[ChainedDiffRecord]) -> Result<(), JournalError> {
-    let mut expect_prev = "genesis".to_string();
-    for rec in records {
-        if rec.prev_digest != expect_prev {
-            return Err(JournalError::ChainBreak(rec.diff_id.clone()));
-        }
-        let got = digest_record(&rec.diff_id, &rec.prev_digest, &rec.operation, &rec.payload);
-        if got != rec.record_digest {
-            return Err(JournalError::ChainBreak(rec.diff_id.clone()));
-        }
-        expect_prev = rec.record_digest.clone();
-    }
+    let byte_records = to_byte_records(records)?;
+    verify_chain_bytes(&UnkeyedSha256Mac, None, &byte_records)?;
     Ok(())
 }
 
@@ -55,17 +128,9 @@ pub fn rollback_named(
     records: &[ChainedDiffRecord],
     ids: &[String],
 ) -> Result<Vec<ChainedDiffRecord>, JournalError> {
-    if ids.len() != 1 {
-        return Err(JournalError::NotTail);
-    }
-    let want = &ids[0];
-    let Some(last) = records.last() else {
-        return Err(JournalError::UnknownId(want.clone()));
-    };
-    if &last.diff_id != want {
-        return Err(JournalError::NotTail);
-    }
-    Ok(records[..records.len() - 1].to_vec())
+    let byte_records = to_byte_records(records)?;
+    let kept = rollback_named_bytes(&byte_records, ids)?;
+    Ok(records[..kept.len()].to_vec())
 }
 
 /// Pure RFC 2104 HMAC-SHA256 for node-keyed tamper-evident journal chaining.
@@ -78,19 +143,19 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     } else {
         k_block[..key.len()].copy_from_slice(key);
     }
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
+    let mut inner_mask = [0x36u8; BLOCK];
+    let mut outer_mask = [0x5cu8; BLOCK];
     for i in 0..BLOCK {
-        ipad[i] ^= k_block[i];
-        opad[i] ^= k_block[i];
+        inner_mask[i] ^= k_block[i];
+        outer_mask[i] ^= k_block[i];
     }
     let mut inner = Sha256::new();
-    inner.update(ipad);
+    inner.update(inner_mask);
     inner.update(data);
     let inner_hash = inner.finalize();
 
     let mut outer = Sha256::new();
-    outer.update(opad);
+    outer.update(outer_mask);
     outer.update(inner_hash);
     let out = outer.finalize();
     let mut bytes = [0u8; 32];
@@ -98,7 +163,7 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     bytes
 }
 
-/// Append a node-keyed HMAC-SHA256 chained diff record.
+/// Append a node-keyed HMAC-SHA256 chained diff record via `aep-ucb-journal-kernel`.
 pub fn chain_append_keyed(
     key: &[u8],
     prev: Option<&str>,
@@ -106,13 +171,14 @@ pub fn chain_append_keyed(
     operation: &str,
     payload: serde_json::Value,
 ) -> Result<ChainedDiffRecord, JournalError> {
-    let prev_digest = prev.unwrap_or("genesis").to_string();
-    let record_digest = digest_record_keyed(key, diff_id, &prev_digest, operation, &payload);
+    let payload_bytes = canonical_payload_bytes(&payload)?;
+    let mac = KeyedHmacSha256Mac { key };
+    let rec = chain_append_bytes(&mac, prev, diff_id, operation, payload_bytes)?;
     Ok(ChainedDiffRecord {
-        diff_id: diff_id.into(),
-        prev_digest,
-        record_digest,
-        operation: operation.into(),
+        diff_id: rec.diff_id,
+        prev_digest: rec.prev_digest,
+        record_digest: rec.record_digest,
+        operation: rec.operation,
         payload,
     })
 }
@@ -124,59 +190,10 @@ pub fn verify_chain_keyed(
     expected_initial_prev: Option<&str>,
     records: &[ChainedDiffRecord],
 ) -> Result<(), JournalError> {
-    let mut expect_prev = expected_initial_prev.unwrap_or("genesis").to_string();
-    for rec in records {
-        if rec.prev_digest != expect_prev {
-            return Err(JournalError::ChainBreak(rec.diff_id.clone()));
-        }
-        let got = digest_record_keyed(
-            key,
-            &rec.diff_id,
-            &rec.prev_digest,
-            &rec.operation,
-            &rec.payload,
-        );
-        if !crate::auth::ct_eq(got.as_bytes(), rec.record_digest.as_bytes()) {
-            return Err(JournalError::ChainBreak(rec.diff_id.clone()));
-        }
-        expect_prev = rec.record_digest.clone();
-    }
+    let byte_records = to_byte_records(records)?;
+    let mac = KeyedHmacSha256Mac { key };
+    verify_chain_bytes(&mac, expected_initial_prev, &byte_records)?;
     Ok(())
-}
-
-fn digest_record_keyed(
-    key: &[u8],
-    diff_id: &str,
-    prev: &str,
-    operation: &str,
-    payload: &serde_json::Value,
-) -> String {
-    let payload_bytes = serde_json::to_vec(payload).unwrap_or_default();
-    let mut msg =
-        Vec::with_capacity(32 + diff_id.len() + prev.len() + operation.len() + payload_bytes.len());
-    msg.extend_from_slice(b"aep.ucb.journal.hmac.v1\0");
-    msg.extend_from_slice(diff_id.as_bytes());
-    msg.push(0);
-    msg.extend_from_slice(prev.as_bytes());
-    msg.push(0);
-    msg.extend_from_slice(operation.as_bytes());
-    msg.push(0);
-    msg.extend_from_slice(&payload_bytes);
-    hex::encode(hmac_sha256(key, &msg))
-}
-
-fn digest_record(
-    diff_id: &str,
-    prev: &str,
-    operation: &str,
-    payload: &serde_json::Value,
-) -> String {
-    let mut h = Sha256::new();
-    h.update(diff_id.as_bytes());
-    h.update(prev.as_bytes());
-    h.update(operation.as_bytes());
-    h.update(serde_json::to_vec(payload).unwrap_or_default());
-    hex::encode(h.finalize())
 }
 
 #[cfg(test)]
@@ -185,32 +202,34 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn digest_includes_snapshot_so_verify_matches_append() {
-        let a = chain_append(None, "d1", "ingest", json!({"n": 1})).unwrap();
-        let b = chain_append(None, "d1", "ingest", json!({"n": 2})).unwrap();
+    fn digest_includes_snapshot_so_verify_matches_append() -> Result<(), JournalError> {
+        let a = chain_append(None, "d1", "ingest", json!({"n": 1}))?;
+        let b = chain_append(None, "d1", "ingest", json!({"n": 2}))?;
         assert_ne!(a.record_digest, b.record_digest);
-        verify_chain(std::slice::from_ref(&a)).unwrap();
-        let mut broken = a.clone();
+        verify_chain(std::slice::from_ref(&a))?;
+        let mut broken = a;
         broken.payload = json!({"n": 2});
         assert!(verify_chain(&[broken]).is_err());
+        Ok(())
     }
 
     #[test]
-    fn rollback_named_refuses_non_tail() {
-        let a = chain_append(None, "d1", "ingest", json!({"n": 1})).unwrap();
-        let b = chain_append(Some(&a.record_digest), "d2", "ingest", json!({"n": 2})).unwrap();
-        let c = chain_append(Some(&b.record_digest), "d3", "ingest", json!({"n": 3})).unwrap();
-        verify_chain(&[a.clone(), b.clone(), c.clone()]).unwrap();
+    fn rollback_named_refuses_non_tail() -> Result<(), JournalError> {
+        let a = chain_append(None, "d1", "ingest", json!({"n": 1}))?;
+        let b = chain_append(Some(&a.record_digest), "d2", "ingest", json!({"n": 2}))?;
+        let c = chain_append(Some(&b.record_digest), "d3", "ingest", json!({"n": 3}))?;
+        verify_chain(&[a.clone(), b.clone(), c.clone()])?;
         assert_eq!(
             rollback_named(&[a.clone(), b.clone(), c.clone()], &["d2".into()]),
             Err(JournalError::NotTail)
         );
-        let kept = rollback_named(&[a, b, c], &["d3".into()]).unwrap();
+        let kept = rollback_named(&[a, b, c], &["d3".into()])?;
         assert_eq!(kept.len(), 2);
+        Ok(())
     }
 
     #[test]
-    fn keyed_hmac_chain_matches_rfc4231_and_detects_wrong_key() {
+    fn keyed_hmac_chain_matches_rfc4231_and_detects_wrong_key() -> Result<(), JournalError> {
         // RFC 4231 test case 2: key = "Jefe", data = "what do ya want for nothing?"
         let mac = hex::encode(hmac_sha256(b"Jefe", b"what do ya want for nothing?"));
         assert_eq!(
@@ -220,14 +239,13 @@ mod tests {
 
         let key = b"node-secret-journal-key-32-bytes";
         let wrong = b"other-secret-journal-key-32-byte";
-        let a = chain_append_keyed(key, None, "d1", "ingest", json!({"n": 1})).unwrap();
-        let b = chain_append_keyed(key, Some(&a.record_digest), "d2", "ingest", json!({"n": 2}))
-            .unwrap();
-        verify_chain_keyed(key, None, &[a.clone(), b.clone()]).unwrap();
+        let a = chain_append_keyed(key, None, "d1", "ingest", json!({"n": 1}))?;
+        let b = chain_append_keyed(key, Some(&a.record_digest), "d2", "ingest", json!({"n": 2}))?;
+        verify_chain_keyed(key, None, &[a.clone(), b.clone()])?;
         assert!(verify_chain_keyed(wrong, None, &[a.clone(), b.clone()]).is_err());
         // Cross-segment verification anchored at segment 1 tail digest.
-        let c = chain_append_keyed(key, Some(&b.record_digest), "d3", "ingest", json!({"n": 3}))
-            .unwrap();
-        verify_chain_keyed(key, Some(&b.record_digest), &[c]).unwrap();
+        let c = chain_append_keyed(key, Some(&b.record_digest), "d3", "ingest", json!({"n": 3}))?;
+        verify_chain_keyed(key, Some(&b.record_digest), &[c])?;
+        Ok(())
     }
 }

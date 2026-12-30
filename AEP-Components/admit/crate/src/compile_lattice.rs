@@ -185,7 +185,7 @@ fn set_has(items: &[String], needle: &str) -> bool {
     items.iter().any(|s| s == needle)
 }
 
-fn agent_partition_id(agent_id: &str) -> &str {
+pub fn agent_partition_id(agent_id: &str) -> &str {
     if agent_id.is_empty() {
         "unbound"
     } else {
@@ -193,7 +193,7 @@ fn agent_partition_id(agent_id: &str) -> &str {
     }
 }
 
-fn agent_record_key(session_id: &str, agent_id: &str, path: &str) -> String {
+pub fn agent_record_key(session_id: &str, agent_id: &str, path: &str) -> String {
     let agt = agent_partition_id(agent_id);
     if session_id.is_empty() {
         let mut k = String::from("agt|");

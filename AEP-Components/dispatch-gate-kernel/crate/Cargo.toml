@@ -1,0 +1,20 @@
+[package]
+name = "aep-dispatch-gate-kernel"
+description = "Pure zero-unsafe sealed write-ahead dispatch and CAW launch typestate kernel extracted to Lean 4 for pre-execution lattice-log trace induction proofs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "aep_dispatch_gate_kernel"
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+aep-source-check = { path = "../../source-check/crate" }
+tempfile = "3"
+
+[lints]
+workspace = true

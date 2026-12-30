@@ -49,6 +49,29 @@ jobs:
           cargo build --locked -p aep-tla-verify --bin aep-tla-verify
           ./rust/target/debug/aep-tla-verify --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/tla
 
+  lean-kernel-verify:
+    name: Lean 4 extracted kernel verification (4 boundaries, 47 theorems, 12 mutants)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: verify SHA-256 toolchain pins and Dockerfile alignment
+        run: bash AEP-Components/lean/scripts/extract-kernels.sh --check-pins
+      - name: run aep-lean-verify suite, 12-mutant battery, shell source locks and clean-room firewall
+        run: cargo test --locked -p aep-lean-verify --all-targets
+      - name: run all four extracted pure-Rust kernel test suites
+        run: cargo test --locked -p aep-admit-kernel -p aep-dispatch-gate-kernel -p gap-canon-kernel -p aep-ucb-journal-kernel -p aep-admit --all-targets
+      - name: run aep-lean-verify across all four Lean 4 boundaries and publish summary
+        run: |
+          cargo build --locked -p aep-lean-verify --bin aep-lean-verify
+          if command -v lake >/dev/null 2>&1; then
+            AEP_LEAN_PROFILE=strict ./rust/target/debug/aep-lean-verify --all --require-lake --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/lean
+          else
+            AEP_LEAN_PROFILE=warn ./rust/target/debug/aep-lean-verify --all --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/lean
+          fi
+
   live-set:
     name: aep-check and conformance
     runs-on: ubuntu-latest

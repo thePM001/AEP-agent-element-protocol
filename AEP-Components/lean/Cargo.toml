@@ -1,0 +1,24 @@
+[package]
+name = "aep-lean-verify"
+version = "0.1.0"
+edition = "2021"
+description = "Lean 4 kernel verification CLI: pinned Charon/Aeneas extraction manifest parity, zero-sorry and standard-axiom auditing plus Lake build verification"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "aep-lean-verify"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+sha2 = "0.10"
+
+[dev-dependencies]
+aep-source-check = { path = "../source-check/crate" }
+tempfile = "3"
+
+[lints]
+workspace = true

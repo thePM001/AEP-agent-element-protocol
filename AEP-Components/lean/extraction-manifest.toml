@@ -1,0 +1,74 @@
+# Apache-2.0
+# Rust-to-Lean 4 extraction provenance manifest audited by aep-lean-verify.
+
+schema_version = 1
+lean_toolchain = "leanprover/lean4:v4.38.0-rc2"
+charon_sha256 = "eee8a9cf33b29a5ea943491167450025d05529112afec10d3a838ccf05355d95"
+aeneas_sha256 = "5039f442ff240f65292db8ffa988defba39cd82ebdbc8c4be488c82816339c08"
+allowed_axioms = "propext,Quot.sound,Classical.choice"
+
+[[kernel]]
+id = "smoke-admit-kernel"
+boundary = "smoke"
+rust_source = "AEP-Components/lean/src/smoke_kernel.rs"
+rust_source_sha256 = "0cb3849d5e6c1329c73d93c653372b353b27bfd29fb36e208245c27941593a12"
+extracted_lean = "AEP-Components/lean/AepKernels/Smoke/Extracted.lean"
+extracted_lean_sha256 = "72ef0eae418503b8156df3a4489e67377f2f71de9f707e6a5dba05f913fa3cbb"
+proof_lean = "AEP-Components/lean/AepKernels/Smoke/Proofs.lean"
+proof_lean_sha256 = "fc9495ed8c328c2bdccf9e332be759e09378638e372e9012e59793a9489b8586"
+theorems = "AepKernels.Smoke.smoke_admit_total,AepKernels.Smoke.smoke_admit_commutative,AepKernels.Smoke.smoke_admit_deny_on_miss,AepKernels.Smoke.smoke_admit_closed_dominates"
+
+[[kernel]]
+id = "admit-kernel"
+boundary = "admit"
+rust_source = "AEP-Components/admit-kernel/crate/src/lib.rs"
+rust_source_sha256 = "75dd0e209cf07829fde14e63742f65a5b5b8d1d1cd147f1b551792866da592b9"
+extracted_lean = "AEP-Components/lean/Aep29/AdmitKernel/Extracted.lean"
+extracted_lean_sha256 = "8f35ebf7b3765269e71449684a5863e827b31bedfd74fb3823867e4a443b7645"
+proof_lean = "AEP-Components/lean/Aep29/AdmitKernel/Proofs.lean"
+proof_lean_sha256 = "4d115c76af4c3a5c31dffb90aceacde376105f0770a97306a5a6d9c85f1a970e"
+theorems = "Aep29.AdmitKernel.eval_admit_total,Aep29.AdmitKernel.eval_admit_perm_commutative,Aep29.AdmitKernel.eval_admit_deny_on_miss,Aep29.AdmitKernel.eval_admit_empty_denies,Aep29.AdmitKernel.eval_admit_allow_iff"
+
+[[kernel]]
+id = "dispatch-gate-kernel"
+boundary = "dispatch"
+rust_source = "AEP-Components/dispatch-gate-kernel/crate/src/lib.rs"
+rust_source_sha256 = "c40336b0ae123656765571980dafaefaced452a3c99df0f75191cf4cc1b6e9c5"
+extracted_lean = "AEP-Components/lean/Aep29/DispatchGate/Extracted.lean"
+extracted_lean_sha256 = "4529e04d13a06ad7ec41311a4bd1e4e91444b5e98097de9af9833c1aa51a24d8"
+proof_lean = "AEP-Components/lean/Aep29/DispatchGate/Proofs.lean"
+proof_lean_sha256 = "3e4cb8d5cb5f196c723077aaa48651035fdb0496c9fa1cf0c8580d4c34c70f68"
+theorems = "Aep29.DispatchGate.write_ahead_any_cap_invariant,Aep29.DispatchGate.write_ahead_dock_cap_requires_prior_commit,Aep29.DispatchGate.write_ahead_caw_cap_requires_prior_commit,Aep29.DispatchGate.deny_never_commits_or_mints,Aep29.DispatchGate.digest_mismatch_never_mints,Aep29.DispatchGate.cross_target_cap_forbidden"
+
+[[kernel]]
+id = "gap-canon-kernel"
+boundary = "gapc"
+rust_source = "AEP-Components/gap-canon-kernel/crate/src/lib.rs"
+rust_source_sha256 = "246dfcccd7c5b16bbc286f200ed768951fc40e20598b9a896676affa5f66b463"
+extracted_lean = "AEP-Components/lean/Aep29/GapCanon/Extracted.lean"
+extracted_lean_sha256 = "285b30fba986f04b60aa5e28f0805e001e507ba1e3bd640bcd7d4eff8bdeb09b"
+proof_lean = "AEP-Components/lean/Aep29/GapCanon/Proofs.lean"
+proof_lean_sha256 = "184bc3f5a8c6adb899130e52e1a29ad90d9e1cd0cd0bd9d2d9c2473a20b591cd"
+theorems = "Aep29.GapCanon.canonical_serialization_determinism,Aep29.GapCanon.canonicalize_ast_idempotent,Aep29.GapCanon.canonical_roundtrip_injectivity,Aep29.GapCanon.encode_canonical_injective,Aep29.GapCanon.compose_policies_monotonic,Aep29.GapCanon.compose_policies_allow_iff,Aep29.GapCanon.compose_policies_assoc,Aep29.GapCanon.compose_policies_comm,Aep29.GapCanon.compose_policies_idempotent,Aep29.GapCanon.canonical_serialization_perm_determinism,Aep29.GapCanon.compose_policies_canonical_bytes_comm"
+
+[[kernel]]
+id = "ucb-journal-kernel"
+boundary = "ucb-sheaf"
+rust_source = "AEP-Base-Node/AEP-Docks/ucb/journal-kernel/src/lib.rs"
+rust_source_sha256 = "f7e74ea20281e6efcda13ce5c39b70e24960236e85249713bc5fefa8e953e9bd"
+extracted_lean = "AEP-Components/lean/Aep29/UcbSheaf/UcbExtracted.lean"
+extracted_lean_sha256 = "11c95ea37e52d6d592bc88139326a74b72436606e2235e853fd5de1e5bb302a8"
+proof_lean = "AEP-Components/lean/Aep29/UcbSheaf/UcbProofs.lean"
+proof_lean_sha256 = "1e8babbbbf8dde865cdf51ef7765f2612c1cebb8b0007dd89364fd097a2a95d8"
+theorems = "Aep29.UcbSheaf.rollback_named_append_ok,Aep29.UcbSheaf.rollback_non_tail_refused,Aep29.UcbSheaf.ucb_rollback_append_restores_exact_state,Aep29.UcbSheaf.ucb_rollback_empty_refused,Aep29.UcbSheaf.ucb_rollback_preserves_valid_chain,Aep29.UcbSheaf.ucb_append_preserves_valid_chain,Aep29.UcbSheaf.ucb_prefix_recovery_always_valid,Aep29.UcbSheaf.ucb_prefix_recovery_length_bounded,Aep29.UcbSheaf.ucb_prefix_recovery_lossless_on_valid_chain,Aep29.UcbSheaf.ucb_prefix_recovery_exact_on_corrupt_tail,Aep29.UcbSheaf.ucb_rollback_batch_refuses_empty_and_multi,Aep29.UcbSheaf.ucb_prefix_recovery_idempotent"
+
+[[kernel]]
+id = "admit-sheaf-gluing"
+boundary = "ucb-sheaf"
+rust_source = "AEP-Components/admit/crate/src/sheaf_gluing.rs"
+rust_source_sha256 = "a41d79521c3242ef0a6653bf547faa6a196488588064292712404fc2b39f81d8"
+extracted_lean = "AEP-Components/lean/Aep29/UcbSheaf/SheafExtracted.lean"
+extracted_lean_sha256 = "50f03c673cb28890a6abbda379dfaa40dc2e02e1af08c95dff9a49f6a61d8be4"
+proof_lean = "AEP-Components/lean/Aep29/UcbSheaf/SheafProofs.lean"
+proof_lean_sha256 = "dbd130af1d7d4dededc731a50a6c5b04bcecb2c11cc8392a4c33c417dfd8b235"
+theorems = "Aep29.UcbSheaf.coboundary_zero_iff_stalks_eq,Aep29.UcbSheaf.sheaf_gluing_total,Aep29.UcbSheaf.sheaf_gluing_soundness,Aep29.UcbSheaf.sheaf_refusal_on_disagreeing_overlap,Aep29.UcbSheaf.sheaf_refusal_on_missing_stalk,Aep29.UcbSheaf.sheaf_refusal_on_missing_required_chart,Aep29.UcbSheaf.sheaf_refusal_on_empty_cover,Aep29.UcbSheaf.sheaf_refusal_on_cyclic_obstruction,Aep29.UcbSheaf.sheaf_refusal_on_invalid_incidence"

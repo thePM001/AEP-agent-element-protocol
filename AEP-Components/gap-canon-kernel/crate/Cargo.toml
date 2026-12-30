@@ -1,0 +1,23 @@
+# @PAD: gap-canon-kernel
+# GAP-OPEN-SOURCE is the one source of this crate. AEP holds a byte pinned copy of
+# this manifest, src and determinism tests. VERSIONING.md names the version rules.
+[package]
+name = "gap-canon-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Pure zero-unsafe typed GAP Policy AST canonicalizer, deterministic byte serializer, decoder, meet-semilattice policy composer and canonical topology helper extracted to Lean 4."
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "gap_canon_kernel"
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

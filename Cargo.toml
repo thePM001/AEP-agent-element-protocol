@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "AEP-Components/admit-kernel/crate",
+    "AEP-Components/dispatch-gate-kernel/crate",
     "AEP-Components/kernel-types/crate",
     "AEP-Components/isolation/crate",
     "AEP-Components/lattice-crypto/crate",
@@ -14,6 +16,7 @@ members = [
     "AEP-Base-Node/AEP-Agent-Control-Hub/crate",
     "AEP-Components/conformance/crate",
     "AEP-Base-Node/AEP-Docks/ucb/crate",
+    "AEP-Base-Node/AEP-Docks/ucb/journal-kernel",
     "AEP-Base-Node/AEP-Docks/ucb/perimeter-v1",
     "AEP-Base-Node/cartridge-dock",
     "AEP-Components/admit/crate",
@@ -43,6 +46,7 @@ members = [
     "AEP-Components/policy-system-admit/crate",
     "AEP-Components/scanners/crate",
     "AEP-Components/gap/crate",
+    "AEP-Components/gap-canon-kernel/crate",
     "AEP-Components/gap-schema-profile-v13/crate",
     "AEP-Components/policy-leftover-skins/crate",
     "AEP-Components/lattice-gated-fetch/crate",
@@ -63,6 +67,7 @@ members = [
     # The one source check: every crate that reads Rust source to prove a rule reads it here.
     "AEP-Components/source-check/crate",
     "AEP-Components/tla",
+    "AEP-Components/lean",
     "AEP-Components/ucm/crates/ucm-core",
     "AEP-Components/ucm/crates/ucm-receipt",
     "AEP-Components/ucm/crates/ucm-lookup",

@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use aep_caw_policy::classify::{Classifier, DenyEvent, Observation};
 use aep_caw_policy::plan::{MountMode, SandboxPlan};
+use aep_dispatch_gate_kernel::CawLaunchCap;
 use rustix::net::{connect, socket, AddressFamily, SocketAddrUnix, SocketType};
 use serde_json::json;
 
@@ -472,8 +473,16 @@ struct TraceResult {
     complete: bool,
 }
 
-/// Runs one command in one sandbox.
-pub fn run(plan: &SandboxPlan, input: &RunInput<'_>) -> Result<RunOutcome, RunError> {
+/// Runs one command in one sandbox strictly under a sealed [`CawLaunchCap`] minted
+/// after durable start-event commit in the session audit log.
+pub fn run(
+    plan: &SandboxPlan,
+    input: &RunInput<'_>,
+    launch_cap: CawLaunchCap,
+) -> Result<RunOutcome, RunError> {
+    launch_cap
+        .verify_plan_digest(&plan.digest)
+        .map_err(|err| RunError::Refused(err.to_string()))?;
     // runsc is proven here in its mode without root only. Started by root it
     // takes another path: it leaves a mount of its own behind on the host and the
     // sandbox user owns every file it touches as root.

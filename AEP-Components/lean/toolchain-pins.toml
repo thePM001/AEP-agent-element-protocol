@@ -1,0 +1,25 @@
+# Apache-2.0
+# SHA-256 pinned upstream toolchain artifacts for deterministic Rust-to-Lean 4
+# kernel extraction (Lean 4, Charon, Aeneas and prebuilt Aeneas Lean runtime).
+
+schema_version = 1
+
+[lean]
+toolchain = "leanprover/lean4:v4.38.0-rc2"
+release_tag = "v4.38.0-rc2"
+linux_x86_64_url = "https://github.com/leanprover/lean4/releases/download/v4.38.0-rc2/lean-4.38.0-rc2-linux.tar.zst"
+linux_x86_64_sha256 = "b812fbdacc61221f732a61f451e5a67a334e271a634272d4fca2f537a2e4f84a"
+
+[charon]
+release_tag = "nightly-2026.12.30"
+commit = "ac765a197d9a88336cc8ffb5d79782616d236996"
+linux_x86_64_url = "https://github.com/AeneasVerif/charon/releases/download/nightly-2026.12.30/charon-linux-x86_64.tar.gz"
+linux_x86_64_sha256 = "eee8a9cf33b29a5ea943491167450025d05529112afec10d3a838ccf05355d95"
+
+[aeneas]
+release_tag = "nightly-2026.12.30-f06cd91"
+commit = "f06cd91e15348b9f52dd41a932ba96f5c3cfbb95"
+linux_x86_64_url = "https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.30-f06cd91/aeneas-linux-x86_64.tar.gz"
+linux_x86_64_sha256 = "5039f442ff240f65292db8ffa988defba39cd82ebdbc8c4be488c82816339c08"
+lean_lib_linux_x86_64_url = "https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.30-f06cd91/lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz"
+lean_lib_linux_x86_64_sha256 = "d49f859f56133624efe90944eeacd82cff5f2468060b8ff6caa1a5d7ff725002"

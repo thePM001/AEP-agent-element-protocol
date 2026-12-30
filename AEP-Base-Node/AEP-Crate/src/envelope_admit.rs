@@ -12,6 +12,7 @@
 use crate::BaseNodeError;
 use aep_admit::AdmitWall;
 use aep_admit_live_dock::{LiveDockContext, MemoryView, PureWallTrace};
+use aep_dispatch_gate_kernel::{AdmittedFrame, CommitReceipt, DockDispatchCap};
 use aep_evaluation_chain::{project_from_admit, MeetResult};
 use aep_live_entry::{LiveEntry, ProcessOut};
 use aep_one_live_evaluation::attach_live_walls_in_view;
@@ -241,6 +242,88 @@ pub fn admit_sealed_payload_report_in_view(
         );
     }
     (verdict, Some(trace))
+}
+
+/// Admit, commit durable lattice-log evidence with a sealed [`AdmittedFrame`], mint a
+/// linear [`DockDispatchCap`] and only then run Apply in the view of a memory.
+///
+/// Enforces the verified `aep-dispatch-gate-kernel` write-ahead progression so no
+/// Base Node dock dispatch or bound outbound request starts without a committed receipt
+/// matching `(event_id, payload_digest)`.
+pub fn admit_sealed_payload_report_with_cap<F>(
+    live: &mut LiveEntry,
+    plaintext: &[u8],
+    payload_digest: &str,
+    dock: &LiveDockContext,
+    commit_ledger: F,
+    view: &MemoryView<'_>,
+) -> (Result<DockDispatchCap, DenyReport>, Option<PureWallTrace>)
+where
+    F: FnOnce(&AdmittedFrame) -> Result<CommitReceipt, AdmitWall>,
+{
+    let value: Value = match serde_json::from_slice(plaintext) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                Err(DenyReport::from_error_and_closed(
+                    "Admit collect-all walls then Apply: plaintext is not JSON",
+                    &[ClosedWall::with_class(
+                        "payload.json",
+                        "plaintext is not JSON",
+                        CLASS_STRUCTURAL,
+                    )],
+                )),
+                None,
+            );
+        }
+    };
+    let action_path = value
+        .get("action_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if action_path.is_empty() {
+        return (
+            Err(DenyReport::from_error_and_closed(
+                "Admit collect-all walls then Apply: missing action_path",
+                &[ClosedWall::with_class(
+                    "action.path",
+                    "missing action_path",
+                    CLASS_STRUCTURAL,
+                )],
+            )),
+            None,
+        );
+    }
+    let trace = attach_live_walls_in_view(live, &value, dock, view);
+    let cap_res = match live.process_event_with_dispatch_cap(value, payload_digest, commit_ledger) {
+        Ok((_ev, cap)) => Ok(cap),
+        Err(r) => {
+            let closed: Vec<ClosedWall> = r
+                .closed
+                .iter()
+                .map(|w| {
+                    ClosedWall::with_class(
+                        w.id.clone(),
+                        w.reason.clone(),
+                        classify_wall(&w.id, &w.reason),
+                    )
+                })
+                .collect();
+            Err(DenyReport::from_error_and_closed(&r.error, &closed))
+        }
+    };
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        let verdict_unit = cap_res.as_ref().map(|_| ()).map_err(Clone::clone);
+        let chain = derive_evaluation_chain_from_verdict(&verdict_unit);
+        tracing::debug!(
+            allow = chain.allow,
+            closed_steps = chain.closed.len(),
+            ledger_rows = chain.ledger.len(),
+            "derived 15-row evaluation-chain projection"
+        );
+    }
+    (cap_res, Some(trace))
 }
 
 /// Admit, then the record step, then Apply, without a memory.
@@ -661,5 +744,42 @@ mod tests {
         );
         let late = ["ProcessOut::Event(_) =>", "{ if action_path.is_empty() }"].concat();
         assert!(!src.production().contains(&late));
+    }
+
+    #[test]
+    fn dispatch_cap_entry_rejects_mismatched_commit_and_mints_on_match() {
+        let mut le = LiveEntry::from_yaml(yaml()).expect("yaml");
+        le.set_clock_ms(1_000_000);
+        le.register_scene("scene-a").expect("register scene");
+        let body = br#"{"type":"PING","action_path":"root:ping","agent_id":"agent-a","payload":{"ok":true},"timestamp":1000000,"target_id":"scene-a","_sequenceNumber":1}"#;
+        let dock = LiveDockContext::unit_open();
+        let (bad_res, _) = admit_sealed_payload_report_with_cap(
+            &mut le,
+            body,
+            "sha256:frame-1",
+            &dock,
+            |_admitted| Ok(CommitReceipt::new(5, "sha256:tampered", 5)),
+            &MemoryView::without_memory(),
+        );
+        assert!(bad_res.is_err());
+
+        let (ok_res, _) = admit_sealed_payload_report_with_cap(
+            &mut le,
+            body,
+            "sha256:frame-1",
+            &dock,
+            |admitted| {
+                assert!(admitted.is_allowed());
+                Ok(CommitReceipt::new(
+                    9,
+                    admitted.payload_digest().to_string(),
+                    9,
+                ))
+            },
+            &MemoryView::without_memory(),
+        );
+        let cap = ok_res.expect("matching receipt mints DockDispatchCap");
+        assert_eq!(cap.event_id(), 9);
+        assert_eq!(cap.payload_digest(), "sha256:frame-1");
     }
 }

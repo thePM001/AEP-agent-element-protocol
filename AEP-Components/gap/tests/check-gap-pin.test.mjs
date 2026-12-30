@@ -225,6 +225,23 @@ describe("checkPin", () => {
     const root = tempDir();
     expect(() => checkPin(root)).toThrow();
   });
+
+  it("reports stray sources and version drift for gap-canon-kernel", () => {
+    const { root } = fakeTree();
+    const canonSrc = "AEP-Components/gap-canon-kernel/crate/src";
+    const canonManifest = "AEP-Components/gap-canon-kernel/crate/Cargo.toml";
+    put(root, `${canonSrc}/stray.rs`, "pub fn stray() {}\n");
+    put(root, canonManifest, '[package]\nname = "gap-canon-kernel"\nversion = "9.9.9"\n');
+    put(
+      root,
+      "AEP-Components/gap/gap-versions.toml",
+      'aep = "2.9.0"\nlive_schema = "1.3"\ngap-schema-profile-v13 = "0.2.1"\ngap-canon-kernel = "0.1.0"\n',
+    );
+    expect(checkPin(root).sort()).toEqual([
+      `byte check: ${canonSrc}/stray.rs is not a pinned GAP file`,
+      "version check: GAP names gap-canon-kernel 0.1.0, the pinned crate is 9.9.9",
+    ]);
+  });
 });
 
 describe("repin", () => {

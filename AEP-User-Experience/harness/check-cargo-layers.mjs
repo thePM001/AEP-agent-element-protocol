@@ -33,6 +33,8 @@ export const MAX_PROD_RUST_LINES = 1000;
  */
 export const CRATE_LAYERS = {
   // Layer 0: leaf primitives and standalone tools
+  'aep-admit-kernel': 0,
+  'aep-dispatch-gate-kernel': 0,
   'aep-cartridge-dock': 0,
   'aep-runspace-sdk': 0,
   'aep-wasm-sandbox': 0,
@@ -50,9 +52,12 @@ export const CRATE_LAYERS = {
   'aep-scanners': 0,
   'aep-source-check': 0,
   'aep-tla-verify': 0,
+  'aep-lean-verify': 0,
+  'aep-ucb-journal-kernel': 0,
   'aep-ucm-core': 0,
   'aep-vgraph-ir': 0,
   'aep-workspaces': 0,
+  'gap-canon-kernel': 0,
   'gap-schema-profile-v13': 0,
 
   // Layer 1: core protocol components and walls

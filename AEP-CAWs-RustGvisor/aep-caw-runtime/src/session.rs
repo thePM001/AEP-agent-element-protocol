@@ -29,6 +29,10 @@ use aep_caw_egress::{EgressEvent, EgressProxy, ProxyConfig};
 use aep_caw_policy::canonical::{canonical_json, digest_without_field};
 use aep_caw_policy::plan::{compile, plan_digest, PlanProgram, SandboxPlan, Variables};
 use aep_caw_policy::record::parse_record;
+use aep_dispatch_gate_kernel::{
+    admit_frame, commit_lattice_evidence, mint_caw_launch_cap, propose_frame, CommitReceipt,
+    DispatchTarget,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
@@ -575,12 +579,19 @@ pub fn exec(
 
     let mut audit = AuditLog::open(&dir.join("audit.log"))?;
     let command_id = format!("c{}", audit.len() + 1);
+    let proposed = propose_frame(
+        session.plan.digest.clone(),
+        format!("{session_id}:{command_id}"),
+        DispatchTarget::Caw,
+    )
+    .map_err(|err| SessionError::KernelDockSilent(err.to_string()))?;
     let request = GateRequest {
         session_id,
         plan_digest: &session.plan.digest,
         args,
     };
     if let Err(reason) = gate.admit(&request) {
+        let _ = admit_frame(proposed, false);
         // The refusal is recorded when the log takes it. It is returned either way.
         let _ = audit.append(
             now_unix_ms(),
@@ -595,6 +606,8 @@ pub fn exec(
         );
         return Err(SessionError::KernelDockSilent(reason));
     }
+    let admitted = admit_frame(proposed, true)
+        .map_err(|err| SessionError::KernelDockSilent(err.to_string()))?;
     audit.append(
         now_unix_ms(),
         &json!({
@@ -607,6 +620,12 @@ pub fn exec(
             "runsc_sha512": pinned_runsc_sha512(),
         }),
     )?;
+    let start_seq = audit.len();
+    let receipt = CommitReceipt::new(start_seq, session.plan.digest.clone(), start_seq);
+    let evidence = commit_lattice_evidence(admitted, &receipt)
+        .map_err(|err| SessionError::KernelDockSilent(err.to_string()))?;
+    let launch_cap = mint_caw_launch_cap(evidence, start_seq, &session.plan.digest)
+        .map_err(|err| SessionError::KernelDockSilent(err.to_string()))?;
 
     let work = dir.join("commands").join(&command_id);
     private_dir(&work)?;
@@ -685,6 +704,7 @@ pub fn exec(
             time_limit,
             on_started: Some(&seal),
         },
+        launch_cap,
     );
     drop(runsc_file);
     let mut audit = audit.into_inner();

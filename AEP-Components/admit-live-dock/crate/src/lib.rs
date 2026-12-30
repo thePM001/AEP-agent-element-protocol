@@ -14,7 +14,9 @@ use aep_admit_writing_walls::compile_writing_walls;
 use aep_covenant::{compile_covenant_walls, CovenantContext, CovenantSpec};
 use aep_envelope_walls::compile_live_lattice_walls;
 use aep_live_entry::LiveEntry;
-use aep_policy_system_admit::{compile_policy_system_walls, PolicySystemCompileInput};
+use aep_policy_system_admit::{
+    collect_strings, compile_policy_system_walls, PolicySystemCompileInput,
+};
 use aep_scanners::rule_table_loaded as scanners_rule_table_loaded;
 use serde_json::Value;
 use std::fs;
@@ -30,9 +32,11 @@ pub const PRODUCT_WALL_CRATES: &[&str] = &[
     "aep-envelope-walls",
     "aep-policy-system-admit",
     "aep-scanners",
+    "aep-admit-kernel",
 ];
 
 pub const LIVE_PATH_CRATES: &[&str] = &[
+    "aep-admit-kernel",
     "aep-admit",
     "aep-admit-writing-walls",
     "aep-admit-channel-order-walls",
@@ -278,24 +282,6 @@ fn deny_prefix(reasons: &[String]) -> String {
     s
 }
 
-fn collect_strings(v: &Value, out: &mut Vec<String>) {
-    match v {
-        Value::String(s) => out.push(s.clone()),
-        Value::Array(a) => {
-            for x in a {
-                collect_strings(x, out);
-            }
-        }
-        Value::Object(m) => {
-            for (k, x) in m {
-                out.push(k.clone());
-                collect_strings(x, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn payload_empty(v: &Value) -> bool {
     match v.get("payload") {
         None => true,
@@ -523,95 +509,67 @@ pub fn live_collect_all(
     }
 }
 
-fn quoted_strings(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            i = i.saturating_add(1);
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'"' {
-                i = i.saturating_add(1);
+struct CargoManifestView {
+    package: String,
+    aep_deps: Vec<String>,
+    members: Vec<String>,
+}
+
+impl CargoManifestView {
+    fn parse(raw: &str) -> Self {
+        let mut package = String::new();
+        let mut aep_deps = Vec::new();
+        let mut members = Vec::new();
+        let mut section = "";
+        let mut in_members = false;
+
+        for raw_line in raw.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
             }
-            if i <= bytes.len() && start <= i {
-                if let Ok(s) = std::str::from_utf8(&bytes[start..i]) {
-                    if !s.is_empty() {
-                        out.push(s.to_string());
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line;
+                in_members = false;
+                continue;
+            }
+            if section == "[package]" && package.is_empty() {
+                if let Some((k, v)) = line.split_once('=') {
+                    if k.trim() == "name" {
+                        if let Some(q) = v.split('"').nth(1) {
+                            package = q.to_string();
+                        }
+                    }
+                }
+            } else if section == "[dependencies]" || section == "[dev-dependencies]" {
+                if let Some((k, _)) = line.split_once('=') {
+                    let dep = k.trim();
+                    if dep.starts_with("aep-") {
+                        aep_deps.push(dep.to_string());
                     }
                 }
             }
-            i = i.saturating_add(1);
-        } else {
-            i = i.saturating_add(1);
-        }
-    }
-    out
-}
-
-fn package_name(cargo: &str) -> String {
-    let mut in_pkg = false;
-    for line in cargo.lines() {
-        let t = line.trim();
-        if t == "[package]" {
-            in_pkg = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_pkg = false;
-            continue;
-        }
-        if in_pkg && t.starts_with("name") {
-            if let Some(q) = t.split('"').nth(1) {
-                return q.to_string();
+            if line.starts_with("members") && line.contains('[') {
+                in_members = true;
+            }
+            if in_members {
+                for item in line.split('"').skip(1).step_by(2) {
+                    if !item.is_empty() && item.contains('/') {
+                        members.push(item.to_string());
+                    }
+                }
+                if line.contains(']') {
+                    in_members = false;
+                }
             }
         }
-    }
-    String::new()
-}
 
-fn dep_names(cargo: &str) -> Vec<String> {
-    let mut in_deps = false;
-    let mut out = Vec::new();
-    for line in cargo.lines() {
-        let t = line.trim();
-        if t == "[dependencies]" || t == "[dev-dependencies]" {
-            in_deps = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_deps = false;
-            continue;
-        }
-        if !in_deps || t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        if let Some((k, _)) = t.split_once('=') {
-            let name = k.trim();
-            if name.starts_with("aep-") {
-                out.push(name.to_string());
-            }
+        Self {
+            package,
+            aep_deps,
+            members,
         }
     }
-    out
-}
-
-fn workspace_members(cargo: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_members = false;
-    for line in cargo.lines() {
-        let t = line.trim();
-        if t.starts_with("members") && t.contains('[') {
-            in_members = true;
-        }
-        if in_members {
-            out.extend(quoted_strings(t).into_iter().filter(|s| s.contains('/')));
-            if t.contains(']') {
-                in_members = false;
-            }
-        }
-    }
-    out
 }
 
 fn set_has(items: &[String], needle: &str) -> bool {
@@ -663,13 +621,13 @@ pub fn live_path_wall_gate(root: &Path) -> Result<String, String> {
     if ws.is_empty() {
         return Err(String::from("workspace Cargo.toml missing"));
     }
-    let members = workspace_members(&ws);
+    let ws_view = CargoManifestView::parse(&ws);
     let mut member_names: Vec<String> = Vec::new();
-    for rel in &members {
+    for rel in &ws_view.members {
         let cargo = root.join(rel).join("Cargo.toml");
-        let name = package_name(&read_text(&cargo));
-        if !name.is_empty() {
-            member_names.push(name);
+        let pkg = CargoManifestView::parse(&read_text(&cargo)).package;
+        if !pkg.is_empty() {
+            member_names.push(pkg);
         }
     }
     // Every Admit crate of the workspace is a wall, a CI crate or the live dock. Any other
@@ -684,12 +642,17 @@ pub fn live_path_wall_gate(root: &Path) -> Result<String, String> {
             return Err(msg);
         }
     }
-    let live_dock_cargo = read_text(&root.join("AEP-Components/admit-live-dock/crate/Cargo.toml"));
-    let live_dock_deps = dep_names(&live_dock_cargo);
-    let base_deps = dep_names(&read_text(&root.join("AEP-Base-Node/AEP-Crate/Cargo.toml")));
-    let live_entry_deps = dep_names(&read_text(
+    let live_dock_deps = CargoManifestView::parse(&read_text(
+        &root.join("AEP-Components/admit-live-dock/crate/Cargo.toml"),
+    ))
+    .aep_deps;
+    let base_deps =
+        CargoManifestView::parse(&read_text(&root.join("AEP-Base-Node/AEP-Crate/Cargo.toml")))
+            .aep_deps;
+    let live_entry_deps = CargoManifestView::parse(&read_text(
         &root.join("AEP-Components/live-entry/crate/Cargo.toml"),
-    ));
+    ))
+    .aep_deps;
     let mut union = live_dock_deps.clone();
     union.extend(base_deps);
     union.extend(live_entry_deps);
@@ -716,7 +679,9 @@ pub fn live_path_wall_gate(root: &Path) -> Result<String, String> {
             return Err(msg);
         }
     }
-    let base_cargo = dep_names(&read_text(&root.join("AEP-Base-Node/AEP-Crate/Cargo.toml")));
+    let base_cargo =
+        CargoManifestView::parse(&read_text(&root.join("AEP-Base-Node/AEP-Crate/Cargo.toml")))
+            .aep_deps;
     if !set_has(&base_cargo, "aep-admit-live-dock") {
         return Err(String::from("aep-base-node missing aep-admit-live-dock"));
     }

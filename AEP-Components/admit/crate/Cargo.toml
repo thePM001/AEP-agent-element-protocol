@@ -15,6 +15,7 @@ name = "aep-writing-rules-manifest"
 path = "src/bin/aep-writing-rules-manifest.rs"
 
 [dependencies]
+aep-admit-kernel = { path = "../../admit-kernel/crate" }
 aep-kernel-types = { path = "../../kernel-types/crate" }
 aep-wall-set-backpressure = { path = "../../wall-set-backpressure/crate" }
 

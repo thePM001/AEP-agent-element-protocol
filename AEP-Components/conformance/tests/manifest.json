@@ -187,7 +187,7 @@
    "name": "UCB hardened airlock perimeter, egress header/body isolation, delegate schema/grader, strict provenance, DID/mTLS, collect-all W^X confinement and keyed journal/replay",
    "runner": "rust",
    "crate": "aep-ucb",
-   "cargo_test": "-p aep-ucb -p aep-ucb-perimeter-v1"
+   "cargo_test": "-p aep-ucb -p aep-ucb-perimeter-v1 -p aep-ucb-journal-kernel"
   },
   {
    "id": "CC-39",
@@ -195,6 +195,13 @@
    "runner": "rust",
    "crate": "aep-dock-transport",
    "cargo_test": "-p aep-dock-transport"
+  },
+  {
+   "id": "CC-40",
+   "name": "Lean 4 extracted-kernel anti-drift verifier, 12-mutant sabotaged-extraction battery, shell-to-kernel source locks and clean-room IP firewall",
+   "runner": "rust",
+   "crate": "aep-lean-verify",
+   "cargo_test": "-p aep-lean-verify --all-targets"
   }
  ],
  "planned": [

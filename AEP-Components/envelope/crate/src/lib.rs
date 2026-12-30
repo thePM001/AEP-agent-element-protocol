@@ -10,12 +10,12 @@
 //! Wall_forecast uses live anomaly_score only and closes on non-finite or negative values.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 mod lattice_yaml;
 mod seq_walls;
 pub use aep_admit::{
-    agent_has_permission, agent_permission, AdmitWall, AgentPermission, ClosedWall, DenyReport,
-    Pulse, DENY_NO_PERMISSION, PULSE_MS,
+    agent_has_permission, agent_partition_id, agent_permission, agent_record_key, AdmitWall,
+    AgentPermission, ClosedWall, DenyReport, Pulse, DENY_NO_PERMISSION, PULSE_MS,
 };
 pub use lattice_yaml::{
     apply_admit, closed_reasons, is_gap_lattice_path, lattice_document_from_gap, load_lattice_file,
@@ -29,24 +29,12 @@ pub use seq_walls::causal_seq_key;
 pub use aep_kernel_types::{AdmitResult, Envelope};
 pub type EnvelopeAction = aep_kernel_types::Envelope;
 
-/// Canonical 15 core wall identifiers of the Unified Validation Envelope (sorted).
-pub const CORE_WALL_IDS: [&str; 15] = [
-    "causal.sequence",
-    "channel.dock",
-    "covenant.tools",
-    "dag.membership",
-    "dag.parents",
-    "forecast.anomaly",
-    "gap.agent_permission",
-    "gap.writing",
-    "rate.session",
-    "rego.forbidden_seq",
-    "rego.output_ceiling",
-    "rego.restricted",
-    "scanner.bundle",
-    "scene.membership",
-    "time.authority",
-];
+/// Canonical 15 core wall identifiers of the Unified Validation Envelope (sorted),
+/// re-exported from the pure extracted `aep-admit-kernel` crate.
+pub use aep_admit_kernel::{
+    eval_admit, AdmitVerdict, ClosedCoreWall, CoreAdmitDecision, WallId, WallOutcome, WallReading,
+    CORE_WALL_COUNT, CORE_WALL_IDS,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Snapshot {
@@ -216,39 +204,12 @@ pub fn is_system_path(snap: &Snapshot, path: &str) -> bool {
     }
 }
 
-pub fn agent_partition_id(agent_id: &str) -> &str {
-    if agent_id.is_empty() {
-        "unbound"
-    } else {
-        agent_id
-    }
-}
-
 pub fn system_record_key(session_id: &str, path: &str) -> String {
     if session_id.is_empty() {
         path.to_string()
     } else {
         let mut k = String::from("ses|");
         k.push_str(session_id);
-        k.push('|');
-        k.push_str(path);
-        k
-    }
-}
-
-pub fn agent_record_key(session_id: &str, agent_id: &str, path: &str) -> String {
-    let agt = agent_partition_id(agent_id);
-    if session_id.is_empty() {
-        let mut k = String::from("agt|");
-        k.push_str(agt);
-        k.push('|');
-        k.push_str(path);
-        k
-    } else {
-        let mut k = String::from("ses|");
-        k.push_str(session_id);
-        k.push_str("|agt|");
-        k.push_str(agt);
         k.push('|');
         k.push_str(path);
         k
@@ -279,23 +240,26 @@ pub fn record_satisfied(snap: &mut Snapshot, path: &str, agent_id: &str) {
 }
 
 pub fn parent_is_satisfied(snap: &Snapshot, parent: &str, agent_id: &str) -> bool {
-    if is_system_path(snap, parent) {
-        let k = system_record_key(&snap.session_id, parent);
-        if snap.satisfied_actions.contains(&k) {
-            return true;
-        }
-        snap.satisfied_actions.contains(parent)
-    } else {
-        let k = agent_record_key(&snap.session_id, agent_id, parent);
-        snap.satisfied_actions.contains(&k)
-    }
+    snap.is_parent_satisfied(parent, agent_id)
 }
 
 pub fn action_is_satisfied(snap: &Snapshot, path: &str, agent_id: &str) -> bool {
-    parent_is_satisfied(snap, path, agent_id)
+    snap.is_parent_satisfied(path, agent_id)
 }
 
 impl Snapshot {
+    /// True when `parent` is already recorded as satisfied for `(session_id, agent_id)`.
+    #[must_use]
+    pub fn is_parent_satisfied(&self, parent: &str, agent_id: &str) -> bool {
+        if is_system_path(self, parent) {
+            let scoped = system_record_key(&self.session_id, parent);
+            self.satisfied_actions.contains(&scoped) || self.satisfied_actions.contains(parent)
+        } else {
+            let scoped = agent_record_key(&self.session_id, agent_id, parent);
+            self.satisfied_actions.contains(&scoped)
+        }
+    }
+
     /// Current per-beat event rate for `agent_id` in this snapshot's session.
     /// Falls back to legacy `event_rate` only when `event_rate_by_agent` has no entries.
     pub fn agent_event_rate(&self, agent_id: &str) -> u32 {
@@ -349,46 +313,46 @@ pub fn admit(action: &EnvelopeAction, snap: &Snapshot) -> AdmitResult {
 }
 
 /// The one live admit closer for the Unified Validation Envelope.
-/// Evaluates all 15 core walls plus extra walls in one collect-all pass.
-/// Extra walls preserve their original family (falling back to "dock" only when empty).
-/// Colliding wall IDs merge with DENY-on-miss conjunction (closed always overrides open).
+/// Evaluates all 15 core walls plus extra walls in one collect-all pass by
+/// delegating 15-wall meet aggregation and canonical sorted reason merging to
+/// `aep-admit-kernel`. Extra walls preserve their original family (falling back
+/// to "dock" only when empty) and colliding wall IDs merge with DENY-on-miss
+/// conjunction and canonical lexicographically sorted deduplicated reasons.
 pub fn admit_with_extra(
     action: &EnvelopeAction,
     snap: &Snapshot,
     extra: Vec<AdmitWall>,
 ) -> AdmitResult {
-    let core = all_walls(action, snap);
-    let mut by_id: BTreeMap<String, AdmitWall> = BTreeMap::new();
-    for w in core {
-        by_id.insert(w.id.clone(), w);
-    }
-    for mut w in extra {
-        if w.family.is_empty() {
-            w.family = String::from("dock");
-        }
-        match by_id.get_mut(&w.id) {
-            Some(existing) => {
-                if w.closed {
-                    if existing.closed {
-                        if !w.reason.is_empty() && !existing.reason.contains(&w.reason) {
-                            if !existing.reason.is_empty() {
-                                existing.reason.push_str("; ");
-                            }
-                            existing.reason.push_str(&w.reason);
-                        }
-                    } else {
-                        existing.closed = true;
-                        existing.reason = w.reason;
-                    }
-                }
-            }
-            None => {
-                by_id.insert(w.id.clone(), w);
-            }
-        }
-    }
-    let walls: Vec<AdmitWall> = by_id.into_values().collect();
-    AdmitResult::from_walls(&walls)
+    let core_entries: Vec<aep_admit_kernel::WallEntry> = all_walls(action, snap)
+        .into_iter()
+        .map(|w| aep_admit_kernel::WallEntry::new(w.id, w.family, w.closed, w.reason))
+        .collect();
+    let extra_entries: Vec<aep_admit_kernel::WallEntry> = extra
+        .into_iter()
+        .map(|w| aep_admit_kernel::WallEntry::new(w.id, w.family, w.closed, w.reason))
+        .collect();
+    let outcome = aep_admit_kernel::evaluate_envelope_meet(&core_entries, &extra_entries);
+    let closed = outcome
+        .closed
+        .into_iter()
+        .map(|w| AdmitWall {
+            id: w.id,
+            family: w.family,
+            closed: w.closed,
+            reason: w.reason,
+        })
+        .collect();
+    let open = outcome
+        .open
+        .into_iter()
+        .map(|w| AdmitWall {
+            id: w.id,
+            family: w.family,
+            closed: w.closed,
+            reason: w.reason,
+        })
+        .collect();
+    AdmitResult::new(closed, open)
 }
 
 pub fn plan_apply(result: &AdmitResult, _snap: &Snapshot) -> ApplyPlan {
@@ -411,8 +375,8 @@ pub fn apply(snap: &mut Snapshot, plan: &ApplyPlan) {
     }
 }
 
-fn wall(id: &str, family: &str, open: bool, reason: &str) -> AdmitWall {
-    AdmitWall::verdict(id, family, open, reason)
+fn core_wall(id: WallId, open: bool, reason: &str) -> AdmitWall {
+    AdmitWall::verdict(id.as_str(), id.family(), open, reason)
 }
 
 /// dest_dock may bind from the opened frame docking port when the event field is empty.
@@ -445,19 +409,17 @@ fn all_walls(action: &EnvelopeAction, snap: &Snapshot) -> Vec<AdmitWall> {
 
 fn wall_dag(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if snap.lattice_nodes.is_empty() {
-        return wall(
-            "dag.membership",
-            "dag",
+        return core_wall(
+            WallId::DagMembership,
             false,
             "empty lattice closes membership",
         );
     }
     if snap.lattice_nodes.contains_key(&action.action_path) {
-        wall("dag.membership", "dag", true, "node exists")
+        core_wall(WallId::DagMembership, true, "node exists")
     } else {
-        wall(
-            "dag.membership",
-            "dag",
+        core_wall(
+            WallId::DagMembership,
             false,
             &format!("unknown action_path {}", action.action_path),
         )
@@ -466,20 +428,19 @@ fn wall_dag(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
 
 fn wall_parents(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     let Some(node) = snap.lattice_nodes.get(&action.action_path) else {
-        return wall("dag.parents", "dag", true, "membership wall covers miss");
+        return core_wall(WallId::DagParents, true, "membership wall covers miss");
     };
     let missing: Vec<&str> = node
         .parents
         .iter()
-        .filter(|p| !parent_is_satisfied(snap, p, &action.agent_id))
+        .filter(|p| !snap.is_parent_satisfied(p, &action.agent_id))
         .map(|s| s.as_str())
         .collect();
     if missing.is_empty() {
-        wall("dag.parents", "dag", true, "parents satisfied")
+        core_wall(WallId::DagParents, true, "parents satisfied")
     } else {
-        wall(
-            "dag.parents",
-            "dag",
+        core_wall(
+            WallId::DagParents,
             false,
             &format!("missing parents {}", missing.join(",")),
         )
@@ -488,25 +449,22 @@ fn wall_parents(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
 
 fn wall_agent_permission(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if snap.lattice_nodes.is_empty() {
-        return wall(
-            "gap.agent_permission",
-            "gap",
+        return core_wall(
+            WallId::GapAgentPermission,
             false,
             "empty lattice closes agent_permission",
         );
     }
     let Some(node) = snap.lattice_nodes.get(&action.action_path) else {
-        return wall(
-            "gap.agent_permission",
-            "gap",
+        return core_wall(
+            WallId::GapAgentPermission,
             true,
             "membership wall covers miss",
         );
     };
     if node.agent_permission.is_empty() {
-        return wall(
-            "gap.agent_permission",
-            "gap",
+        return core_wall(
+            WallId::GapAgentPermission,
             false,
             "this agent does not have permission for this action",
         );
@@ -521,16 +479,10 @@ fn wall_agent_permission(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall 
         }
     });
     if allowed {
-        wall(
-            "gap.agent_permission",
-            "gap",
-            true,
-            "agent permission listed",
-        )
+        core_wall(WallId::GapAgentPermission, true, "agent permission listed")
     } else {
-        wall(
-            "gap.agent_permission",
-            "gap",
+        core_wall(
+            WallId::GapAgentPermission,
             false,
             "this agent does not have permission for this action",
         )
@@ -562,7 +514,7 @@ fn without_ucm_receipts<'a>(
 
 fn wall_gap(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if !snap.gap_scan_payload {
-        return wall("gap.writing", "gap", true, "gap scan off");
+        return core_wall(WallId::GapWriting, true, "gap scan off");
     }
     let mut texts = Vec::new();
     let payload_view = without_ucm_receipts(&action.payload, snap.trusted_ucm_receipts);
@@ -579,14 +531,13 @@ fn wall_gap(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     }
     if !all_closed.is_empty() {
         let joined: Vec<String> = all_closed.into_iter().collect();
-        return wall(
-            "gap.writing",
-            "gap",
+        return core_wall(
+            WallId::GapWriting,
             false,
             &format!("writing wall closed in payload: {}", joined.join(",")),
         );
     }
-    wall("gap.writing", "gap", true, "writing ok")
+    core_wall(WallId::GapWriting, true, "writing ok")
 }
 
 fn collect_strings(v: &serde_json::Value, out: &mut Vec<String>) {
@@ -609,22 +560,20 @@ fn collect_strings(v: &serde_json::Value, out: &mut Vec<String>) {
 
 fn wall_scene(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if action.scene_id.is_empty() {
-        return wall("scene.membership", "scene", false, "no scene bound");
+        return core_wall(WallId::SceneMembership, false, "no scene bound");
     }
     if snap.proven_scene_ids.is_empty() {
-        return wall(
-            "scene.membership",
-            "scene",
+        return core_wall(
+            WallId::SceneMembership,
             false,
             "empty proven scene set closes membership",
         );
     }
     if snap.proven_scene_ids.contains(&action.scene_id) {
-        wall("scene.membership", "scene", true, "scene proven")
+        core_wall(WallId::SceneMembership, true, "scene proven")
     } else {
-        wall(
-            "scene.membership",
-            "scene",
+        core_wall(
+            WallId::SceneMembership,
             false,
             &format!("scene {} not proven", action.scene_id),
         )
@@ -633,13 +582,13 @@ fn wall_scene(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
 
 fn wall_time(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if action.agent_ts_ms == 0 || snap.bridge_ts_ms == 0 {
-        return wall("time.authority", "time", false, "no timestamps");
+        return core_wall(WallId::TimeAuthority, false, "no timestamps");
     }
     if action.agent_ts_ms < 0 || snap.bridge_ts_ms < 0 {
-        return wall("time.authority", "time", false, "negative timestamps");
+        return core_wall(WallId::TimeAuthority, false, "negative timestamps");
     }
     if snap.max_drift_ms < 0 || snap.max_age_ms < 0 || snap.max_future_ms < 0 {
-        return wall("time.authority", "time", false, "negative temporal bound");
+        return core_wall(WallId::TimeAuthority, false, "negative temporal bound");
     }
     let mut reasons = Vec::new();
     let drift = action
@@ -657,29 +606,27 @@ fn wall_time(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
         reasons.push(String::from("future stamp"));
     }
     if !reasons.is_empty() {
-        return wall("time.authority", "time", false, &reasons.join("; "));
+        return core_wall(WallId::TimeAuthority, false, &reasons.join("; "));
     }
-    wall("time.authority", "time", true, "time ok")
+    core_wall(WallId::TimeAuthority, true, "time ok")
 }
 
 fn wall_channel(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if action.dest_dock.is_empty() {
-        return wall("channel.dock", "channel", false, "no dock bound");
+        return core_wall(WallId::ChannelDock, false, "no dock bound");
     }
     if snap.allowed_docks.is_empty() {
-        return wall(
-            "channel.dock",
-            "channel",
+        return core_wall(
+            WallId::ChannelDock,
             false,
             "empty allowed docks closes channel",
         );
     }
     if snap.allowed_docks.contains(&action.dest_dock) {
-        wall("channel.dock", "channel", true, "dock allowed")
+        core_wall(WallId::ChannelDock, true, "dock allowed")
     } else {
-        wall(
-            "channel.dock",
-            "channel",
+        core_wall(
+            WallId::ChannelDock,
             false,
             &format!("dock {} denied", action.dest_dock),
         )
@@ -691,9 +638,8 @@ fn wall_channel(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
 /// never experience monotonic lifetime lockouts while burst floods close rate.session.
 fn wall_rate(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if snap.session_rate_window_ms <= 0 || snap.session_rate_max == 0 {
-        return wall(
-            "rate.session",
-            "rate",
+        return core_wall(
+            WallId::RateSession,
             false,
             "invalid session rate configuration",
         );
@@ -716,9 +662,8 @@ fn wall_rate(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
         None => 0,
     };
     if active >= snap.session_rate_max as usize {
-        wall(
-            "rate.session",
-            "rate",
+        core_wall(
+            WallId::RateSession,
             false,
             &format!(
                 "session rate {} reached cap {} in {} ms",
@@ -726,7 +671,7 @@ fn wall_rate(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             ),
         )
     } else {
-        wall("rate.session", "rate", true, "session rate open")
+        core_wall(WallId::RateSession, true, "session rate open")
     }
 }
 
@@ -748,12 +693,7 @@ fn wall_scanner(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
         && snap.scanner_needles.is_empty()
         && snap.scanner_findings.is_empty()
     {
-        return wall(
-            "scanner.bundle",
-            "scanner",
-            false,
-            "scanner bundle unconfigured",
-        );
+        return core_wall(WallId::ScannerBundle, false, "scanner bundle unconfigured");
     }
     let mut hits: BTreeSet<String> = BTreeSet::new();
     for finding in &snap.scanner_findings {
@@ -783,9 +723,9 @@ fn wall_scanner(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     }
     if !hits.is_empty() {
         let joined: Vec<String> = hits.into_iter().collect();
-        return wall("scanner.bundle", "scanner", false, &joined.join("; "));
+        return core_wall(WallId::ScannerBundle, false, &joined.join("; "));
     }
-    wall("scanner.bundle", "scanner", true, "clean")
+    core_wall(WallId::ScannerBundle, true, "clean")
 }
 
 fn critical_actions() -> HashSet<&'static str> {
@@ -831,15 +771,14 @@ fn forbidden_pairs() -> Vec<(&'static str, &'static str)> {
 
 fn wall_restricted_rego(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if snap.lattice_nodes.is_empty() {
-        return wall(
-            "rego.restricted",
-            "rego",
+        return core_wall(
+            WallId::RegoRestricted,
             false,
             "empty lattice closes restricted rego",
         );
     }
     if !snap.lattice_nodes.contains_key(&action.action_path) {
-        return wall("rego.restricted", "rego", false, "path not in lattice");
+        return core_wall(WallId::RegoRestricted, false, "path not in lattice");
     }
     let is_critical = critical_actions().contains(action.action_path.as_str())
         || snap.extra_critical_actions.contains(&action.action_path);
@@ -853,9 +792,8 @@ fn wall_restricted_rego(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             None => false,
         };
         if !listed {
-            return wall(
-                "rego.restricted",
-                "rego",
+            return core_wall(
+                WallId::RegoRestricted,
                 false,
                 "this agent does not have permission for this action",
             );
@@ -863,31 +801,31 @@ fn wall_restricted_rego(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     }
     let agent_rate = snap.agent_event_rate(&action.agent_id);
     if snap.event_rate_max == 0 || agent_rate >= snap.event_rate_max {
-        return wall("rego.restricted", "rego", false, "event rate closed");
+        return core_wall(WallId::RegoRestricted, false, "event rate closed");
     }
-    wall("rego.restricted", "rego", true, "restricted fragment open")
+    core_wall(WallId::RegoRestricted, true, "restricted fragment open")
 }
 
 fn wall_forbidden_seq(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     let mut hits: Vec<String> = Vec::new();
     for (parent, child) in forbidden_pairs() {
-        if action.action_path == child && parent_is_satisfied(snap, parent, &action.agent_id) {
-            hits.push(format!("{parent} then {child}"));
+        if action.action_path == child && snap.is_parent_satisfied(parent, &action.agent_id) {
+            aep_admit_kernel::insert_sorted_dedup(&mut hits, format!("{parent} then {child}"));
         }
     }
     for (parent, child) in &snap.extra_forbidden_pairs {
-        if action.action_path == *child && parent_is_satisfied(snap, parent, &action.agent_id) {
-            let entry = format!("{parent} then {child}");
-            if !hits.contains(&entry) {
-                hits.push(entry);
-            }
+        if action.action_path == *child && snap.is_parent_satisfied(parent, &action.agent_id) {
+            aep_admit_kernel::insert_sorted_dedup(&mut hits, format!("{parent} then {child}"));
         }
     }
     if !hits.is_empty() {
-        hits.sort();
-        return wall("rego.forbidden_seq", "rego", false, &hits.join("; "));
+        return core_wall(
+            WallId::RegoForbiddenSeq,
+            false,
+            &aep_admit_kernel::join_canonical_reasons(&hits),
+        );
     }
-    wall("rego.forbidden_seq", "rego", true, "no forbidden sequence")
+    core_wall(WallId::RegoForbiddenSeq, true, "no forbidden sequence")
 }
 
 fn wall_output_ceiling(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
@@ -895,9 +833,8 @@ fn wall_output_ceiling(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
         && (snap.max_simultaneous_outputs == 0
             || snap.simultaneous_outputs >= snap.max_simultaneous_outputs)
     {
-        wall(
-            "rego.output_ceiling",
-            "rego",
+        core_wall(
+            WallId::RegoOutputCeiling,
             false,
             &format!(
                 "simultaneous outputs {} reached ceiling {}",
@@ -905,23 +842,23 @@ fn wall_output_ceiling(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
             ),
         )
     } else {
-        wall("rego.output_ceiling", "rego", true, "ceiling open")
+        core_wall(WallId::RegoOutputCeiling, true, "ceiling open")
     }
 }
 
 fn wall_covenant(action: &EnvelopeAction, snap: &Snapshot) -> AdmitWall {
     if action.tool.is_empty() && snap.forbid_tools.is_empty() && snap.permit_tools.is_empty() {
-        return wall("covenant.tools", "covenant", true, "no tool bound");
+        return core_wall(WallId::CovenantTools, true, "no tool bound");
     }
     if !action.tool.is_empty() && snap.forbid_tools.contains(&action.tool) {
-        return wall("covenant.tools", "covenant", false, "tool forbidden");
+        return core_wall(WallId::CovenantTools, false, "tool forbidden");
     }
     if !snap.permit_tools.is_empty()
         && (action.tool.is_empty() || !snap.permit_tools.contains(&action.tool))
     {
-        return wall("covenant.tools", "covenant", false, "tool not permitted");
+        return core_wall(WallId::CovenantTools, false, "tool not permitted");
     }
-    wall("covenant.tools", "covenant", true, "covenant open")
+    core_wall(WallId::CovenantTools, true, "covenant open")
 }
 
 pub fn closed_names(result: &AdmitResult) -> BTreeSet<String> {
@@ -1254,6 +1191,45 @@ mod tests {
             assert_eq!(b.family, "budget");
         }
         assert!(closed_names(&r).contains("dag.membership"));
+    }
+
+    #[test]
+    fn admit_with_extra_sorts_colliding_closed_reasons_canonically() {
+        let snap = base_snap();
+        let fwd = admit_with_extra(
+            &act("action:write"),
+            &snap,
+            vec![
+                AdmitWall::verdict("dag.membership", "dock", false, "zebra close"),
+                AdmitWall::verdict("dag.membership", "dock", false, "alpha close"),
+                AdmitWall::verdict("budget.window", "budget", false, "foo bar"),
+                AdmitWall::verdict("budget.window", "budget", false, "foo"),
+            ],
+        );
+        let rev = admit_with_extra(
+            &act("action:write"),
+            &snap,
+            vec![
+                AdmitWall::verdict("budget.window", "budget", false, "foo"),
+                AdmitWall::verdict("budget.window", "budget", false, "foo bar"),
+                AdmitWall::verdict("dag.membership", "dock", false, "alpha close"),
+                AdmitWall::verdict("dag.membership", "dock", false, "zebra close"),
+            ],
+        );
+        assert_eq!(fwd, rev);
+        assert!(!fwd.allow);
+        let dag = fwd
+            .closed
+            .iter()
+            .find(|w| w.id == "dag.membership")
+            .map(|w| w.reason.as_str());
+        assert_eq!(dag, Some("alpha close; zebra close"));
+        let budget = fwd
+            .closed
+            .iter()
+            .find(|w| w.id == "budget.window")
+            .map(|w| w.reason.as_str());
+        assert_eq!(budget, Some("foo; foo bar"));
     }
 
     #[test]

@@ -25,6 +25,7 @@ dependencies = [
 name = "aep-admit"
 version = "0.1.0"
 dependencies = [
+ "aep-admit-kernel",
  "aep-kernel-types",
  "aep-wall-set-backpressure",
  "proptest",
@@ -49,12 +50,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-admit-kernel"
+version = "2.9.0"
+dependencies = [
+ "aep-admit",
+ "aep-envelope",
+ "aep-kernel-types",
+ "proptest",
+]
+
+[[package]]
 name = "aep-admit-live-dock"
 version = "0.1.0"
 dependencies = [
  "aep-admit",
  "aep-admit-budget-window",
  "aep-admit-channel-order-walls",
+ "aep-admit-kernel",
  "aep-admit-temporal-bounds",
  "aep-admit-writing-walls",
  "aep-covenant",
@@ -150,6 +162,7 @@ dependencies = [
  "aep-agentmesh",
  "aep-base-node-pulse",
  "aep-cartridge-dock",
+ "aep-dispatch-gate-kernel",
  "aep-dock-line-reader",
  "aep-dock-request-poison",
  "aep-dock-transport",
@@ -300,6 +313,7 @@ version = "2.9.0"
 dependencies = [
  "aep-caw-egress",
  "aep-caw-policy",
+ "aep-dispatch-gate-kernel",
  "aep-isolation",
  "rustix",
  "serde",
@@ -376,6 +390,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "aep-dispatch-gate-kernel"
+version = "2.9.0"
+dependencies = [
+ "aep-source-check",
+ "tempfile",
 ]
 
 [[package]]
@@ -543,6 +565,7 @@ name = "aep-envelope"
 version = "2.9.0"
 dependencies = [
  "aep-admit",
+ "aep-admit-kernel",
  "aep-evaluation-chain",
  "aep-kernel-types",
  "aep-scanners",
@@ -610,6 +633,7 @@ name = "aep-gap"
 version = "2.9.0"
 dependencies = [
  "aep-vgraph-ir",
+ "gap-canon-kernel",
  "gap-schema-profile-v13",
  "jsonschema",
  "serde_json",
@@ -660,6 +684,7 @@ dependencies = [
 name = "aep-kernel-types"
 version = "2.9.0"
 dependencies = [
+ "aep-admit-kernel",
  "serde",
  "serde_json",
  "sha2",
@@ -737,10 +762,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-lean-verify"
+version = "0.1.0"
+dependencies = [
+ "aep-source-check",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "aep-live-entry"
 version = "0.1.0"
 dependencies = [
  "aep-admit-budget-window",
+ "aep-dispatch-gate-kernel",
  "aep-envelope",
  "aep-source-check",
  "serde",
@@ -940,6 +975,7 @@ dependencies = [
  "aep-egress-address",
  "aep-lattice-crypto",
  "aep-source-check",
+ "aep-ucb-journal-kernel",
  "aep-ucb-perimeter-v1",
  "aep-wall-set-backpressure",
  "aep-x402-airlock",
@@ -969,11 +1005,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aep-ucb-journal-kernel"
+version = "2.9.0"
+dependencies = [
+ "aep-ucb-perimeter-v1",
+]
+
+[[package]]
 name = "aep-ucb-perimeter-v1"
 version = "2.9.0"
 dependencies = [
  "aep-lattice-crypto",
  "aep-scanners",
+ "aep-ucb-journal-kernel",
  "hex",
  "serde",
  "serde_json",
@@ -2319,6 +2363,10 @@ dependencies = [
  "pin-project-lite",
  "slab",
 ]
+
+[[package]]
+name = "gap-canon-kernel"
+version = "0.1.0"
 
 [[package]]
 name = "gap-schema-profile-v13"

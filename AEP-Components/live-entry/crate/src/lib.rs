@@ -7,9 +7,14 @@
 // Extra_walls is AdmitWall id. One Admit function. Drop conversion from a second admit_collect_all.
 // Collect-all Deny for empty action_path runs before Apply. process_event must not mutate LiveEntry then return Event.
 // A template target_id is not a skip. Every opened frame runs collect-all Admit then Apply.
+mod dispatch_gate;
 pub mod x402_walls;
 
 use aep_admit_budget_window::{BudgetCharge, BudgetLedger};
+use aep_dispatch_gate_kernel::{
+    admit_frame, commit_lattice_evidence, mint_dock_dispatch_cap, propose_frame, CommitReceipt,
+    DispatchTarget,
+};
 use aep_envelope::{
     admit_with_extra, apply_admit, closed_reasons, dest_dock_from_opened_frame, load_lattice_file,
     load_lattice_gap, load_lattice_yaml, load_lattice_yaml_file, plan_apply, snapshot_from_nodes,
@@ -450,6 +455,31 @@ impl LiveEntry {
         if let Err(rejection) = self.check_apply(&event) {
             return ProcessOut::Reject(rejection);
         }
+        let gate_digest = s("live:", &action_path);
+        let proposed = match propose_frame(
+            gate_digest.clone(),
+            action_path.clone(),
+            DispatchTarget::Dock,
+        ) {
+            Ok(frame) => frame,
+            Err(err) => {
+                return ProcessOut::Reject(Rejection {
+                    target_id: action_path,
+                    error: s("Admit collect-all walls then Apply: ", &err.to_string()),
+                    closed: vec![AdmitWall::close("dispatch.gate", err.to_string())],
+                });
+            }
+        };
+        let admitted = match admit_frame(proposed, result.allow) {
+            Ok(frame) => frame,
+            Err(err) => {
+                return ProcessOut::Reject(Rejection {
+                    target_id: action_path,
+                    error: s("Admit collect-all walls then Apply: ", &err.to_string()),
+                    closed: vec![AdmitWall::close("dispatch.gate", err.to_string())],
+                });
+            }
+        };
         // The record step is the last deny point. Nothing below this line refuses.
         if let Err(wall) = record() {
             let reason = if wall.reason.is_empty() {
@@ -463,6 +493,27 @@ impl LiveEntry {
                 closed: vec![wall],
             });
         }
+        let gate_receipt = CommitReceipt::new(1, gate_digest.clone(), 1);
+        let gate_evidence = match commit_lattice_evidence(admitted, &gate_receipt) {
+            Ok(ev) => ev,
+            Err(err) => {
+                return ProcessOut::Reject(Rejection {
+                    target_id: action_path,
+                    error: s("Admit collect-all walls then Apply: ", &err.to_string()),
+                    closed: vec![AdmitWall::close("dispatch.gate", err.to_string())],
+                });
+            }
+        };
+        let _gate_cap = match mint_dock_dispatch_cap(gate_evidence, 1, &gate_digest) {
+            Ok(cap) => cap,
+            Err(err) => {
+                return ProcessOut::Reject(Rejection {
+                    target_id: action_path,
+                    error: s("Admit collect-all walls then Apply: ", &err.to_string()),
+                    closed: vec![AdmitWall::close("dispatch.gate", err.to_string())],
+                });
+            }
+        };
         if !action_path.is_empty() {
             let plan = plan_apply(&result, &self.snapshot);
             apply_admit(&mut self.snapshot, &action, &plan);

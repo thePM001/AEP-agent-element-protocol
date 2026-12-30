@@ -7,13 +7,14 @@ use super::{
     DockFrameResponse, DockingRuntime,
 };
 use crate::dock_keys::decode_signer_public_hex;
-use crate::envelope_admit::admit_sealed_payload_report_in_view;
+use crate::envelope_admit::admit_sealed_payload_report_with_cap;
 use crate::lattice_memory::{VerdictMemory, VerdictNote};
 use crate::{
     enforce_writing_value, record_channel_frame, record_side_channel_anomaly,
     value_has_writing_violations, BaseNodeError, SideChannelAnomalyKind,
 };
 use aep_admit::{AdmitWall, MemoryView, PureWallTrace};
+use aep_dispatch_gate_kernel::{AdmittedFrame, CommitReceipt, DockDispatchCap};
 use aep_lattice_channel::DockingPort;
 use aep_lattice_gated_fetch::gateway_request_of;
 use aep_wall_set_backpressure::CLASS_SECURITY;
@@ -146,14 +147,15 @@ impl<'a> HeldGuard<'a> {
         }
     }
 
-    /// Hand an admitted gateway frame to its outbound request. The request records the
-    /// answer when it settles.
-    pub(crate) fn hand_off(&mut self, job: OutboundJob) {
+    /// Hand an admitted gateway frame to its outbound request with its sealed
+    /// [`DockDispatchCap`]. The request records the answer when it settles.
+    pub(crate) fn hand_off(&mut self, job: OutboundJob, dispatch_cap: DockDispatchCap) {
         self.settled = true;
         outbound::start(
             &self.runtime.record.pulse,
             self.runtime.outbound.policy,
             job,
+            dispatch_cap,
         );
     }
 }
@@ -175,7 +177,7 @@ impl Drop for HeldGuard<'_> {
 /// The answer of one released capsule: now, or when its outbound request settles.
 pub(crate) enum HeldAnswer {
     Now(DockFrameResponse),
-    Outbound(OutboundJob),
+    Outbound(OutboundJob, DockDispatchCap),
 }
 
 /// Run Admit then Apply for one released capsule.
@@ -199,7 +201,7 @@ pub(crate) fn apply_held_capsule(
     let mut guard = HeldGuard::new(runtime, &cap.digest);
     match answer_held_capsule(runtime, cap, &held) {
         HeldAnswer::Now(resp) => guard.settle(resp),
-        HeldAnswer::Outbound(job) => guard.hand_off(job),
+        HeldAnswer::Outbound(job, dispatch_cap) => guard.hand_off(job, dispatch_cap),
     }
 }
 
@@ -212,8 +214,9 @@ fn action_path_of(event: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-/// Write the ledger row of an admitted frame. Runs as the record step of Admit, after
-/// every wall is open and before Apply, so no state changes without its row.
+/// Write the ledger row of a sealed [`AdmittedFrame`]. Runs strictly as the record
+/// step after every Admit wall is open and before Apply, returning a [`CommitReceipt`]
+/// bound to `(event_id, payload_digest)`.
 // DockFrameResponse is the reply the node sends as is, so the deny path returns it unboxed.
 #[allow(clippy::result_large_err)]
 fn record_admitted_frame(
@@ -221,10 +224,23 @@ fn record_admitted_frame(
     cap: &aep_base_node_pulse::QueuedCapsule,
     held: &HeldCapsule,
     event_type: &str,
-) -> Result<i64, DockFrameResponse> {
+    admitted: &AdmittedFrame,
+) -> Result<CommitReceipt, DockFrameResponse> {
     let db = lock_or_deny(&runtime.record.db, "db")?;
     match record_channel_frame(&db, &held.frame, event_type, &held.mesh, None) {
-        Ok(event_id) => Ok(event_id),
+        Ok(event_id) => match u64::try_from(event_id).ok().filter(|&id| id > 0) {
+            Some(eid) => Ok(CommitReceipt::new(
+                eid,
+                admitted.payload_digest().to_string(),
+                eid,
+            )),
+            None => Err(deny_closed(
+                Some(cap.digest.clone()),
+                format!("ledger returned non-positive event_id: {event_id}"),
+                "ledger.unavailable",
+                "ledger.unavailable",
+            )),
+        },
         Err(e) => Err(deny_closed(
             Some(cap.digest.clone()),
             format!("ledger unavailable: {e}"),
@@ -283,26 +299,30 @@ fn answer_held_capsule(
             dock.with_gateway(route, slot.is_some())
         }
     };
-    let event_id = match admit_and_apply(runtime, cap, held, event, dock) {
-        Ok(event_id) => event_id,
+    let dispatch_cap = match admit_and_apply(runtime, cap, held, event, dock) {
+        Ok(dispatch_cap) => dispatch_cap,
         Err(resp) => return HeldAnswer::Now(resp),
     };
+    let event_id = i64::try_from(dispatch_cap.event_id()).unwrap_or(i64::MAX);
     match (gateway, slot) {
         (Some(Ok(spec)), Some(slot)) => {
             slot.hand_to_request();
             let timeout = runtime.outbound.route_timeout(&spec);
-            HeldAnswer::Outbound(OutboundJob {
-                digest: cap.digest.clone(),
-                agent_id: held.frame.agent_id.clone(),
-                event_id,
-                spec,
-                timeout,
-            })
+            HeldAnswer::Outbound(
+                OutboundJob {
+                    digest: dispatch_cap.payload_digest().to_string(),
+                    agent_id: held.frame.agent_id.clone(),
+                    event_id,
+                    spec,
+                    timeout,
+                },
+                dispatch_cap,
+            )
         }
         _ => HeldAnswer::Now(DockFrameResponse {
             ok: true,
             event_id: Some(event_id),
-            digest: Some(cap.digest.clone()),
+            digest: Some(dispatch_cap.payload_digest().to_string()),
             error: None,
             pong: None,
             http: None,
@@ -343,7 +363,8 @@ impl MemoryNote<'_> {
     }
 }
 
-/// Admit, the record step and Apply of one held capsule. Returns the event id of the row.
+/// Admit, commit durable lattice-log evidence, mint linear [`DockDispatchCap`] and
+/// run Apply for one held capsule.
 // DockFrameResponse is the reply the node sends as is, so the deny path returns it unboxed.
 #[allow(clippy::result_large_err)]
 fn admit_and_apply(
@@ -352,13 +373,12 @@ fn admit_and_apply(
     held: &HeldCapsule,
     event: Option<&Value>,
     dock: aep_admit_live_dock::LiveDockContext,
-) -> Result<i64, DockFrameResponse> {
+) -> Result<DockDispatchCap, DockFrameResponse> {
     let event_type = if held.expected_port == DockingPort::RegulationModule {
         "docking_regulation_lattice"
     } else {
         port_event_type(&held.expected_port)
     };
-    let mut recorded: Option<i64> = None;
     let mut record_deny: Option<DockFrameResponse> = None;
     // What the memory hears of this proposal once its verdict is written. Nothing is
     // computed for the memory here: a node with memory and a node without it do the
@@ -372,7 +392,7 @@ fn admit_and_apply(
         plaintext: &held.plaintext,
     });
     // The live entry guard lives for this block only, so the lock is released
-    // before the record check and before Apply.
+    // before post-apply side effects run.
     let (admit_res, trace) = {
         let mut live = lock_or_deny(&runtime.admit.live_entry, "live_entry")?;
         // The time walls of Admit measure against the event time that the kernel
@@ -384,15 +404,13 @@ fn admit_and_apply(
             Some(note) => note.memory.view(),
             None => MemoryView::without_memory(),
         };
-        let r = admit_sealed_payload_report_in_view(
+        let r = admit_sealed_payload_report_with_cap(
             &mut live,
             &held.plaintext,
+            &cap.digest,
             &dock,
-            &mut || match record_admitted_frame(runtime, cap, held, event_type) {
-                Ok(event_id) => {
-                    recorded = Some(event_id);
-                    Ok(())
-                }
+            |admitted| match record_admitted_frame(runtime, cap, held, event_type, admitted) {
+                Ok(receipt) => Ok(receipt),
                 Err(resp) => {
                     let reason = resp.error.clone().unwrap_or_default();
                     record_deny = Some(resp);
@@ -409,37 +427,33 @@ fn admit_and_apply(
     if let Some(resp) = record_deny {
         return Err(resp);
     }
-    if let Err(report) = admit_res {
-        let detail = report.error.clone();
-        let ledger_recorded = if let Ok(db) = lock_or_deny(&runtime.record.db, "db") {
-            record_side_channel_anomaly(
-                &db,
-                SideChannelAnomalyKind::EnvelopeAdmitRejected,
-                &held.frame.agent_id,
-                &held.expected_port,
-                detail.clone(),
-            )
-            .is_ok()
-        } else {
-            false
-        };
-        // Only note the deny in memory when the ledger row actually succeeded.
-        if ledger_recorded {
-            if let Some(note) = note {
-                let closed: Vec<String> = report.closed.iter().map(|w| w.id.clone()).collect();
-                note.verdict(false, &closed, trace);
+    let dispatch_cap = match admit_res {
+        Ok(dispatch_cap) => dispatch_cap,
+        Err(report) => {
+            let detail = report.error.clone();
+            let ledger_recorded = if let Ok(db) = lock_or_deny(&runtime.record.db, "db") {
+                record_side_channel_anomaly(
+                    &db,
+                    SideChannelAnomalyKind::EnvelopeAdmitRejected,
+                    &held.frame.agent_id,
+                    &held.expected_port,
+                    detail.clone(),
+                )
+                .is_ok()
+            } else {
+                false
+            };
+            // Only note the deny in memory when the ledger row actually succeeded.
+            if ledger_recorded {
+                if let Some(note) = note {
+                    let closed: Vec<String> = report.closed.iter().map(|w| w.id.clone()).collect();
+                    note.verdict(false, &closed, trace);
+                }
             }
+            return Err(deny_resp_report(Some(cap.digest.clone()), detail, report));
         }
-        return Err(deny_resp_report(Some(cap.digest.clone()), detail, report));
-    }
-    let Some(event_id) = recorded else {
-        return Err(deny_closed(
-            Some(cap.digest.clone()),
-            String::from("apply ended without a ledger row"),
-            "ledger.unavailable",
-            "ledger.unavailable",
-        ));
     };
+    let event_id = i64::try_from(dispatch_cap.event_id()).unwrap_or(i64::MAX);
     // The ledger row is written and Apply is done. The memory hears of the allow now.
     if let Some(note) = note {
         note.verdict(true, &[], trace);
@@ -452,5 +466,5 @@ fn admit_and_apply(
             contracts.register(&held.frame.contract_id)
         }
     }
-    Ok(event_id)
+    Ok(dispatch_cap)
 }
