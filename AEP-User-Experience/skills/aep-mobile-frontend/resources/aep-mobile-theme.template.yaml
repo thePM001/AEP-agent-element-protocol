@@ -1,0 +1,218 @@
+aep_version: "2.9.0"
+schema_revision: 1
+theme_name: "AEP 2.9 Mobile Precision Theme"
+
+# ============================================================================
+# DESIGN RULES
+# Enforced deterministically by aep-mobile-audit.mjs and aep-validate.js.
+# ============================================================================
+
+design_rules:
+  border_radius: "Consistent concentric scale: 12px cards, 14px buttons, 20px bottom sheets, 9999px pills."
+  borders: "Hairline tonal separation using outline_variant at 18 percent opacity."
+  shadows: "Minimal elevation shadows reserved for floating thumb CTAs and bottom sheets; use tonal layering on cards."
+  inputs: "Minimum 48px height, minimum 16px font size to prevent iOS auto-zoom, crisp focus ring."
+  primary_cta: "High-contrast solid fill with instant 90ms scale(0.97) press response and >= 48px height."
+  secondary_cta: "Tonal container fill or crisp hairline outline with >= 48px height."
+  touch_targets: "Minimum 48x48px interactive hit box with >= 8px dead-zone gap."
+  motion: "GPU-composited transform and opacity only; respect prefers-reduced-motion; <= 3.0 Hz flash ceiling."
+
+# ============================================================================
+# BANNED TERMS (Prevent internal jargon from leaking into mobile copy)
+# ============================================================================
+
+banned_terms:
+  - "internal_model_name"
+  - "debug_flag"
+  - "TODO"
+  - "FIXME"
+  - "Lorem ipsum"
+
+# ============================================================================
+# COLOUR PALETTE (Dark OLED Primary + High-Contrast Semantic Tokens)
+# Contrast calibrated >= 4.5:1 for body text and >= 3.0:1 for controls.
+# ============================================================================
+
+colours:
+  # OLED Dark Surface Ladder
+  surface_dim: "#0b0e14"
+  surface: "#10131b"
+  surface_container_lowest: "#080b10"
+  surface_container_low: "#151922"
+  surface_container: "#1b202b"
+  surface_container_high: "#232936"
+  surface_container_highest: "#2d3444"
+
+  # Light Mode Counterparts (for adaptive light scheme)
+  light_surface_dim: "#f3f5f8"
+  light_surface: "#ffffff"
+  light_surface_container: "#eef1f6"
+  light_on_surface: "#111622"
+  light_on_surface_variant: "#4a5366"
+
+  # Primary Accent (desaturated for OLED glare comfort, high contrast)
+  primary: "#5ce1b8"
+  primary_container: "#13473a"
+  on_primary: "#06211a"
+
+  # Typography & Icons (Dark Mode)
+  on_surface: "#edf1f7"
+  on_surface_variant: "#a7b1c2"
+  on_surface_muted: "#7c8698"
+
+  # Hairline Borders
+  outline: "#495366"
+  outline_variant: "#2b3240"
+
+  # Semantic Status (color + icon + label always paired)
+  success: "#3fb950"
+  warning: "#e0a526"
+  error: "#f85149"
+  info: "#58a6ff"
+
+# ============================================================================
+# TYPOGRAPHY TOKENS (Dynamic-Type Ready, >= 16px Body & Input Floor)
+# ============================================================================
+
+typography:
+  display_mobile:
+    font: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+    size_rem: 1.75
+    line_height: 1.15
+    weight: 700
+    spacing: "-0.025em"
+    color: "on_surface"
+
+  heading_section:
+    font: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+    size_rem: 1.25
+    line_height: 1.25
+    weight: 700
+    spacing: "-0.015em"
+    color: "on_surface"
+
+  title_card:
+    font: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+    size_rem: 1.0
+    line_height: 1.35
+    weight: 600
+    spacing: "-0.01em"
+    color: "on_surface"
+
+  body:
+    font: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+    size_rem: 1.0
+    line_height: 1.5
+    weight: 400
+    spacing: "0"
+    color: "on_surface"
+
+  input_text:
+    font: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+    size_rem: 1.0
+    line_height: 1.4
+    weight: 400
+    spacing: "0"
+    color: "on_surface"
+
+  caption:
+    font: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+    size_rem: 0.8125
+    line_height: 1.4
+    weight: 500
+    spacing: "0.01em"
+    color: "on_surface_variant"
+
+  tab_label:
+    font: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+    size_rem: 0.75
+    line_height: 1.2
+    weight: 600
+    spacing: "0.01em"
+    color: "on_surface_variant"
+
+  numeric_tabular:
+    font: "'JetBrains Mono', ui-monospace, monospace"
+    size_rem: 0.9375
+    line_height: 1.3
+    weight: 500
+    font_variant_numeric: "tabular-nums"
+    color: "on_surface"
+
+# ============================================================================
+# PERCEPTION & MOTION BOUNDS (Aligned to AEP 2.9 dynAEP-TA-P)
+# ============================================================================
+
+perception_bounds:
+  ui_visual:
+    max_flash_hz: 3.0
+    target_shift_cooldown_ms: 300
+    user_input_idle_grace_ms: 500
+  motion:
+    press_ack_ms: 90
+    sheet_spring_ms: 260
+    tab_crossfade_ms: 140
+    reduced_motion_ms: 100
+  haptic:
+    light_tap_ms: 18
+    confirm_tap_ms: 45
+    error_pattern_ms: [40, 110, 40]
+    min_interval_ms: 100
+  notification:
+    min_interval_ms: 1000
+    comfortable_burst_per_min: 3
+    toast_duration_ms: 5000
+
+# ============================================================================
+# COMPONENT STYLES (Skin Bindings Referenced by aep-registry.yaml)
+# ============================================================================
+
+component_styles:
+  shell_root:
+    background: "surface_dim"
+    color: "on_surface"
+
+  top_bar:
+    background: "rgba(16, 19, 27, 0.88)"
+    backdrop_filter: "blur(12px)"
+    border_bottom: "1px solid outline_variant"
+    height: "52px"
+
+  bottom_tab_bar:
+    background: "rgba(16, 19, 27, 0.92)"
+    backdrop_filter: "blur(12px)"
+    border_top: "1px solid outline_variant"
+    height: "60px"
+
+  content_main:
+    background: "surface_dim"
+
+  card_surface:
+    background: "surface_container"
+    border: "1px solid outline_variant"
+    border_radius: "12px"
+
+  bottom_sheet:
+    background: "surface_container_high"
+    border_top: "1px solid outline"
+    border_radius: "20px 20px 0 0"
+
+  button_primary:
+    background: "primary"
+    color: "on_primary"
+    border_radius: "14px"
+    min_height: "48px"
+
+  button_secondary:
+    background: "surface_container_high"
+    color: "on_surface"
+    border: "1px solid outline_variant"
+    border_radius: "14px"
+    min_height: "48px"
+
+  toast_banner:
+    background: "surface_container_highest"
+    color: "on_surface"
+    border: "1px solid outline"
+    border_radius: "12px"
+    min_height: "48px"

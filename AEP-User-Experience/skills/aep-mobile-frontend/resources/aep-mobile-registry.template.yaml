@@ -1,0 +1,114 @@
+aep_version: "2.9.0"
+schema_revision: 1
+
+# AEP 2.9 Mobile Element Registry Template
+# Every mobile UI element that renders pixels MUST have an entry here.
+# Attach data-aep-id="<xid>" to the rendered component root and run
+# aep-mobile-audit.mjs after every structural change.
+
+xid:v1:030:c000000:r000001:0000000000000001:
+  label: "Mobile Application Shell"
+  scene_prefix: "SH"
+  category: layout
+  viewport_class: "mobile_primary"
+  function: "Root safe-area viewport container bound to 100dvh with overscroll containment."
+  component_file: "src/components/MobileShell.tsx"
+  parent: null
+  skin_binding: "shell_root"
+  states:
+    default: "Shell mounted with active safe-area insets"
+    loading: "Hydration skeleton matching layout geometry"
+    offline: "Persistent subtle offline status pill active"
+    error: "Recoverable error boundary with explicit retry control"
+
+xid:v1:030:c000000:r000002:0000000000000001:
+  label: "Compact Top App Bar"
+  scene_prefix: "NV"
+  category: navigation
+  viewport_class: "mobile_primary"
+  function: "Compact 52 px top header displaying route title and at most two secondary controls."
+  component_file: "src/components/TopBar.tsx"
+  parent: "xid:v1:030:c000000:r000001:0000000000000001"
+  skin_binding: "top_bar"
+  touch_target_min_dp: 48
+  states:
+    default: "Expanded title visible at scroll top"
+    condensed: "Compact elevated bar during upward scroll"
+    hidden: "Collapsed smoothly during downward reading scroll"
+
+xid:v1:030:c000000:r000003:0000000000000001:
+  label: "Bottom Tab Navigation"
+  scene_prefix: "NV"
+  category: navigation
+  viewport_class: "mobile_primary"
+  function: "Thumb-zone primary navigation bar holding 3 to 5 labeled destinations above the bottom safe-area inset."
+  component_file: "src/components/BottomTabBar.tsx"
+  parent: "xid:v1:030:c000000:r000001:0000000000000001"
+  skin_binding: "bottom_tab_bar"
+  touch_target_min_dp: 48
+  states:
+    default: "All primary destinations visible with active indicator"
+    keyboard_open: "Hidden cleanly when software keyboard occupies viewport"
+
+xid:v1:030:c000000:r000005:0000000000000001:
+  label: "Primary Scroll Feed"
+  scene_prefix: "CZ"
+  category: content
+  viewport_class: "mobile_primary"
+  function: "Single-column scroll viewport with virtualized items and 1:1 skeleton reservation."
+  component_file: "src/components/MainFeed.tsx"
+  parent: "xid:v1:030:c000000:r000001:0000000000000001"
+  skin_binding: "content_main"
+  states:
+    default: "Content cards rendered with zero horizontal overflow"
+    loading: "Geometry-matched skeleton placeholders"
+    empty: "Actionable empty state with clear primary CTA"
+    error: "Inline recoverable error card with retry action"
+    offline: "Cached content served with freshness timestamp"
+
+xid:v1:030:c000000:r000006:0000000000000001:
+  label: "Primary Thumb Action Button"
+  scene_prefix: "TB"
+  category: action
+  viewport_class: "mobile_primary"
+  function: "Primary screen CTA positioned in the natural lower-right thumb zone."
+  component_file: "src/components/PrimaryActionButton.tsx"
+  parent: "xid:v1:030:c000000:r000001:0000000000000001"
+  skin_binding: "button_primary"
+  touch_target_min_dp: 56
+  states:
+    default: "Ready for single tap with immediate press acknowledgement"
+    pressed: "Active scale feedback with 18 ms light haptic tick"
+    loading: "Inline progress indicator preserving exact button width"
+    disabled: "Reduced emphasis with accessible explanation"
+
+xid:v1:030:c000000:r000007:0000000000000001:
+  label: "Interactive Bottom Sheet"
+  scene_prefix: "MD"
+  category: overlay
+  viewport_class: "mobile_primary"
+  function: "Snap-point bottom sheet (40, 75, 92 percent detents) for detail inspection, filters and confirmations."
+  component_file: "src/components/BottomSheet.tsx"
+  parent: "xid:v1:030:c000000:r000001:0000000000000001"
+  skin_binding: "bottom_sheet"
+  touch_target_min_dp: 48
+  states:
+    closed: "Unmounted or hidden from accessibility tree"
+    peek: "Docked at 40 percent viewport height with grabber handle"
+    expanded: "Docked at 92 percent viewport height with internal scroll"
+    dragging: "Tracking finger velocity with rubber-band resistance"
+
+xid:v1:030:c000000:r000008:0000000000000001:
+  label: "Reversible Undo Toast"
+  scene_prefix: "TT"
+  category: feedback
+  viewport_class: "mobile_primary"
+  function: "Non-blocking status and undo banner governed by dynAEP-TA-P notification cadence."
+  component_file: "src/components/UndoToast.tsx"
+  parent: "xid:v1:030:c000000:r000001:0000000000000001"
+  skin_binding: "toast_banner"
+  touch_target_min_dp: 48
+  states:
+    hidden: "Inactive"
+    visible: "Shown above bottom tab bar for 5000 ms with 48 px Undo tap target"
+    dismissed: "Cleared immediately on swipe or timer completion"

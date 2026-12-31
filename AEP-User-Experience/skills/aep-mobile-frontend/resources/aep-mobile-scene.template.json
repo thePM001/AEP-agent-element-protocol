@@ -1,0 +1,139 @@
+{
+  "aep_version": "2.9.0",
+  "schema_revision": 1,
+  "project": "mobile-app-name",
+  "device_profiles": {
+    "phone_portrait": {
+      "width_range_px": [320, 440],
+      "pointer": "coarse",
+      "navigation": "bottom_tab_bar",
+      "detail_surface": "bottom_sheet",
+      "min_touch_target_px": 48,
+      "min_target_gap_px": 8
+    },
+    "tablet": {
+      "width_range_px": [768, 1024],
+      "pointer": "coarse_or_fine",
+      "navigation": "compact_rail",
+      "detail_surface": "split_pane_or_sheet",
+      "min_touch_target_px": 48,
+      "min_target_gap_px": 8
+    }
+  },
+  "z_bands": {
+    "SH": { "min": 0, "max": 9, "role": "Root shell and atmospheric backdrop" },
+    "NV": { "min": 10, "max": 19, "role": "Top app bar and bottom tab navigation" },
+    "CP": { "min": 20, "max": 29, "role": "Interactive controls, chips and inputs" },
+    "CZ": { "min": 30, "max": 39, "role": "Scrollable content feed and cards" },
+    "TB": { "min": 40, "max": 49, "role": "Floating thumb CTA and sticky action bars" },
+    "WD": { "min": 50, "max": 59, "role": "Inline widgets and persistent mini-players" },
+    "OV": { "min": 60, "max": 69, "role": "Scrim backdrops and dimmers" },
+    "MD": { "min": 70, "max": 79, "role": "Bottom sheets, dialogs and action pickers" },
+    "TT": { "min": 80, "max": 89, "role": "Undo toasts, live alerts and tooltips" }
+  },
+  "elements": [
+    {
+      "id": "xid:v1:030:c000000:r000001:0000000000000001",
+      "scene_prefix": "SH",
+      "type": "root",
+      "label": "Mobile Application Shell",
+      "z": 0,
+      "visible": true,
+      "parent": null,
+      "layout": {
+        "width": "100%",
+        "min_height": "100dvh",
+        "safe_area_top": "env(safe-area-inset-top)",
+        "safe_area_bottom": "env(safe-area-inset-bottom)",
+        "overscroll_y": "contain"
+      }
+    },
+    {
+      "id": "xid:v1:030:c000000:r000002:0000000000000001",
+      "scene_prefix": "NV",
+      "type": "component",
+      "label": "Compact Top App Bar",
+      "z": 15,
+      "visible": true,
+      "parent": "xid:v1:030:c000000:r000001:0000000000000001",
+      "layout": {
+        "position": "sticky_top",
+        "height": "52px",
+        "padding_top": "env(safe-area-inset-top)"
+      }
+    },
+    {
+      "id": "xid:v1:030:c000000:r000003:0000000000000001",
+      "scene_prefix": "NV",
+      "type": "component",
+      "label": "Bottom Tab Navigation",
+      "z": 18,
+      "visible": true,
+      "parent": "xid:v1:030:c000000:r000001:0000000000000001",
+      "layout": {
+        "position": "fixed_bottom",
+        "height": "60px",
+        "padding_bottom": "env(safe-area-inset-bottom)",
+        "max_destinations": 5
+      }
+    },
+    {
+      "id": "xid:v1:030:c000000:r000005:0000000000000001",
+      "scene_prefix": "CZ",
+      "type": "component",
+      "label": "Primary Scroll Feed",
+      "z": 30,
+      "visible": true,
+      "parent": "xid:v1:030:c000000:r000001:0000000000000001",
+      "layout": {
+        "position": "fill",
+        "padding_bottom": "calc(76px + env(safe-area-inset-bottom))"
+      }
+    },
+    {
+      "id": "xid:v1:030:c000000:r000006:0000000000000001",
+      "scene_prefix": "TB",
+      "type": "component",
+      "label": "Primary Thumb Action Button",
+      "z": 45,
+      "visible": true,
+      "parent": "xid:v1:030:c000000:r000001:0000000000000001",
+      "layout": {
+        "position": "fixed_bottom_end",
+        "bottom": "calc(76px + env(safe-area-inset-bottom))",
+        "right": "16px",
+        "min_width": "56px",
+        "min_height": "56px"
+      }
+    },
+    {
+      "id": "xid:v1:030:c000000:r000007:0000000000000001",
+      "scene_prefix": "MD",
+      "type": "overlay",
+      "label": "Interactive Bottom Sheet",
+      "z": 74,
+      "visible": false,
+      "parent": "xid:v1:030:c000000:r000001:0000000000000001",
+      "layout": {
+        "position": "fixed_bottom",
+        "detents_dvh": [40, 75, 92],
+        "padding_bottom": "env(safe-area-inset-bottom)"
+      }
+    },
+    {
+      "id": "xid:v1:030:c000000:r000008:0000000000000001",
+      "scene_prefix": "TT",
+      "type": "feedback",
+      "label": "Reversible Undo Toast",
+      "z": 84,
+      "visible": false,
+      "parent": "xid:v1:030:c000000:r000001:0000000000000001",
+      "layout": {
+        "position": "fixed_bottom",
+        "bottom": "calc(72px + env(safe-area-inset-bottom))",
+        "horizontal_margin": "16px",
+        "min_height": "48px"
+      }
+    }
+  ]
+}
