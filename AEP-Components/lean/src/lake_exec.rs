@@ -3,6 +3,9 @@
 //! Discovers `lake` and `lean` in deterministic priority order:
 //! explicit CLI override, `AEP_LEAN_LAKE` / `AEP_LEAN_BIN`, `/opt/aep-lean/lean/bin`,
 //! `PATH` (via `std::env::split_paths`) and `$HOME/.elan/bin`.
+//!
+//! Strict enforcement only: missing or failing Lean 4 toolchains always return
+//! `DENY on miss` with zero warn or off passing fallbacks.
 
 use crate::scanner::{parse_print_axioms_output, AxiomOutputAudit};
 use std::fs;
@@ -15,11 +18,26 @@ static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Default per-subprocess timeout in seconds for `lake build` and `lean`.
 pub const DEFAULT_SUBPROCESS_TIMEOUT_SECS: u64 = 300;
 
-/// Verification profile controlling behavior when `lake` is absent on the host.
+/// Sensitive environment variables stripped before spawning Lean 4 subprocesses.
+const STRIPPED_ENV_VARS: [&str; 11] = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GITEA_TOKEN",
+    "FORGE_TOKEN",
+    "CEECEE_BYOK_KEK",
+];
+
+/// Verification profile for Lean 4 workspace checks.
+///
+/// Only strict live compilation plus `#print axioms` verification is permitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerifyProfile {
-    Off,
-    Warn,
     Strict,
 }
 
@@ -28,18 +46,16 @@ pub enum VerifyProfile {
 pub struct InvalidVerifyProfile(pub String);
 
 impl VerifyProfile {
-    /// Load profile from `AEP_LEAN_PROFILE`, defaulting to `Warn`.
+    /// Load profile from `AEP_LEAN_PROFILE`, defaulting unconditionally to `Strict`.
     pub fn from_env() -> Result<Self, InvalidVerifyProfile> {
         let raw = std::env::var("AEP_LEAN_PROFILE").unwrap_or_default();
         Self::parse_name(&raw)
     }
 
-    /// Parse `off`, `warn` or `strict` (case-insensitive).
+    /// Parse `strict` (or empty default); refuse all non-strict profile names (`DENY on miss`).
     pub fn parse_name(raw: &str) -> Result<Self, InvalidVerifyProfile> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "warn" => Ok(Self::Warn),
-            "off" => Ok(Self::Off),
-            "strict" => Ok(Self::Strict),
+            "" | "strict" => Ok(Self::Strict),
             other => Err(InvalidVerifyProfile(other.to_string())),
         }
     }
@@ -48,8 +64,6 @@ impl VerifyProfile {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Off => "off",
-            Self::Warn => "warn",
             Self::Strict => "strict",
         }
     }
@@ -154,8 +168,17 @@ impl Drop for EphemeralLeanProbe {
     }
 }
 
-fn build_axiom_probe_source(theorems: &[String]) -> String {
-    let mut source = String::from("import AepKernels\n");
+fn build_axiom_probe_source(modules: &[String], theorems: &[String]) -> String {
+    let mut source = String::new();
+    if modules.is_empty() {
+        source.push_str("import AepKernels\n");
+    } else {
+        for m in modules {
+            source.push_str("import ");
+            source.push_str(m);
+            source.push('\n');
+        }
+    }
     for theorem in theorems {
         source.push_str("#print axioms ");
         source.push_str(theorem);
@@ -189,6 +212,9 @@ fn run_bounded_process(
     } else {
         Command::new(exe)
     };
+    for secret in STRIPPED_ENV_VARS {
+        cmd.env_remove(secret);
+    }
     cmd.args(args).current_dir(cwd).stdin(Stdio::null());
     let output = cmd.output().map_err(|e| e.to_string())?;
     let exit_code = output.status.code().unwrap_or(1);
@@ -202,14 +228,16 @@ fn run_bounded_process(
     })
 }
 
-/// Execute `lake build` followed by `#print axioms` checks for every theorem
-/// listed in `theorems` with bounded wall-clock subprocess timeouts.
+/// Execute `lake build` (optionally scoped to `target_modules`) followed by
+/// `#print axioms` checks for every theorem listed in `theorems` with bounded
+/// wall-clock subprocess timeouts and stripped secret environment variables.
 /// Scratch probe files live inside `<repo_root>/target/aep-lean-verify`
 /// and are removed automatically via RAII drop.
 #[must_use]
-pub fn execute_lake_verification(
+pub fn execute_lake_verification_scoped(
     repo_root: &Path,
     lean_dir: &Path,
+    target_modules: &[String],
     theorems: &[String],
     lake_override: Option<&Path>,
     lean_override: Option<&Path>,
@@ -219,7 +247,10 @@ pub fn execute_lake_verification(
         return LakeCheckOutcome::MissingToolchain;
     };
 
-    let build_args = vec![String::from("build")];
+    let mut build_args = vec![String::from("build")];
+    for m in target_modules {
+        build_args.push(m.clone());
+    }
     match run_bounded_process(&toolchain.lake_exe, &build_args, lean_dir, timeout_secs) {
         Ok(out) if out.success => {}
         Ok(out) if out.timed_out => {
@@ -263,7 +294,7 @@ pub fn execute_lake_verification(
     let probe_file = probe_dir.join(format!("axiom-probe-{}-{seq}.lean", std::process::id()));
     let _cleanup = EphemeralLeanProbe(probe_file.clone());
 
-    let probe_body = build_axiom_probe_source(theorems);
+    let probe_body = build_axiom_probe_source(target_modules, theorems);
     if let Err(err) = fs::write(&probe_file, probe_body.as_bytes()) {
         return LakeCheckOutcome::Failed {
             reason: format!("probe-write-error:{err}"),
@@ -312,4 +343,25 @@ pub fn execute_lake_verification(
             audit: AxiomOutputAudit::default(),
         },
     }
+}
+
+/// Execute full workspace `lake build` followed by `#print axioms` checks.
+#[must_use]
+pub fn execute_lake_verification(
+    repo_root: &Path,
+    lean_dir: &Path,
+    theorems: &[String],
+    lake_override: Option<&Path>,
+    lean_override: Option<&Path>,
+    timeout_secs: u64,
+) -> LakeCheckOutcome {
+    execute_lake_verification_scoped(
+        repo_root,
+        lean_dir,
+        &[],
+        theorems,
+        lake_override,
+        lean_override,
+        timeout_secs,
+    )
 }

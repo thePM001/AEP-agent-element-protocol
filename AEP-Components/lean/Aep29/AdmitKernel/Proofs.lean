@@ -167,7 +167,7 @@ private theorem insertSortedDedup_comm (a b : ReasonBytes) (l : List ReasonBytes
     | eq =>
       have hEq : a = b := cmpBytes_eq_iff a b hab
       subst hEq
-      simp [cmpBytes_refl]
+      simp
     | gt =>
       have hba : cmpBytes b a = Ordering.lt := cmpBytes_gt_iff_lt a b hab
       simp [hab, hba, insertSortedDedup]
@@ -180,14 +180,14 @@ private theorem insertSortedDedup_comm (a b : ReasonBytes) (l : List ReasonBytes
         cases hab : cmpBytes a b with
         | lt =>
           have hba : cmpBytes b a = Ordering.gt := cmpBytes_lt_asymm a b hab
-          simp [insertSortedDedup, hab, hba, hby]
+          simp [hba]
         | eq =>
           have hEq : a = b := cmpBytes_eq_iff a b hab
           subst hEq
-          simp [insertSortedDedup, cmpBytes_refl]
+          simp [cmpBytes_refl]
         | gt =>
           have hba : cmpBytes b a = Ordering.lt := cmpBytes_gt_iff_lt a b hab
-          simp [insertSortedDedup, hab, hba, hay]
+          simp [hba]
       | eq =>
         have hbyEq : b = y := cmpBytes_eq_iff b y hby
         subst hbyEq
@@ -262,24 +262,21 @@ private theorem collectWallReasons_perm (w : WallId) {xs ys : List WallReading}
   | cons x _ ih =>
     simp [collectWallReasons, ih]
   | swap x y l =>
-    unfold collectWallReasons
-    by_cases hy : y.wall == w
-    · by_cases hx : x.wall == w
-      · simp only [hy, hx, ite_true]
-        cases hry : outcomeReasonBytes y.outcome with
-        | none =>
-          cases hrx : outcomeReasonBytes x.outcome with
-          | none => rfl
-          | some rx => rfl
-        | some ry =>
-          cases hrx : outcomeReasonBytes x.outcome with
-          | none => rfl
-          | some rx =>
-            exact insertSortedDedup_comm ry rx (collectWallReasons w l)
-      · simp [hy, hx]
-    · by_cases hx : x.wall == w
-      · simp [hy, hx]
-      · simp [hy, hx]
+    simp only [collectWallReasons]
+    cases hy : (y.wall == w) <;> cases hx : (x.wall == w)
+    · simp
+    · simp
+    · simp
+    · simp only [↓reduceIte]
+      cases hry : outcomeReasonBytes y.outcome with
+      | none =>
+        cases hrx : outcomeReasonBytes x.outcome <;> simp
+      | some ry =>
+        cases hrx : outcomeReasonBytes x.outcome with
+        | none => simp
+        | some rx =>
+          simp only
+          exact insertSortedDedup_comm ry rx (collectWallReasons w l)
   | trans _ _ ih1 ih2 =>
     exact Eq.trans ih1 ih2
 

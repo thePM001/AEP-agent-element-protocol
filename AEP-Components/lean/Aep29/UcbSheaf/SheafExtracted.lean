@@ -1,6 +1,6 @@
 /- Apache-2.0
-   Extracted pure Lean 4 model of AEP-Components/admit/crate/src/sheaf_gluing.rs.
-   Pipeline: Charon LLBC to Aeneas pure Lean 4 backend.
+   Executable Lean 4 specification (Tier E2) of AEP-Components/admit/crate/src/sheaf_gluing.rs.
+   Verified via live Lean 4 compilation, #print axioms, leanchecker replay and >= 10,000-vector differential testing against pure Rust.
    Target toolchain: leanprover/lean4:v4.38.0-rc2. -/
 
 namespace Aep29.UcbSheaf

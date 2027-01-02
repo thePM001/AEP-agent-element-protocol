@@ -16,13 +16,14 @@ INSTALL_ROOT="${AEP_LEAN_ROOT:-/opt/aep-lean}"
 
 usage() {
   cat <<'EOF'
-Usage: extract-kernels.sh [--check-pins | --install-tools [DIR] | --extract | --verify-manifest]
+Usage: extract-kernels.sh [--check-pins | --install-tools [DIR] | --extract | --verify-manifest | --build-oracle]
 
 Options:
   --check-pins       Verify lean-toolchain, toolchain-pins.toml and Dockerfile SHA-256 alignment.
   --install-tools    Download and SHA-256 verify Lean 4, Charon and Aeneas into DIR (default /opt/aep-lean).
   --extract          Run Charon + Aeneas extraction for all kernels in extraction-manifest.toml, then lake build.
   --verify-manifest  Verify manifest SHA-256 hashes and run aep-lean-verify over AEP-Components/lean.
+  --build-oracle     Build the compiled native Lean 4 differential oracle (aep-diff-oracle) via lake.
 EOF
 }
 
@@ -102,30 +103,24 @@ install_tools() {
 
 find_tool() {
   local name="$1"
-  local fallback="$2"
+  shift
+  for candidate in "$@"; do
+    if [[ -x "${candidate}" ]]; then
+      echo "${candidate}"
+      return 0
+    fi
+  done
   if command -v "${name}" >/dev/null 2>&1; then
     command -v "${name}"
-    return 0
-  fi
-  if [[ -x "${fallback}" ]]; then
-    echo "${fallback}"
     return 0
   fi
   return 1
 }
 
 extract_all() {
-  local charon_bin aeneas_bin lake_bin work_dir
+  local charon_bin aeneas_bin lake_bin work_dir tier_e1_count tier_e2_count
   check_pins
-  charon_bin="$(find_tool charon "${INSTALL_ROOT}/charon/bin/charon")" || {
-    echo "extract-kernels: charon binary not found; run --install-tools or use Dockerfile" >&2
-    return 1
-  }
-  aeneas_bin="$(find_tool aeneas "${INSTALL_ROOT}/aeneas/bin/aeneas")" || {
-    echo "extract-kernels: aeneas binary not found; run --install-tools or use Dockerfile" >&2
-    return 1
-  }
-  lake_bin="$(find_tool lake "${INSTALL_ROOT}/lean/bin/lake")" || {
+  lake_bin="$(find_tool lake "${INSTALL_ROOT}/lean/bin/lake" "${INSTALL_ROOT}/bin/lake")" || {
     echo "extract-kernels: lake binary not found; run --install-tools or use Dockerfile" >&2
     return 1
   }
@@ -134,30 +129,68 @@ extract_all() {
   mkdir -p "${work_dir}"
   trap 'rm -rf "${work_dir}"' EXIT
 
-  while IFS='|' read -r kid rsrc elean; do
+  tier_e1_count=0
+  tier_e2_count=0
+  while IFS='|' read -r kid vtier rsrc elean; do
     [[ -z "${kid}" ]] && continue
-    local llbc_path="${work_dir}/${kid}.llbc"
-    local out_dir="${work_dir}/${kid}-out"
-    mkdir -p "${out_dir}"
-    echo "extract-kernels: charon -> ${kid} (${rsrc})"
-    "${charon_bin}" rustc --crate-name "${kid//-/_}" --dest-file "${llbc_path}" -- "${REPO_ROOT}/${rsrc}"
-    echo "extract-kernels: aeneas -> ${kid} (${elean})"
-    "${aeneas_bin}" -backend lean -dest "${out_dir}" "${llbc_path}"
+    if [[ "${vtier}" == "E1" ]]; then
+      tier_e1_count=$((tier_e1_count + 1))
+      charon_bin="$(find_tool charon "${INSTALL_ROOT}/charon/charon" "${INSTALL_ROOT}/charon/bin/charon" "${INSTALL_ROOT}/bin/charon")" || {
+        echo "extract-kernels: charon binary not found for Tier E1 kernel ${kid}" >&2
+        return 1
+      }
+      aeneas_bin="$(find_tool aeneas "${INSTALL_ROOT}/aeneas/aeneas" "${INSTALL_ROOT}/aeneas/bin/aeneas" "${INSTALL_ROOT}/bin/aeneas")" || {
+        echo "extract-kernels: aeneas binary not found for Tier E1 kernel ${kid}" >&2
+        return 1
+      }
+      local llbc_path="${work_dir}/${kid}.llbc"
+      local out_dir="${work_dir}/${kid}-out"
+      mkdir -p "${out_dir}"
+      echo "extract-kernels: [Tier E1] charon -> ${kid} (${rsrc})"
+      "${charon_bin}" rustc --crate-name "${kid//-/_}" --dest-file "${llbc_path}" -- "${REPO_ROOT}/${rsrc}"
+      echo "extract-kernels: [Tier E1] aeneas -> ${kid} (${elean})"
+      "${aeneas_bin}" -backend lean -dest "${out_dir}" "${llbc_path}"
+      local generated
+      generated="$(find "${out_dir}" -maxdepth 2 -name '*.lean' | head -n 1)"
+      if [[ -z "${generated}" || ! -s "${generated}" ]]; then
+        echo "extract-kernels: aeneas emitted no .lean file for Tier E1 kernel ${kid}" >&2
+        return 1
+      fi
+      if [[ "${AEP_LEAN_UPDATE_EXTRACTED:-0}" == "1" ]]; then
+        cp "${generated}" "${REPO_ROOT}/${elean}"
+      else
+        diff -u "${REPO_ROOT}/${elean}" "${generated}" || {
+          echo "extract-kernels: Tier E1 extraction drift for ${kid} (${elean})" >&2
+          return 1
+        }
+      fi
+    elif [[ "${vtier}" == "E2" ]]; then
+      tier_e2_count=$((tier_e2_count + 1))
+      echo "extract-kernels: [Tier E2] executable Lean 4 specification -> ${kid} (${elean})"
+      if grep -q "Pipeline: Charon LLBC to Aeneas" "${REPO_ROOT}/${elean}"; then
+        echo "extract-kernels: Tier E2 kernel ${kid} falsely claims Charon/Aeneas extraction" >&2
+        return 1
+      fi
+    else
+      echo "extract-kernels: invalid verification_tier '${vtier}' for ${kid}" >&2
+      return 1
+    fi
   done < <(
     awk '
       /^\[\[kernel\]\]/ {
-        if (id != "") printf "%s|%s|%s\n", id, rs, el
-        id = ""; rs = ""; el = ""; next
+        if (id != "") printf "%s|%s|%s|%s\n", id, vt, rs, el
+        id = ""; vt = ""; rs = ""; el = ""; next
       }
       /^id[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/"[[:space:]]*$/, ""); id = $0 }
+      /^verification_tier[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/"[[:space:]]*$/, ""); vt = $0 }
       /^rust_source[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/"[[:space:]]*$/, ""); rs = $0 }
       /^extracted_lean[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/"[[:space:]]*$/, ""); el = $0 }
-      END { if (id != "") printf "%s|%s|%s\n", id, rs, el }
+      END { if (id != "") printf "%s|%s|%s|%s\n", id, vt, rs, el }
     ' "${MANIFEST_FILE}"
   )
 
   (cd "${LEAN_DIR}" && "${lake_bin}" build)
-  echo "extract-kernels: lake build ok"
+  echo "extract-kernels: lake build ok (tier_e1=${tier_e1_count}, tier_e2=${tier_e2_count})"
 }
 
 verify_manifest() {
@@ -191,6 +224,17 @@ verify_manifest() {
   echo "extract-kernels: manifest sha256 parity 100.0 pct"
 }
 
+build_oracle() {
+  local lake_bin
+  check_pins
+  lake_bin="$(find_tool lake "${INSTALL_ROOT}/lean/bin/lake" "${INSTALL_ROOT}/bin/lake")" || {
+    echo "extract-kernels: lake binary not found for --build-oracle" >&2
+    return 1
+  }
+  (cd "${LEAN_DIR}" && PATH="$(dirname "${lake_bin}"):${PATH}" "${lake_bin}" build aep-diff-oracle)
+  echo "extract-kernels: built ${LEAN_DIR}/.lake/build/bin/aep-diff-oracle"
+}
+
 case "${1:---verify-manifest}" in
   --check-pins)
     check_pins
@@ -203,6 +247,9 @@ case "${1:---verify-manifest}" in
     ;;
   --verify-manifest)
     verify_manifest
+    ;;
+  --build-oracle)
+    build_oracle
     ;;
   -h|--help)
     usage

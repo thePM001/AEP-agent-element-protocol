@@ -1,6 +1,6 @@
 /- Apache-2.0
-   Extracted functional model of AEP-Components/lean/src/smoke_kernel.rs
-   Pipeline: Charon LLBC to Aeneas pure Lean 4 backend
+   Executable Lean 4 specification (Tier E2) of AEP-Components/lean/src/smoke_kernel.rs.
+   Verified via live Lean 4 compilation, #print axioms, leanchecker replay and >= 10,000-vector differential testing against pure Rust.
    Target toolchain: leanprover/lean4:v4.38.0-rc2 -/
 
 namespace AepKernels.Smoke

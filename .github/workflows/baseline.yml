@@ -24,6 +24,15 @@ jobs:
           sudo mkdir -p /opt/tla
           sudo curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /opt/tla/tla2tools.jar
           echo "607ef32cc10405104aecbec6c985e867115baa2f2825b55be52a133a423c1ef1  /opt/tla/tla2tools.jar" | sha256sum --check --strict
+      - name: install SHA-256 pinned Lean 4 v4.38.0-rc2
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+          sudo mkdir -p /opt/aep-lean/lean
+          curl -fsSL https://github.com/leanprover/lean4/releases/download/v4.38.0-rc2/lean-4.38.0-rc2-linux.tar.zst -o "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst"
+          echo "b812fbdacc61221f732a61f451e5a67a334e271a634272d4fca2f537a2e4f84a  $RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst" | sha256sum --check --strict
+          sudo tar --use-compress-program=zstd -xf "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst" -C /opt/aep-lean/lean --strip-components=1
+          rm -f "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst"
+          echo "/opt/aep-lean/lean/bin" >> "$GITHUB_PATH"
       - name: cargo test --workspace
         run: cargo test --workspace --locked
 
@@ -50,7 +59,7 @@ jobs:
           ./rust/target/debug/aep-tla-verify --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/tla
 
   lean-kernel-verify:
-    name: Lean 4 extracted kernel verification (4 boundaries, 47 theorems, 12 mutants)
+    name: Lean 4 kernel verification (4 boundaries, 47 theorems, 12 semantic mutants)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -59,18 +68,29 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: verify SHA-256 toolchain pins and Dockerfile alignment
         run: bash AEP-Components/lean/scripts/extract-kernels.sh --check-pins
-      - name: run aep-lean-verify suite, 12-mutant battery, shell source locks and clean-room firewall
+      - name: install SHA-256 pinned Lean 4 v4.38.0-rc2
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+          sudo mkdir -p /opt/aep-lean/lean
+          curl -fsSL https://github.com/leanprover/lean4/releases/download/v4.38.0-rc2/lean-4.38.0-rc2-linux.tar.zst -o "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst"
+          echo "b812fbdacc61221f732a61f451e5a67a334e271a634272d4fca2f537a2e4f84a  $RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst" | sha256sum --check --strict
+          sudo tar --use-compress-program=zstd -xf "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst" -C /opt/aep-lean/lean --strip-components=1
+          rm -f "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst"
+          echo "/opt/aep-lean/lean/bin" >> "$GITHUB_PATH"
+          /opt/aep-lean/lean/bin/lean --version
+          /opt/aep-lean/lean/bin/lake --version
+      - name: run aep-lean-verify suite, 12 live semantic mutants, differential oracle, shell locks and clean-room firewall
+        env:
+          AEP_LEAN_PROFILE: strict
         run: cargo test --locked -p aep-lean-verify --all-targets
-      - name: run all four extracted pure-Rust kernel test suites
+      - name: run all four verified pure-Rust kernel test suites
         run: cargo test --locked -p aep-admit-kernel -p aep-dispatch-gate-kernel -p gap-canon-kernel -p aep-ucb-journal-kernel -p aep-admit --all-targets
-      - name: run aep-lean-verify across all four Lean 4 boundaries and publish summary
+      - name: run strict aep-lean-verify across all four Lean 4 boundaries and publish summary
+        env:
+          AEP_LEAN_PROFILE: strict
         run: |
           cargo build --locked -p aep-lean-verify --bin aep-lean-verify
-          if command -v lake >/dev/null 2>&1; then
-            AEP_LEAN_PROFILE=strict ./rust/target/debug/aep-lean-verify --all --require-lake --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/lean
-          else
-            AEP_LEAN_PROFILE=warn ./rust/target/debug/aep-lean-verify --all --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/lean
-          fi
+          ./rust/target/debug/aep-lean-verify --all --require-lake --summary-md "$GITHUB_STEP_SUMMARY" AEP-Components/lean
 
   live-set:
     name: aep-check and conformance
@@ -83,6 +103,15 @@ jobs:
         with:
           node-version: 22
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: install SHA-256 pinned Lean 4 v4.38.0-rc2 for conformance CC-40
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+          sudo mkdir -p /opt/aep-lean/lean
+          curl -fsSL https://github.com/leanprover/lean4/releases/download/v4.38.0-rc2/lean-4.38.0-rc2-linux.tar.zst -o "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst"
+          echo "b812fbdacc61221f732a61f451e5a67a334e271a634272d4fca2f537a2e4f84a  $RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst" | sha256sum --check --strict
+          sudo tar --use-compress-program=zstd -xf "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst" -C /opt/aep-lean/lean --strip-components=1
+          rm -f "$RUNNER_TEMP/lean-4.38.0-rc2-linux.tar.zst"
+          echo "/opt/aep-lean/lean/bin" >> "$GITHUB_PATH"
       # The wrap coverage report reads YAML through the yaml package of the root workspace.
       - name: npm ci
         run: npm ci --no-audit --no-fund

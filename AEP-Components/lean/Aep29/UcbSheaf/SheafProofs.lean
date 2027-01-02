@@ -18,21 +18,13 @@ namespace Aep29.UcbSheaf
 
 private theorem neg_pos_zero_iff (a b : Nat) :
     (- (Int.ofNat a)) + Int.ofNat b = (0 : Int) ↔ a = b := by
-  constructor
-  · intro h
-    omega
-  · intro h
-    subst h
-    omega
+  simp only [Int.ofNat_eq_natCast]
+  omega
 
 private theorem pos_neg_zero_iff (a b : Nat) :
     Int.ofNat a + (- (Int.ofNat b)) = (0 : Int) ↔ a = b := by
-  constructor
-  · intro h
-    omega
-  · intro h
-    subst h
-    omega
+  simp only [Int.ofNat_eq_natCast]
+  omega
 
 private theorem stalkDigest_ext (a b : StalkDigest)
     (h0 : a.w0 = b.w0) (h1 : a.w1 = b.w1) (h2 : a.w2 = b.w2) (h3 : a.w3 = b.w3) :
@@ -182,40 +174,35 @@ private theorem gluePolicyCover_ok_parts (cover : PolicyCover) (glued : GluedPol
   unfold gluePolicyCover at hOk
   cases hEmpty : cover.requiredCharts.isEmpty with
   | true =>
-    rw [hEmpty] at hOk
-    cases hOk
+    simp [hEmpty] at hOk
   | false =>
-    rw [hEmpty] at hOk
+    simp [hEmpty] at hOk
     cases hUniq : checkUniqueSections cover.sections with
     | err err =>
-      rw [hUniq] at hOk
-      cases hOk
+      simp [hUniq] at hOk
     | ok unit1 =>
-      rw [hUniq] at hOk
+      simp [hUniq] at hOk
       cases hReq : checkRequiredCharts cover.sections cover.requiredCharts with
       | err err =>
-        rw [hReq] at hOk
-        cases hOk
+        simp [hReq] at hOk
       | ok unit2 =>
-        rw [hReq] at hOk
+        simp [hReq] at hOk
         cases hEval : evalAllResiduals cover.sections cover.overlaps with
         | err err =>
-          rw [hEval] at hOk
-          cases hOk
+          simp [hEval] at hOk
         | ok residuals =>
-          rw [hEval] at hOk
+          simp [hEval] at hOk
           cases hCyc : checkAllCycles cover.overlaps residuals cover.cycles with
           | err err =>
-            rw [hCyc] at hOk
-            cases hOk
+            simp [hCyc] at hOk
           | ok unit3 =>
-            rw [hCyc] at hOk
+            simp [hCyc] at hOk
             cases hZero : checkResidualsZero residuals with
             | err err =>
-              rw [hZero] at hOk
-              cases hOk
+              simp [hZero] at hOk
             | ok unit4 =>
-              exact ⟨residuals, hEmpty, hReq, hEval, hZero⟩
+              cases unit2
+              exact ⟨residuals, rfl, rfl, rfl, hZero⟩
 
 /- Theorem 2: Panic-free totality of gluePolicyCover on every discrete open cover. -/
 theorem sheaf_gluing_total (cover : PolicyCover) :
@@ -243,22 +230,19 @@ theorem sheaf_gluing_soundness (cover : PolicyCover) (glued : GluedPolicySection
   unfold evalOverlapResidual at hErEval
   cases hSrc : resolveEdgeStalk cover.sections e.srcChart e.edgeId e.requireExplicitRestriction with
   | err err =>
-    rw [hSrc] at hErEval
-    cases hErEval
+    simp [hSrc] at hErEval
   | ok srcStalk =>
-    rw [hSrc] at hErEval
+    simp [hSrc] at hErEval
     cases hDst : resolveEdgeStalk cover.sections e.dstChart e.edgeId e.requireExplicitRestriction with
     | err err =>
-      rw [hDst] at hErEval
-      cases hErEval
+      simp [hDst] at hErEval
     | ok dstStalk =>
-      rw [hDst] at hErEval
+      simp [hDst] at hErEval
       cases hCob : coboundaryResidual e.edgeId e.srcSign e.dstSign srcStalk dstStalk with
       | err err =>
-        rw [hCob] at hErEval
-        cases hErEval
+        simp [hCob] at hErEval
       | ok rv =>
-        rw [hCob] at hErEval
+        simp [hCob] at hErEval
         cases hErEval
         have hEq : srcStalk = dstStalk :=
           (coboundary_zero_iff_stalks_eq e.edgeId e.srcSign e.dstSign srcStalk dstStalk rv hCob).mp
@@ -368,7 +352,7 @@ theorem sheaf_refusal_on_invalid_incidence (cover : PolicyCover) (e : OverlapEdg
       | ok dstStalk =>
         rw [hDst] at hErEval
         unfold coboundaryResidual at hErEval
-        simp only [hBadSigns, ite_false] at hErEval
+        simp only [hBadSigns] at hErEval
         cases hErEval
 
 end Aep29.UcbSheaf

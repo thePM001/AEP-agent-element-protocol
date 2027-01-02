@@ -72,9 +72,11 @@ theorem smoke_admit_deny_on_miss (first second : WallVerdict) :
       | openWall => cases hAllow
       | closed b =>
         unfold smokeAdmitTwoWalls canonicalPair at hAllow
-        split at hAllow
-        · cases hAllow
-        · split at hAllow <;> cases hAllow
+        by_cases h1 : a == b
+        · simp [h1] at hAllow
+        · by_cases h2 : a ≤ b
+          · simp [h1, h2] at hAllow
+          · simp [h1, h2] at hAllow
   · intro hBoth
     rcases hBoth with ⟨h1, h2⟩
     subst h1
@@ -88,8 +90,10 @@ theorem smoke_admit_closed_dominates (code : UInt8) (other : WallVerdict) :
   | openWall => rfl
   | closed b =>
     unfold smokeAdmitTwoWalls canonicalPair
-    split
-    · rfl
-    · split <;> rfl
+    by_cases h1 : code == b
+    · simp [h1, isAllow]
+    · by_cases h2 : code ≤ b
+      · simp [h1, h2, isAllow]
+      · simp [h1, h2, isAllow]
 
 end AepKernels.Smoke

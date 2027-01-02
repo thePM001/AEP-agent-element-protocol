@@ -17,7 +17,12 @@ path = "src/lib.rs"
 sha2 = "0.10"
 
 [dev-dependencies]
+aep-admit = { path = "../admit/crate" }
+aep-admit-kernel = { path = "../admit-kernel/crate" }
+aep-dispatch-gate-kernel = { path = "../dispatch-gate-kernel/crate" }
 aep-source-check = { path = "../source-check/crate" }
+aep-ucb-journal-kernel = { path = "../../AEP-Base-Node/AEP-Docks/ucb/journal-kernel" }
+gap-canon-kernel = { path = "../gap-canon-kernel/crate" }
 tempfile = "3"
 
 [lints]

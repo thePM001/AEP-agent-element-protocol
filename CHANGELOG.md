@@ -2,6 +2,14 @@
 
 This file is the EXTERNAL changelog. Public product notes for the AEP 2.9 public tree live here. Internal ticket-close records remain on the INTERNAL changelog and do not ride this tree.
 
+## [2.9.0] - 2027-01-02 - Live Lean 4 v4.38.0-rc2 Compilation, 12,000-Vector Differential Oracle, Live Semantic Mutants and Unconditional Strict CI
+AEP 2.9 upgrades its clean-room Apache-2.0 Lean 4 formal verification workspace so all 13 .lean modules and 47 theorems compile live under SHA-256 pinned Lean 4 v4.38.0-rc2 with live #print axioms auditing, explicit Tier E2 executable-specification provenance, compiled native Rust-to-Lean differential verification, 12 live semantic logic mutants and unconditional strict GitHub Actions enforcement.
+
+- AEP-Components/lean compiles all 13 .lean modules and all 47 theorems live under Lean 4 v4.38.0-rc2 with zero sorry and strictly standard axioms (propext, Quot.sound and Classical.choice) confirmed by live #print axioms and leanchecker replay while removing VerifyProfile::Off and VerifyProfile::Warn silent passing from aep-lean-verify.
+- AEP-Components/lean/AepKernels/DiffOracle.lean and tests/differential_oracle.rs add the compiled native Lean 4 differential oracle executing 12,000 deterministic golden and pseudo-random vectors (2,000 per kernel) bit-for-bit against all six pure-Rust kernels (Smoke, AdmitKernel, DispatchGate, GapCanon, UcbJournal and AdmitSheaf).
+- AEP-Components/lean/tests/mutants.rs replaces comment-drift mutations with 12 live semantic logic mutants across all four boundaries (with refreshed manifest hashes) rejected strictly by live lake build proof failure, while tests/verifier_gate.rs executes real pinned Lean 4 subprocess checks with zero mock shell scripts.
+- .github/workflows/baseline.yml installs SHA-256 pinned Lean 4 v4.38.0-rc2 across rust-workspace, lean-kernel-verify and live-set and executes AEP_LEAN_PROFILE=strict --require-lake unconditionally with zero warn fallback; PUBLIC_CLAIMS.md (CL-27), THREAT_MODEL.md (AD-21) and AEP-Components/lean/README.md document exact Tier E1 versus Tier E2 provenance and live verification coverage.
+
 ## [2.9.0] - 2026-12-30 - Lean 4 Formal Verification over Extracted Pure-Rust Kernels, 12-Mutant Anti-Drift Gate and Conformance CC-40
 AEP 2.9 introduces clean-room Apache-2.0 deductive Lean 4 formal verification across four extracted pure-Rust security kernel boundaries (47 zero-sorry theorems under standard axioms propext, Quot.sound and Classical.choice only), wired into GitHub Actions CI (lean-kernel-verify) and conformance check CC-40 with zero unsafe Rust blocks.
 

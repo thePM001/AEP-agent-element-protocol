@@ -765,7 +765,12 @@ dependencies = [
 name = "aep-lean-verify"
 version = "0.1.0"
 dependencies = [
+ "aep-admit",
+ "aep-admit-kernel",
+ "aep-dispatch-gate-kernel",
  "aep-source-check",
+ "aep-ucb-journal-kernel",
+ "gap-canon-kernel",
  "sha2",
  "tempfile",
 ]

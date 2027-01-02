@@ -233,10 +233,9 @@ private theorem cmpByteStr_trans (a b c : ByteStr) :
             rw [hyz] at h2
             cases h2
           | lt =>
-            rw [hyz]
+            rfl
           | eq =>
             rw [hyz] at h2
-            rw [hyz]
             exact ih ys zs h1 h2
 
 private theorem strictOrder_cmpByteStr : StrictTotalOrder cmpByteStr :=
@@ -316,10 +315,9 @@ private theorem strictOrder_cmpAgentPerm : StrictTotalOrder cmpAgentPerm := by
         rw [hbc] at h2
         cases h2
       | lt =>
-        rw [hbc]
+        rfl
       | eq =>
         rw [hbc] at h2
-        rw [hbc]
         exact strictOrder_cmpByteStr.trans a.action b.action c.action h1 h2
 
 private theorem strictOrder_cmpPolicyAttr : StrictTotalOrder cmpPolicyAttr := by
@@ -396,10 +394,9 @@ private theorem strictOrder_cmpPolicyAttr : StrictTotalOrder cmpPolicyAttr := by
         rw [hbc] at h2
         cases h2
       | lt =>
-        rw [hbc]
+        rfl
       | eq =>
         rw [hbc] at h2
-        rw [hbc]
         exact strictOrder_cmpByteStr.trans a.value b.value c.value h1 h2
 
 /- Generic membership, strict-sortedness and uniqueness proofs for canonical lists. -/
@@ -468,7 +465,7 @@ private theorem sorted_insertSortedDedupBy {α : Type} {cmp : α -> α -> Orderi
         cases (mem_insertSortedDedupBy hOrd x w ys).mp hw with
         | inl hwx =>
           subst hwx
-          exact hOrd.gt_iff_lt x y hxy
+          exact hOrd.gt_iff_lt w y hxy
         | inr hwYs => exact hyLt w hwYs
       · exact ih
 
@@ -586,7 +583,7 @@ private theorem containsBy_eq_true_iff {α : Type} {cmp : α -> α -> Ordering}
       · intro h
         cases h with
         | head =>
-          rw [hOrd.refl y] at hyx
+          rw [hOrd.refl x] at hyx
           cases hyx
         | tail _ hIn => exact ih.mpr hIn
     | gt =>
@@ -596,7 +593,7 @@ private theorem containsBy_eq_true_iff {α : Type} {cmp : α -> α -> Ordering}
       · intro h
         cases h with
         | head =>
-          rw [hOrd.refl y] at hyx
+          rw [hOrd.refl x] at hyx
           cases hyx
         | tail _ hIn => exact ih.mpr hIn
 
@@ -641,7 +638,7 @@ private theorem unionSortedBy_idem {α : Type} {cmp : α -> α -> Ordering}
   · exact sorted_sortDedupBy hOrd _
   · intro z
     rw [mem_unionSortedBy hOrd, mem_sortDedupBy hOrd]
-    exact or_self (z ∈ a)
+    exact ⟨fun h => h.elim id id, Or.inl⟩
 
 private theorem intersectSortedBy_assoc {α : Type} {cmp : α -> α -> Ordering}
     (hOrd : StrictTotalOrder cmp) (a b c : List α) :
@@ -673,7 +670,7 @@ private theorem intersectSortedBy_idem {α : Type} {cmp : α -> α -> Ordering}
   · exact sorted_sortDedupBy hOrd _
   · intro z
     rw [mem_intersectSortedBy hOrd, mem_sortDedupBy hOrd]
-    exact and_self (z ∈ a)
+    exact ⟨And.left, fun h => ⟨h, h⟩⟩
 
 private theorem allContainedBy_eq_true_iff {α : Type} {cmp : α -> α -> Ordering}
     (hOrd : StrictTotalOrder cmp) (required provided : List α) :
@@ -755,18 +752,18 @@ private theorem decodeNibbleByte_cont (d : Nat) (h : d < 16) :
 
 private theorem decodeVarNat_encodeVarNat (n : Nat) (rest : List UInt8) :
     decodeVarNat (encodeVarNat n ++ rest) = Result.ok (n, rest) := by
-  conv => lhs; rw [encodeVarNat]
-  split
-  · rename_i hLt
-    simp only [List.cons_append, List.nil_append]
+  by_cases hLt : n < 16
+  · rw [encodeVarNat]
+    simp only [hLt, ↓reduceDIte, List.cons_append, List.nil_append]
     unfold decodeVarNat
     rw [decodeNibbleByte_stop n hLt]
-  · rename_i hGe
+  · rw [encodeVarNat]
+    simp only [hLt, ↓reduceDIte, List.cons_append]
     have hMod : n % 16 < 16 := Nat.mod_lt n (by decide : 0 < 16)
-    have hDivPos : 0 < n / 16 := Nat.div_pos (Nat.le_of_not_lt hGe) (by decide : 0 < 16)
-    simp only [List.cons_append]
+    have hDivPos : 0 < n / 16 := Nat.div_pos (Nat.le_of_not_lt hLt) (by decide : 0 < 16)
     unfold decodeVarNat
     rw [decodeNibbleByte_cont (n % 16) hMod]
+    dsimp only
     have ih := decodeVarNat_encodeVarNat (n / 16) rest
     rw [ih]
     cases hQ : n / 16 with
@@ -774,6 +771,7 @@ private theorem decodeVarNat_encodeVarNat (n : Nat) (rest : List UInt8) :
       rw [hQ] at hDivPos
       cases hDivPos
     | succ q =>
+      dsimp only
       have hDivMod : 16 * (q + 1) + n % 16 = n := by
         rw [← hQ]
         exact Nat.div_add_mod n 16
@@ -784,7 +782,7 @@ private theorem decodeVarNat_encodeVarNat (n : Nat) (rest : List UInt8) :
 termination_by n
 decreasing_by
   exact Nat.div_lt_self
-    (Nat.lt_of_lt_of_le (by decide : 0 < 16) (Nat.le_of_not_lt hGe))
+    (Nat.lt_of_lt_of_le (by decide : 0 < 16) (Nat.le_of_not_lt hLt))
     (by decide : 1 < 16)
 
 private theorem takeExact_append (xs rest : List UInt8) :
@@ -798,21 +796,21 @@ private theorem takeExact_append (xs rest : List UInt8) :
 private theorem decodeByteStr_encodeByteStr (bs : ByteStr) (rest : List UInt8) :
     decodeByteStr (encodeByteStr bs ++ rest) = Result.ok (bs, rest) := by
   unfold encodeByteStr decodeByteStr
-  rw [List.append_assoc, decodeVarNat_encodeVarNat, takeExact_append]
+  simp only [List.append_assoc, decodeVarNat_encodeVarNat, takeExact_append]
 
 private theorem decodePerm_encodePerm (p : AgentPermission) (rest : List UInt8) :
     decodePerm (encodePerm p ++ rest) = Result.ok (p, rest) := by
   cases p with
   | mk agentId action =>
     unfold encodePerm decodePerm
-    rw [List.append_assoc, decodeByteStr_encodeByteStr, decodeByteStr_encodeByteStr]
+    simp only [List.append_assoc, decodeByteStr_encodeByteStr]
 
 private theorem decodeAttr_encodeAttr (a : PolicyAttr) (rest : List UInt8) :
     decodeAttr (encodeAttr a ++ rest) = Result.ok (a, rest) := by
   cases a with
   | mk key value =>
     unfold encodeAttr decodeAttr
-    rw [List.append_assoc, decodeByteStr_encodeByteStr, decodeByteStr_encodeByteStr]
+    simp only [List.append_assoc, decodeByteStr_encodeByteStr]
 
 private theorem decodeCount_encodeItems {α : Type}
     (enc : α -> List UInt8) (dec : List UInt8 -> Result (α × List UInt8))
@@ -822,8 +820,7 @@ private theorem decodeCount_encodeItems {α : Type}
   induction xs with
   | nil => rfl
   | cons x tl ih =>
-    simp only [List.length_cons, encodeItems, List.append_assoc, decodeCount]
-    rw [hItem x (encodeItems enc tl ++ rest), ih]
+    simp only [List.length_cons, encodeItems, List.append_assoc, decodeCount, hItem, ih]
 
 private theorem decodeList_encodeList {α : Type}
     (enc : α -> List UInt8) (dec : List UInt8 -> Result (α × List UInt8))
@@ -831,7 +828,7 @@ private theorem decodeList_encodeList {α : Type}
     (xs : List α) (rest : List UInt8) :
     decodeList dec (encodeList enc xs ++ rest) = Result.ok (xs, rest) := by
   unfold encodeList decodeList
-  rw [List.append_assoc, decodeVarNat_encodeVarNat, decodeCount_encodeItems enc dec hItem xs rest]
+  simp only [List.append_assoc, decodeVarNat_encodeVarNat, decodeCount_encodeItems enc dec hItem]
 
 private theorem actionKindFromTag_tag (k : ActionKind) :
     actionKindFromTag (actionKindTag k) = Result.ok k := by
@@ -860,22 +857,18 @@ theorem canonical_roundtrip_injectivity (c : GapPolicyAst) :
     unfold encode_canonical canonicalHeader
     simp only [List.append_assoc, List.cons_append, List.nil_append]
     unfold decode_canonical
-    rw [decodeVarNat_encodeVarNat]
-    simp only [List.cons_append]
-    rw [actionKindFromTag_tag actionKind, compositionKindFromTag_tag compositionKind]
-    rw [decodeVarNat_encodeVarNat]
-    simp only [List.cons_append]
-    rw [decodeBoolByte_encodeBoolByte enabled, stabilityFromTag_tag stability]
-    rw [decodeList_encodeList encodeByteStr decodeByteStr decodeByteStr_encodeByteStr]
-    rw [decodeList_encodeList encodeByteStr decodeByteStr decodeByteStr_encodeByteStr]
-    rw [decodeList_encodeList encodeByteStr decodeByteStr decodeByteStr_encodeByteStr]
-    rw [decodeList_encodeList encodeByteStr decodeByteStr decodeByteStr_encodeByteStr]
-    rw [decodeList_encodeList encodePerm decodePerm decodePerm_encodePerm]
-    rw [decodeList_encodeList encodeByteStr decodeByteStr decodeByteStr_encodeByteStr]
-    rw [decodeList_encodeList encodeByteStr decodeByteStr decodeByteStr_encodeByteStr]
+    simp only [
+      decodeVarNat_encodeVarNat,
+      actionKindFromTag_tag,
+      compositionKindFromTag_tag,
+      decodeBoolByte_encodeBoolByte,
+      stabilityFromTag_tag,
+      decodeList_encodeList encodeByteStr decodeByteStr decodeByteStr_encodeByteStr,
+      decodeList_encodeList encodePerm decodePerm decodePerm_encodePerm
+    ]
     have hLast := decodeList_encodeList encodeAttr decodeAttr decodeAttr_encodeAttr attributes []
     rw [List.append_nil] at hLast
-    rw [hLast]
+    simp only [hLast]
 
 /- Theorem 4 (Strict encoder injectivity corollary): Equal canonical byte vectors
    imply equal GapPolicyAst structures. -/
@@ -952,7 +945,9 @@ private theorem containsBy_eq_false_iff {α : Type} {cmp : α -> α -> Ordering}
 theorem compose_policies_monotonic (p1 p2 : GapPolicyAst) (req : PolicyRequest)
     (h : policy_allows (compose_policies p1 p2) req = true) :
     policy_allows p1 req = true ∧ policy_allows p2 req = true := by
-  unfold policy_allows compose_policies at h ⊢
+  unfold policy_allows at h ⊢
+  unfold compose_policies at h
+  dsimp only at h ⊢
   simp only [Bool.and_eq_true, bool_not_eq_true_iff_eq_false] at h ⊢
   rcases h with ⟨⟨⟨hPerm, hNotDen⟩, hWraps⟩, hInvs⟩
   have hPermMem := (containsBy_eq_true_iff strictOrder_cmpAgentPerm _ _).mp hPerm
@@ -990,7 +985,9 @@ theorem compose_policies_allow_iff (p1 p2 : GapPolicyAst) (req : PolicyRequest) 
   constructor
   · exact compose_policies_monotonic p1 p2 req
   · intro ⟨h1, h2⟩
-    unfold policy_allows compose_policies at h1 h2 ⊢
+    unfold policy_allows at h1 h2 ⊢
+    unfold compose_policies
+    dsimp only at h1 h2 ⊢
     simp only [Bool.and_eq_true, bool_not_eq_true_iff_eq_false] at h1 h2 ⊢
     rcases h1 with ⟨⟨⟨hP1, hD1⟩, hW1⟩, hI1⟩
     rcases h2 with ⟨⟨⟨hP2, hD2⟩, hW2⟩, hI2⟩

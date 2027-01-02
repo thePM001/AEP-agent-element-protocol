@@ -132,7 +132,7 @@ private theorem mint_dock_dispatch_cap_ok (ev : CommittedLatticeEvidence)
       cases h
     | succ eid =>
       rw [hEv] at h
-      cases hExp : expectedEventId with
+      cases expectedEventId with
       | zero =>
         cases h
       | succ expId =>
@@ -142,10 +142,10 @@ private theorem mint_dock_dispatch_cap_ok (ev : CommittedLatticeEvidence)
           cases h
         | succ seq =>
           rw [hSeq] at h
-          by_cases hMatch : Nat.succ eid = Nat.succ expId ∧ ev.payloadDigest = expectedDigest
+          by_cases hMatch : eid = expId ∧ ev.payloadDigest = expectedDigest
           · simp [hMatch] at h
             cases h
-            exact ⟨rfl, rfl, rfl, rfl, Nat.zero_lt_succ eid, Nat.zero_lt_succ seq⟩
+            exact ⟨rfl, by simp [hMatch.1], Eq.symm hMatch.2, rfl, Nat.zero_lt_succ expId, Nat.zero_lt_succ seq⟩
           · simp [hMatch] at h
 
 private theorem mint_caw_launch_cap_ok (ev : CommittedLatticeEvidence)
@@ -170,7 +170,7 @@ private theorem mint_caw_launch_cap_ok (ev : CommittedLatticeEvidence)
       cases h
     | succ eid =>
       rw [hEv] at h
-      cases hExp : expectedEventId with
+      cases expectedEventId with
       | zero =>
         cases h
       | succ expId =>
@@ -180,10 +180,10 @@ private theorem mint_caw_launch_cap_ok (ev : CommittedLatticeEvidence)
           cases h
         | succ seq =>
           rw [hSeq] at h
-          by_cases hMatch : Nat.succ eid = Nat.succ expId ∧ ev.payloadDigest = expectedDigest
+          by_cases hMatch : eid = expId ∧ ev.payloadDigest = expectedDigest
           · simp [hMatch] at h
             cases h
-            exact ⟨rfl, rfl, rfl, rfl, Nat.zero_lt_succ eid, Nat.zero_lt_succ seq⟩
+            exact ⟨rfl, by simp [hMatch.1], Eq.symm hMatch.2, rfl, Nat.zero_lt_succ expId, Nat.zero_lt_succ seq⟩
           · simp [hMatch] at h
 
 private theorem gate_invariant_init : GateInvariant initialState := by
@@ -208,13 +208,13 @@ private theorem gate_invariant_step (s s' : GateState) (act : GateAction)
   cases act with
   | propose digest actionId target =>
     unfold step_gate at hStep
+    dsimp only at hStep
     cases hProp : propose_frame digest actionId target with
     | err code =>
-      rw [hProp] at hStep
-      cases hStep
+      simp [hProp] at hStep
     | ok proposed =>
-      rw [hProp] at hStep
-      cases hStep
+      simp [hProp] at hStep
+      subst hStep
       constructor
       · intro e hMem
         rcases hLogBnd e hMem with ⟨hLe, hPosEv, hPosSeq⟩
@@ -228,19 +228,18 @@ private theorem gate_invariant_step (s s' : GateState) (act : GateAction)
           · exact hWA
   | evaluateGate allow =>
     unfold step_gate at hStep
+    dsimp only at hStep
     cases hPP : s.pendingProposed with
     | none =>
-      rw [hPP] at hStep
-      cases hStep
+      simp [hPP] at hStep
     | some proposed =>
-      rw [hPP] at hStep
+      simp [hPP] at hStep
       cases hAdm : admit_frame proposed allow with
       | err code =>
-        rw [hAdm] at hStep
-        cases hStep
+        simp [hAdm] at hStep
       | ok admitted =>
-        rw [hAdm] at hStep
-        cases hStep
+        simp [hAdm] at hStep
+        subst hStep
         have hAllow := admit_frame_ok_allow proposed allow admitted hAdm
         constructor
         · intro e hMem
@@ -256,12 +255,12 @@ private theorem gate_invariant_step (s s' : GateState) (act : GateAction)
             · exact hWA
   | commitEvidence eventId committedDigest =>
     unfold step_gate at hStep
+    dsimp only at hStep
     cases hPA : s.pendingAdmitted with
     | none =>
-      rw [hPA] at hStep
-      cases hStep
+      simp [hPA] at hStep
     | some admitted =>
-      rw [hPA] at hStep
+      simp [hPA] at hStep
       let receipt : CommitReceipt := {
         eventId := eventId
         payloadDigest := committedDigest
@@ -269,11 +268,12 @@ private theorem gate_invariant_step (s s' : GateState) (act : GateAction)
       }
       cases hCom : commit_lattice_evidence admitted receipt with
       | err code =>
-        rw [hCom] at hStep
-        cases hStep
+        simp only [receipt] at hCom
+        simp [hCom] at hStep
       | ok ev =>
-        rw [hCom] at hStep
-        cases hStep
+        simp only [receipt] at hCom
+        simp [hCom] at hStep
+        subst hStep
         have hPos := commit_lattice_evidence_ok_pos admitted receipt ev hCom
         let entry : CommittedLogEntry := {
           stepIndex := s.stepCount + 1
@@ -303,19 +303,18 @@ private theorem gate_invariant_step (s s' : GateState) (act : GateAction)
               exact ⟨hPosEv, hPosSeq, e, List.Mem.tail entry hEMem, hLt, hEId, hEDig, hETgt, hESeq⟩
   | mintDockCap expectedEventId expectedDigest =>
     unfold step_gate at hStep
+    dsimp only at hStep
     cases hPE : s.pendingEvidence with
     | none =>
-      rw [hPE] at hStep
-      cases hStep
+      simp [hPE] at hStep
     | some ev =>
-      rw [hPE] at hStep
+      simp [hPE] at hStep
       cases hMint : mint_dock_dispatch_cap ev expectedEventId expectedDigest with
       | err code =>
-        rw [hMint] at hStep
-        cases hStep
+        simp [hMint] at hStep
       | ok cap =>
-        rw [hMint] at hStep
-        cases hStep
+        simp [hMint] at hStep
+        subst hStep
         have hCapOk := mint_dock_dispatch_cap_ok ev expectedEventId expectedDigest cap hMint
         rcases hPendEv ev hPE with ⟨e, hEMem, hELe, hEId, hEDig, hETgt, hESeq, _, _⟩
         constructor
@@ -345,19 +344,18 @@ private theorem gate_invariant_step (s s' : GateState) (act : GateAction)
                 exact hWA c hTail
   | mintCawCap expectedEventId expectedDigest =>
     unfold step_gate at hStep
+    dsimp only at hStep
     cases hPE : s.pendingEvidence with
     | none =>
-      rw [hPE] at hStep
-      cases hStep
+      simp [hPE] at hStep
     | some ev =>
-      rw [hPE] at hStep
+      simp [hPE] at hStep
       cases hMint : mint_caw_launch_cap ev expectedEventId expectedDigest with
       | err code =>
-        rw [hMint] at hStep
-        cases hStep
+        simp [hMint] at hStep
       | ok cap =>
-        rw [hMint] at hStep
-        cases hStep
+        simp [hMint] at hStep
+        subst hStep
         have hCapOk := mint_caw_launch_cap_ok ev expectedEventId expectedDigest cap hMint
         rcases hPendEv ev hPE with ⟨e, hEMem, hELe, hEId, hEDig, hETgt, hESeq, _, _⟩
         constructor
@@ -478,7 +476,7 @@ theorem digest_mismatch_never_mints (ev : CommittedLatticeEvidence)
         cases hOk
       | succ eid =>
         rw [hEv] at hOk
-        cases hExp : expectedEventId with
+        cases expectedEventId with
         | zero =>
           cases hOk
         | succ expId =>
@@ -488,7 +486,8 @@ theorem digest_mismatch_never_mints (ev : CommittedLatticeEvidence)
             cases hOk
           | succ seq =>
             rw [hSeq] at hOk
-            rw [hEv, hExp] at hNotBoth
+            rw [hEv] at hNotBoth
+            simp only [Nat.add_right_cancel_iff] at hNotBoth
             simp [hNotBoth] at hOk
   · intro cap hOk
     unfold mint_caw_launch_cap at hOk
@@ -504,7 +503,7 @@ theorem digest_mismatch_never_mints (ev : CommittedLatticeEvidence)
         cases hOk
       | succ eid =>
         rw [hEv] at hOk
-        cases hExp : expectedEventId with
+        cases expectedEventId with
         | zero =>
           cases hOk
         | succ expId =>
@@ -514,7 +513,8 @@ theorem digest_mismatch_never_mints (ev : CommittedLatticeEvidence)
             cases hOk
           | succ seq =>
             rw [hSeq] at hOk
-            rw [hEv, hExp] at hNotBoth
+            rw [hEv] at hNotBoth
+            simp only [Nat.add_right_cancel_iff] at hNotBoth
             simp [hNotBoth] at hOk
 
 /- Theorem 6 (Cross-target isolation): Dock committed evidence never mints CawLaunchCap

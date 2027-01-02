@@ -17,3 +17,6 @@ lean_lib «Aep29» where
 @[default_target]
 lean_lib «AepKernels» where
   roots := #[Lean.Name.mkSimple "AepKernels"]
+
+lean_exe «aep-diff-oracle» where
+  root := Lean.Name.mkStr2 "AepKernels" "DiffOracle"

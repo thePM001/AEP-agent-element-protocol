@@ -27,24 +27,24 @@ private theorem chainAppendBytes_diffId (mac : MacFn) (prev : ByteStr)
     rec.payloadBytes = p.payloadBytes ∧
     rec.recordDigest = mac p.diffId prev p.operation p.payloadBytes := by
   unfold chainAppendBytes at h
+  dsimp only at h
   cases hEmptyId : p.diffId.isEmpty with
   | true =>
-    rw [hEmptyId] at h
-    cases h
+    simp [hEmptyId] at h
   | false =>
-    rw [hEmptyId] at h
+    simp only [hEmptyId, Bool.false_eq_true, ↓reduceIte] at h
     cases hEmptyOp : p.operation.isEmpty with
     | true =>
-      rw [hEmptyOp] at h
+      simp only [hEmptyOp, ↓reduceIte] at h
       cases h
     | false =>
-      rw [hEmptyOp] at h
+      simp only [hEmptyOp, Bool.false_eq_true, ↓reduceIte] at h
       cases hEmptyDig : (mac p.diffId prev p.operation p.payloadBytes).isEmpty with
       | true =>
-        rw [hEmptyDig] at h
+        simp only [hEmptyDig, ↓reduceIte] at h
         cases h
       | false =>
-        rw [hEmptyDig] at h
+        simp only [hEmptyDig, Bool.false_eq_true, ↓reduceIte] at h
         cases h
         exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -91,13 +91,13 @@ theorem ucb_rollback_append_restores_exact_state (mac : MacFn) (anchor : ByteStr
     (hApp : appendRecord mac anchor chain p = JournalResult.ok next) :
     rollbackNamed next p.diffId = JournalResult.ok chain := by
   unfold appendRecord at hApp
+  dsimp only at hApp
   cases hMake : chainAppendBytes mac (tailDigest anchor chain) p with
   | err err =>
-    rw [hMake] at hApp
-    cases hApp
+    simp [hMake] at hApp
   | ok rec =>
-    rw [hMake] at hApp
-    cases hApp
+    simp [hMake] at hApp
+    subst hApp
     have hFields := chainAppendBytes_diffId mac (tailDigest anchor chain) p rec hMake
     have hId : rec.diffId = p.diffId := hFields.1
     rw [← hId]
@@ -164,19 +164,18 @@ private theorem verifyChainFrom_append_record (mac : MacFn) (anchor : ByteStr)
   induction chain generalizing anchor with
   | nil =>
     unfold verifyChainFrom
-    simp [tailDigest] at hMatch
-    simp only [hMatch, ite_true]
+    change recordMatchesExpected mac anchor rec = true at hMatch
+    simp [hMatch]
     rfl
   | cons r rs ih =>
     unfold verifyChainFrom at hValid
     cases hHead : recordMatchesExpected mac anchor r with
     | false =>
-      rw [hHead] at hValid
-      cases hValid
+      simp [hHead] at hValid
     | true =>
-      rw [hHead] at hValid
+      simp [hHead] at hValid
       unfold verifyChainFrom
-      simp only [hHead, ite_true]
+      simp [hHead]
       exact ih r.recordDigest hValid hMatch
 
 /- Theorem 6: Appending a valid pending record preserves chain verification. -/
@@ -186,13 +185,13 @@ theorem ucb_append_preserves_valid_chain (mac : MacFn) (anchor : ByteStr)
     (hApp : appendRecord mac anchor chain p = JournalResult.ok next) :
     verifyChain mac anchor next = JournalResult.ok () := by
   unfold appendRecord at hApp
+  dsimp only at hApp
   cases hMake : chainAppendBytes mac (tailDigest anchor chain) p with
   | err err =>
-    rw [hMake] at hApp
-    cases hApp
+    simp [hMake] at hApp
   | ok rec =>
-    rw [hMake] at hApp
-    cases hApp
+    simp [hMake] at hApp
+    subst hApp
     have hF := chainAppendBytes_diffId mac (tailDigest anchor chain) p rec hMake
     have hRecOk : recordMatchesExpected mac (tailDigest anchor chain) rec = true := by
       unfold recordMatchesExpected
@@ -267,19 +266,18 @@ theorem ucb_prefix_recovery_exact_on_corrupt_tail (mac : MacFn) (anchor : ByteSt
   induction validPrefix generalizing anchor with
   | nil =>
     unfold recoverVerifiedPrefixFrom
-    simp [tailDigest] at hBad
-    simp only [hBad, ite_false]
+    change recordMatchesExpected mac anchor badRec = false at hBad
+    simp [hBad]
   | cons r rs ih =>
     unfold verifyChainFrom at hValid
     cases hMatch : recordMatchesExpected mac anchor r with
     | false =>
-      rw [hMatch] at hValid
-      cases hValid
+      simp [hMatch] at hValid
     | true =>
-      rw [hMatch] at hValid
+      simp [hMatch] at hValid
       unfold recoverVerifiedPrefixFrom
-      simp only [hMatch, ite_true]
-      exact congrArg (List.cons r) (ih r.recordDigest hValid hBad)
+      simp [hMatch]
+      exact ih r.recordDigest hValid hBad
 
 /- Theorem 11: Batch rollback deterministically refuses empty and multi-id requests. -/
 theorem ucb_rollback_batch_refuses_empty_and_multi (chain : List ByteChainedRecord) :

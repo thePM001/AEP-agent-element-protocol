@@ -17,7 +17,8 @@ pub mod scanner;
 pub mod smoke_kernel;
 
 use lake_exec::{
-    execute_lake_verification, LakeCheckOutcome, VerifyProfile, DEFAULT_SUBPROCESS_TIMEOUT_SECS,
+    execute_lake_verification_scoped, LakeCheckOutcome, VerifyProfile,
+    DEFAULT_SUBPROCESS_TIMEOUT_SECS,
 };
 use manifest::{
     filter_manifest_by_boundary, find_repo_root, is_pinned_lean_toolchain,
@@ -47,15 +48,15 @@ pub struct VerifyConfig {
 }
 
 impl VerifyConfig {
-    /// Construct a default configuration pointing at `workspace_dir`.
+    /// Construct a default strict configuration pointing at `workspace_dir`.
     #[must_use]
     pub fn for_workspace(workspace_dir: PathBuf) -> Self {
         Self {
             workspace_dir,
             repo_root: None,
             boundary: None,
-            profile: VerifyProfile::Warn,
-            require_lake: false,
+            profile: VerifyProfile::Strict,
+            require_lake: true,
             lake_bin: None,
             lean_bin: None,
             timeout_secs: DEFAULT_SUBPROCESS_TIMEOUT_SECS,
@@ -393,6 +394,35 @@ pub fn verify_workspace(cfg: &VerifyConfig) -> VerifyReport {
         }
     }
 
+    // 5c. Enforce explicit Tier E1 / Tier E2 extraction provenance honesty.
+    for kernel in &matched_kernels {
+        let Ok(extracted_path) = resolve_safe_relative(&repo_root, &kernel.extracted_lean) else {
+            continue;
+        };
+        let Ok(extracted_src) = fs::read_to_string(&extracted_path) else {
+            continue;
+        };
+        if kernel.verification_tier == "E1" {
+            let has_aeneas_import = extracted_src
+                .lines()
+                .any(|l| l.trim().starts_with("import Aeneas"));
+            if !has_aeneas_import {
+                report.findings.push(format!(
+                    "mislabelled-tier-e1-missing-aeneas-import:{}",
+                    kernel.id
+                ));
+            }
+        } else if kernel.verification_tier == "E2"
+            && (extracted_src.contains("Pipeline: Charon LLBC to Aeneas")
+                || extracted_src.contains("Charon LLBC to Aeneas pure Lean 4 backend"))
+        {
+            report.findings.push(format!(
+                "mislabelled-tier-e2-claims-aeneas-extraction:{}",
+                kernel.id
+            ));
+        }
+    }
+
     // 6. Audit Rust source files inside workspace `src/` and matched kernel rust_sources for zero unsafe blocks.
     let mut rs_files_set = BTreeSet::new();
     let src_dir = lean_dir.join("src");
@@ -423,11 +453,41 @@ pub fn verify_workspace(cfg: &VerifyConfig) -> VerifyReport {
         }
     }
 
-    // 7. Execute `lake build` and `#print axioms` when enabled by profile.
-    if cfg.profile != VerifyProfile::Off || cfg.require_lake {
-        match execute_lake_verification(
+    // 7. Execute strict live `lake build` and `#print axioms` unconditionally (`DENY on miss`).
+    let mut target_modules: Vec<String> = Vec::new();
+    if cfg.boundary.is_some()
+        && !cfg
+            .boundary
+            .as_deref()
+            .is_some_and(|b| b.eq_ignore_ascii_case("all"))
+        && !matched_kernels.is_empty()
+    {
+        for kernel in &matched_kernels {
+            if let Ok(p) = resolve_safe_relative(&repo_root, &kernel.proof_lean) {
+                if let Ok(rel) = p.strip_prefix(lean_dir) {
+                    let mod_name = rel
+                        .with_extension("")
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    if !mod_name.is_empty() && !target_modules.contains(&mod_name) {
+                        target_modules.push(mod_name);
+                    }
+                }
+            }
+        }
+    }
+    if declared_theorems.is_empty() {
+        report.lake_status = String::from("fail");
+        report.findings.push(String::from(
+            "lake-verification-refused-empty-theorem-scope",
+        ));
+    } else {
+        match execute_lake_verification_scoped(
             &repo_root,
             lean_dir,
+            &target_modules,
             &declared_theorems,
             cfg.lake_bin.as_deref(),
             cfg.lean_bin.as_deref(),
@@ -439,11 +499,9 @@ pub fn verify_workspace(cfg: &VerifyConfig) -> VerifyReport {
             }
             LakeCheckOutcome::MissingToolchain => {
                 report.lake_status = String::from("missing");
-                if cfg.profile == VerifyProfile::Strict || cfg.require_lake {
-                    report
-                        .findings
-                        .push(String::from("lake-toolchain-missing-in-strict-mode"));
-                }
+                report
+                    .findings
+                    .push(String::from("lake-toolchain-missing-in-strict-mode"));
             }
             LakeCheckOutcome::Failed { reason, audit } => {
                 report.lake_status = String::from("fail");
@@ -452,11 +510,14 @@ pub fn verify_workspace(cfg: &VerifyConfig) -> VerifyReport {
                 report.findings.push(reason);
             }
         }
-    } else {
-        report.lake_status = String::from("skipped-off");
     }
 
+    let lake_verified = report.lake_status == "pass"
+        && report.theorems_declared > 0
+        && report.theorems_axiom_verified == report.theorems_declared;
+
     report.passed = report.findings.is_empty()
+        && lake_verified
         && report.lean_toolchain_pinned == 1
         && (report.extraction_manifest_sha256_match_pct - 100.0).abs() < f64::EPSILON
         && report.sorry_count == 0
@@ -614,13 +675,13 @@ fn parse_cli(args: Vec<String>) -> Result<VerifyConfig, (i32, String)> {
             return Err((
                 2,
                 format!(
-                    "aep-lean-verify: unknown profile {:?}: use off, warn or strict",
+                    "aep-lean-verify: unsupported profile {:?}: strict only",
                     e.0
                 ),
             ));
         }
     };
-    let mut require_lake = false;
+    let mut require_lake = true;
     let mut lake_bin = None;
     let mut lean_bin = None;
     let mut timeout_secs = DEFAULT_SUBPROCESS_TIMEOUT_SECS;
@@ -654,7 +715,7 @@ fn parse_cli(args: Vec<String>) -> Result<VerifyConfig, (i32, String)> {
                     (
                         2,
                         format!(
-                            "aep-lean-verify: unknown profile {:?}: use off, warn or strict",
+                            "aep-lean-verify: unsupported profile {:?}: strict only",
                             e.0
                         ),
                     )
@@ -732,7 +793,7 @@ fn parse_cli(args: Vec<String>) -> Result<VerifyConfig, (i32, String)> {
                 return Err((
                     0,
                     String::from(
-                        "usage: aep-lean-verify [--all] [--boundary NAME] [--profile off|warn|strict] [--require-lake] [--metrics] [--lake-bin PATH] [--lean-bin PATH] [--repo-root PATH] [--audit-path PATH] [--summary-md PATH] [WORKSPACE_DIR]",
+                        "usage: aep-lean-verify [--all] [--boundary NAME] [--profile strict] [--require-lake] [--metrics] [--lake-bin PATH] [--lean-bin PATH] [--repo-root PATH] [--audit-path PATH] [--summary-md PATH] [WORKSPACE_DIR]",
                     ),
                 ));
             }
@@ -893,6 +954,10 @@ pub fn run(args: Vec<String>) -> i32 {
                 report.sheaf_refusal_completeness_proved
             );
         }
+        println!(
+            "METRIC real_print_axioms_verified_theorems={}",
+            report.theorems_axiom_verified
+        );
         println!("METRIC sorry_count={}", report.sorry_count);
         println!("METRIC custom_axiom_count={}", report.custom_axiom_count);
         println!("METRIC rust_unsafe_blocks={}", report.rust_unsafe_blocks);
@@ -928,17 +993,15 @@ mod unit_tests {
         assert!(is_valid_sha256(&digest));
         assert!(!is_valid_sha256("not-a-sha256"));
         assert_eq!(
-            VerifyProfile::parse_name("off").ok(),
-            Some(VerifyProfile::Off)
-        );
-        assert_eq!(
-            VerifyProfile::parse_name("warn").ok(),
-            Some(VerifyProfile::Warn)
+            VerifyProfile::parse_name("").ok(),
+            Some(VerifyProfile::Strict)
         );
         assert_eq!(
             VerifyProfile::parse_name("strict").ok(),
             Some(VerifyProfile::Strict)
         );
+        assert!(VerifyProfile::parse_name("warn").is_err());
+        assert!(VerifyProfile::parse_name("off").is_err());
         assert!(VerifyProfile::parse_name("bogus").is_err());
     }
 }

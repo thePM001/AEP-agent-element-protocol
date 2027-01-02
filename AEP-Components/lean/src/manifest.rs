@@ -19,11 +19,13 @@ pub struct ToolchainPins {
     pub aeneas_lean_lib_sha256: String,
 }
 
-/// One Rust-to-Lean kernel extraction binding declared in `extraction-manifest.toml`.
+/// One Rust-to-Lean kernel verification binding declared in `extraction-manifest.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KernelBinding {
     pub id: String,
     pub boundary: String,
+    /// Verification tier: `E1` (automated Charon + Aeneas extraction) or `E2` (executable Lean 4 specification + differential oracle).
+    pub verification_tier: String,
     pub rust_source: String,
     pub rust_source_sha256: String,
     pub extracted_lean: String,
@@ -369,6 +371,12 @@ pub fn parse_extraction_manifest(text: &str) -> Result<ExtractionManifest, Strin
             .cloned()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_boundary_for_id(&id));
+        let verification_tier = req(km, "verification_tier", &ctx)?;
+        if verification_tier != "E1" && verification_tier != "E2" {
+            return Err(format!(
+                "{ctx} ({id}) invalid verification_tier `{verification_tier}` (expected E1 or E2)"
+            ));
+        }
         let rust_source = req(km, "rust_source", &ctx)?;
         let rust_source_sha256 = req(km, "rust_source_sha256", &ctx)?;
         let extracted_lean = req(km, "extracted_lean", &ctx)?;
@@ -387,6 +395,7 @@ pub fn parse_extraction_manifest(text: &str) -> Result<ExtractionManifest, Strin
         kernels.push(KernelBinding {
             id,
             boundary,
+            verification_tier,
             rust_source,
             rust_source_sha256,
             extracted_lean,
